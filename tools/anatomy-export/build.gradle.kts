@@ -23,6 +23,8 @@ sourceSets {
             "com/monkfitness/app/character/Mat4.kt",
             "com/monkfitness/app/character/MonkJointResolver.kt",
             "com/monkfitness/app/character/GltfRig.kt",
+            "com/monkfitness/app/character/MuscleSkinSurface.kt",
+            "com/monkfitness/app/character/MuscleMeshBuild.kt",
             "com/monkfitness/app/anatomyexport/**"
         )
     }
@@ -60,4 +62,13 @@ tasks.register<JavaExec>("exportMuscles") {
     description = "Writes muscles_sup.glb and muscles_deep.glb, each skinned to its layer's helper binds."
     mainClass.set("com.monkfitness.app.anatomyexport.MuscleMeshExport")
     classpath = sourceSets["main"].runtimeClasspath
+}
+
+// The checked-in assets are the builder's own output; CI fails when they are not.
+tasks.register<JavaExec>("checkMuscles") {
+    group = "verification"
+    description = "Fails when muscles_sup.glb or muscles_deep.glb differs from a fresh export."
+    mainClass.set("com.monkfitness.app.anatomyexport.MuscleMeshExport")
+    classpath = sourceSets["main"].runtimeClasspath
+    args("--check")
 }

@@ -63,9 +63,21 @@ class MuscleLayerAssetTest {
                         )
                     }
                 }
-                for (index in section.indices) {
-                    assertTrue("${section.name} indexes one of its own vertices", index in 0 until section.vertexCount)
+                for (index in section.bellyIndices) {
+                    assertTrue("${section.name} indexes one of its own belly vertices", index in 0 until section.vertexCount)
                 }
+                for (index in section.tendonIndices) {
+                    assertTrue("${section.name} indexes one of its own tendon vertices", index in 0 until section.vertexCount)
+                }
+                assertEquals(
+                    "${section.name} carries a colour for every vertex",
+                    section.vertexCount * 4,
+                    section.colours.size
+                )
+                assertTrue(
+                    "${section.name} draws a belly and, if it has ends, a tendon range",
+                    section.bellyIndices.isNotEmpty() && section.bellyIndices.size % 3 == 0
+                )
             }
         }
     }

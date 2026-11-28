@@ -6,36 +6,51 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * A partition's sections share one vertex buffer and one index buffer, so their slices must tile
- * both without a gap — and a steady mask or selection must report no change, because the stage only
- * rewrites the streams a change names.
+ * A partition's sections share one vertex buffer and two index buffers — the belly range and its
+ * tendon ends — so their slices must tile all three without a gap, and a steady mask or selection
+ * must report no change, because the stage only rewrites the streams a change names.
  */
 class MuscleSectionLayoutTest {
 
     @Test
     fun theSlicesTileTheMergedBuffersWithoutAGap() {
-        // A 106-vertex section is 208 triangles, so 624 indices; a two-head one doubles both.
-        val layout = MuscleSectionLayout.ofCounts(listOf(106 to 624, 212 to 1248, 106 to 624))
+        // A head is 206 vertices, 384 belly-index and 24 tendon-index of a two-head section.
+        val layout = MuscleSectionLayout.ofCounts(
+            listOf(Triple(206, 384, 24), Triple(412, 768, 48), Triple(206, 408, 0))
+        )
 
         assertEquals("three slices", 3, layout.slices.size)
-        assertEquals("vertices are concatenated", 424, layout.vertexCount)
-        assertEquals("indices are concatenated", 2496, layout.indexCount)
+        assertEquals("vertices are concatenated", 824, layout.vertexCount)
+        assertEquals("belly indices are concatenated", 1560, layout.bellyIndexCount)
+        assertEquals("tendon indices are concatenated", 72, layout.tendonIndexCount)
         var nextVertex = 0
-        var nextIndex = 0
+        var nextBelly = 0
+        var nextTendon = 0
         for (slice in layout.slices) {
             assertEquals("a slice starts where the last one ended", nextVertex, slice.vertexOffset)
-            assertEquals("an index slice starts where the last one ended", nextIndex, slice.indexOffset)
+            assertEquals("a belly range starts where the last one ended", nextBelly, slice.bellyIndexOffset)
+            assertEquals("a tendon range starts where the last one ended", nextTendon, slice.tendonIndexOffset)
             nextVertex += slice.vertexCount
-            nextIndex += slice.indexCount
+            nextBelly += slice.bellyIndexCount
+            nextTendon += slice.tendonIndexCount
         }
         assertEquals("the last slice ends at the merged count", layout.vertexCount, nextVertex)
-        assertEquals("the last index ends at the merged count", layout.indexCount, nextIndex)
+        assertEquals("the last belly range ends at the merged count", layout.bellyIndexCount, nextBelly)
+        assertEquals("the last tendon range ends at the merged count", layout.tendonIndexCount, nextTendon)
     }
 
     @Test
     fun aSectionThatIsNotWholeTrianglesIsRefused() {
-        val error = runCatching { MuscleSectionLayout.ofCounts(listOf(106 to 622)) }.exceptionOrNull()
+        val error = runCatching { MuscleSectionLayout.ofCounts(listOf(Triple(206, 382, 24))) }.exceptionOrNull()
         assertTrue("an open triangle run is refused", error is IllegalArgumentException)
+    }
+
+    @Test
+    fun aSectionWithNoBellyTriangleIsRefused() {
+        // The tendon ends are the second primitive; a section that is only tendon has nothing to draw
+        // under the belly's material, and its slice would start where no triangle does.
+        val error = runCatching { MuscleSectionLayout.ofCounts(listOf(Triple(206, 0, 408))) }.exceptionOrNull()
+        assertTrue("a tendon-only section is refused", error is IllegalArgumentException)
     }
 
     @Test

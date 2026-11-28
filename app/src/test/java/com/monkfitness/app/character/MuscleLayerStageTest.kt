@@ -250,7 +250,7 @@ class MuscleLayerStageTest {
 
     @Test
     fun hidingASectionZeroesItsWeightsAndShowingItRestoresTheExactBindSlice() {
-        val layout = MuscleSectionLayout.ofCounts(listOf(3 to 3, 4 to 3, 2 to 3))
+        val layout = MuscleSectionLayout.ofCounts(listOf(Triple(3, 3, 0), Triple(4, 3, 0), Triple(2, 3, 0)))
         val authored = FloatArray(layout.vertexCount * 4) { entry -> (entry % 7) / 8f }
         val weights = MuscleSectionWeights(authored.copyOf(), layout.slices)
         val start = layout.slice(1).vertexOffset * 4
@@ -279,6 +279,44 @@ class MuscleLayerStageTest {
         assertArrayEquals("the authored weights return bit-for-bit", authored, weights.weights, 0f)
         assertFalse("a steady frame re-shows nothing", weights.setHidden(1, hidden = false))
         assertArrayEquals("a hide and show never overwrote the bind copy", authored, weights.bindWeights, 0f)
+    }
+
+    @Test
+    fun highlightingASectionTintsItsSliceAndClearingItRestoresTheAuthoredBlend() {
+        val layout = MuscleSectionLayout.ofCounts(
+            listOf(Triple(3, 3, 3), Triple(4, 3, 0), Triple(2, 3, 6))
+        )
+        val authored = ByteArray(layout.vertexCount * 4) { entry -> (entry % 251).toByte() }
+        val colours = MuscleSectionColors(authored.copyOf(), layout.slices)
+        val start = layout.slice(1).vertexOffset * 4
+        val end = (layout.slice(1).vertexOffset + layout.slice(1).vertexCount) * 4
+
+        assertTrue("highlighting a section rewrites its slice", colours.setHighlight(1, true))
+        for (vertex in 0 until layout.slice(1).vertexCount) {
+            val at = start + vertex * 4
+            assertTrue(
+                "the tint is the selection's amber, not the authored blend",
+                colours.colours[at].toInt() and 0xFF > (colours.colours[at + 1].toInt() and 0xFF) &&
+                    (colours.colours[at + 1].toInt() and 0xFF) > (colours.colours[at + 2].toInt() and 0xFF)
+            )
+            assertEquals("the tint is opaque", 0xFF, colours.colours[at + 3].toInt() and 0xFF)
+        }
+        assertArrayEquals(
+            "the sections before it keep their colours",
+            authored.copyOfRange(0, start),
+            colours.colours.copyOfRange(0, start)
+        )
+        assertArrayEquals(
+            "the sections after it keep their colours",
+            authored.copyOfRange(end, authored.size),
+            colours.colours.copyOfRange(end, authored.size)
+        )
+
+        assertFalse("a steady frame re-highlights nothing", colours.setHighlight(1, true))
+        assertTrue("clearing the selection rewrites its slice", colours.setHighlight(1, false))
+        assertArrayEquals("the authored belly-to-tendon blend returns bit for bit", authored, colours.colours)
+        assertFalse("a steady frame re-clears nothing", colours.setHighlight(1, false))
+        assertArrayEquals("a highlight never overwrote the bind copy", authored, colours.bindColours)
     }
 
     @Test

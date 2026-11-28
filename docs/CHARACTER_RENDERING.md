@@ -214,6 +214,71 @@ The root translation is `B⁻¹ · Δp / s`, never a multiply by a measured heig
 `X1Bind.unitsPerMetre(definition)` = **247.3684 u/m**; `CharacterCalibration` and its 0.004294 m/u
 reading were removed with this cutover because they were 6.2 % above the scale the rig was generated at.
 
+## 8.2 The sculpted muscle layer
+
+The 66 sections are no longer tubes of a constant radius. `MuscleMeshBuild` (in `character/`, so the
+export and the check that guards it are one body of code) sweeps each head's solved rest path with
+17 rings of 12 vertices, and shapes all three of them from what the atlas already authors:
+
+| Authored input | What it sculpts |
+| --- | --- |
+| `radiusKnots` | the radius profile, eased with a cosine between knots rather than drawn straight, so the belly leaves each knot without a crease |
+| `widthMetres` / `thicknessMetres` | the cross-section's two semi-axes: the ring is an ellipse, and which axis carries the minor one is measured per ring as the direction with less room to the skin |
+| `tendon.originFraction` / `insertionFraction` | where the belly ends: the tendon taper, the pale vertex colour, and the triangle range drawn under the glossier material |
+
+Alternating ring vertices are pulled in by 5 % of the ring's major semi-axis, scaled by how full the
+belly is at that station, which carves the longitudinal fibre grooves that make the contour read under
+a moving light. Normals are the sculpted surface's own — the cross product of the along-path and
+around-ring differences, flipped to point away from the ring's centre — and the tangent frame is the
+path direction made perpendicular to it, so the lit material gets an orthonormal TANGENT frame rather
+than a radial guess.
+
+The budget moves with the resolution: 10,608 vertices and 21,216 triangles superficial (was 5,512 and
+10,816), 4,080 and 8,160 deep (was 2,120 and 4,160), and 1.12 MB + 0.44 MB of asset against 0.58 MB +
+0.23 MB. A section still cannot be wider than the bend it is swept round: a ring's major radius is
+capped at `0.9 · (s / 2) / tan(θ / 2)` for the turn `θ` between its neighbours `s` apart, which is what
+keeps gluteus maximus's 125° hairpin to 19 folded triangles of 1.7e-5 m² instead of folding through
+itself.
+
+**Every ring vertex is then held short of the skin.** A ring vertex is clamped along its own ray from
+the ring's centre line to the body's surface, and the ring's radii are capped per axis first, so a
+muscle that runs against the skin flattens into the room it has instead of pinching. `MuscleSkinSurface`
+answers "how far does the body still extend in this direction": the body is a stack of overlapping
+tube shells, so a ray from inside crosses an interior wall before the skin, and the bound is the far
+side of the first run of crossings (surfaces closer together than the parts overlap are one wall).
+Winding and watertightness never enter, which is what makes it usable on a body assembled from parts.
+
+Before this change the sections were tubes swept at the authored width and nothing held them inside the
+body: measured with the same rule, 236 of 5,408 superficial ring vertices stood beyond the skin, the
+worst by 20.4 mm (and 66 of 2,080 deep, worst 11.4 mm). Every exported section now stands inside it —
+`HelperBindTest.everyMuscleVertexStaysShortOfTheSkin` re-derives the measurement from the GLB and the
+athletic skin and reports a worst breach of 0.00 mm, with 18 of 10,608 superficial and 8 of 4,080 deep
+vertices sitting at the 0.6 mm floor the export collapses a ring to where a path grazes the skin and no
+finite section fits. It also prints the rings that look out through a gap between two body parts
+(41 of 884 superficial, 16 of 340 deep), where no skin stands in the way and the gate can say nothing.
+
+### 8.2.1 Two materials, two primitives, one renderable
+
+A section's belly and its tendon ends are the same vertices under two index ranges, so each partition
+still draws **one** skinned renderable — the Adreno 735 driver boundary that killed 66 live skinned
+renderables is unchanged — but that renderable carries two primitives: the belly under `Muscle`
+(roughness 0.62) and the tendon ends under `Tendon` (roughness 0.28). The pale, glossier ends are what
+makes the belly/tendon boundary read at arm's length, and they read through the 0.30-alpha X-ray pass
+because the difference is in the surface response rather than in brightness.
+
+`COLOR_0` carries the authored appearance per vertex: crimson in the belly (darker in a groove),
+fading into pale fibre across the tendon. The selection tint is still a vertex-colour write on the two
+affected sections, and `MuscleSectionColors` keeps the authored bytes so clearing the selection
+restores them exactly — a mask or selection change is still the only thing that writes a stream, so a
+steady frame uploads nothing.
+
+### 8.2.2 The asset is checked, not assumed
+
+`MuscleMeshExport --check` (Gradle: `:tools:anatomy-export:checkMuscles`) rebuilds both layers in
+memory and compares them with the files on disk. `MuscleMeshReproductionTest` does the same inside
+`:app:testDebugUnitTest`, so CI fails on a stale asset without a second toolchain, and a change to the
+atlas, the radius model or the skin clamp that is not re-exported fails on the commit that made it.
+
 ## 9. Performance policy
 
 Measured on device, through the diagnostics overlay: successful frames, frame count, smoothed FPS,
