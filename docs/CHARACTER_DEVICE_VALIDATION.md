@@ -1641,3 +1641,38 @@ one-upload-per-change guard), `HelperBindTest` (every geometry gate, including m
 all four muscle assets against each preset's own skin), `MuscleMeshReproductionTest` and
 `:tools:anatomy-export:checkMuscles` (all four assets are the builder's current output) and
 `PresetRigTest`/`CharacterBoundaryTest` (every preset's body ships in the APK).
+
+## 12. Stage 6 PR 2 — eyes, hairstyles, skin tones and the compression set
+
+Not yet run on the handset. What the build in this PR is meant to answer, and how to read it:
+
+| Check | Reading |
+| --- | --- |
+| Eyes read as eyes | the face carries two glossy discs with a dark iris ring and a bright catch-light; the highlight moves with the head, not with the world, and does not smear when the head turns fast |
+| A haircut is a mesh swap | tapping `short_crop` / `high_ponytail` / `bob_cut` swaps the hair without a rebuild: `frames` keeps advancing under one PID, the readout's `hair=` flips, and the ponytail's tail follows head rotation rigidly (it is bound to `Head`, not simulated) |
+| Hair colour is a sheen, not a tint | `blonde` / `brunette` / `black` / `auburn`: on a moving light the strands brighten along the grazing angle while the base stays dark; black must not read as a flat silhouette and blonde must not read as a white cap |
+| The garment is worn, not floating | with `compression_set` and the body at rest: the hem sits on the shin with no skin showing through, the neckline follows the chest, and the armholes do not clip the arms; the garment keeps 5.8 mm at its tightest, so any skin-through is a regression in the asset, not a clamp |
+| The garment follows morphology | `mass` and `build` to 1.0 with the garment on: the shoulders and thighs take the garment with them, no skin pokes through the seam, and `joints=` stays 34 |
+| X-ray blends the garment | `meshes` on with `compression_set`: the body goes translucent **and** the garment blends at the same alpha, so a thigh section stays visible through the legging; toggling the last layer off restores both to opaque in one transition, and the readout's `apparel` reads `opaque` |
+| X-ray never hides the layer | the readout's `apparel (...)` reads `xray` while a layer draws. A reading of `hidden` with the garment on means the blend permutation was refused: the layer must still be fully visible, and `wardrobe:` names the reason |
+| A skin tone moves tone and response | `native` → `fair` → `deep`: the body's colour changes and the specular tightens on the deeper presets. `native` must restore the exact look the body shipped with; a tone change must not flip the X-ray pass off (the tone lands the next time the body is opaque) |
+| Steady state | with a haircut, a garment and a tone set, the readout's `writes` and `parts` stop moving: a settled screen costs `0` appearance writes and `1` bone upload per frame for the whole wardrobe; `fps`/`p95` against §11 with the same layers on |
+| Session teardown | switching preset ×5 and haircut ×5: one PID, renders alternate, `dumpsys activity exit-info` gains no `APP CRASH(NATIVE)` timestamp |
+
+**What could not be measured here.** There is no device in this environment and no GPU on the JVM, so
+no row above is a measurement. The build is covered on the JVM by `AppearanceAssetTest` (per preset:
+the body's 34 joints in the body's order, hair and eyes weighting `Head` alone, the garment binding no
+arm, the body's five morph targets on every part, no inward morph delta on the cloth, the garment
+outside the skin in every band above the ankle and inside the body's own silhouette, every haircut
+outside the skull and below the crop for the bob, the eye's clear-coat cornea and vertex-coloured
+sclera, and the triangle budget), `AppearanceTest` (the colour and tone presets, the X-ray draw rule
+including the refusal path, and the appearance value's token) and `AppearanceSwitchTest` (one write
+per changed axis, zero on a steady frame, a refused part asked for once). The generator's own gates
+(`python3 scripts/character/generate_character_appearance.py --check`) assert the same skeleton and
+attachment facts plus the §8.4 clearance, and fail on a stale asset.
+
+Three specific risks are **not** closed by any test and are what the rows above are for:
+`hasSheen`/`hasClearCoat`/`hasSheen`-with-morphing are provider permutations this environment cannot
+build, morphing through a hand-built `MorphTargetBuffer` is written against the glTF delta convention
+the body's own asset uses but has never been drawn, and the garment's blend pass has never been sorted
+against the muscle renderables on a real driver.
