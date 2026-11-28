@@ -1266,4 +1266,6 @@
     <string name="library_counts_dishes">Pratos</string>
     <string name="character_debug_layer_tubes">tubos</string>
     <string name="character_debug_layer_meshes">malhas</string>
+    <string name="character_debug_highlight_auto">auto</string>
+    <string name="character_debug_highlight_manual">manual</string>
 </resources>

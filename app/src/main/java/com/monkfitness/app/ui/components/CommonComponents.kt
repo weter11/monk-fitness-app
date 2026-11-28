@@ -23,10 +23,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.monkfitness.app.R
+import com.monkfitness.app.anatomy.MuscleInstanceId
 import com.monkfitness.app.character.CharacterFeature
 import com.monkfitness.app.character.CharacterStage
 import com.monkfitness.app.data.model.Exercise
 import com.monkfitness.app.data.model.skeletonAnimation
+import com.monkfitness.app.ui.character.ExerciseMuscleMap
 
 @Composable
 fun MonkButton(
@@ -70,6 +72,13 @@ private fun ExerciseVisualContent(
     liveCharacter: Boolean = false
 ) {
     val skeletonAnimation = exercise.skeletonAnimation
+    // The character only ever receives section indices: this is the one place that knows a motion
+    // trains a named muscle, and a recomposition must not re-resolve it.
+    val muscleHighlight = remember(exercise.animationId) {
+        { instances: List<MuscleInstanceId> ->
+            ExerciseMuscleMap.planFor(exercise.animationId, instances)
+        }
+    }
 
     if (skeletonAnimation != null) {
         // Only the active exercise view may own the live character; lists keep the 2D renderer.
@@ -78,6 +87,7 @@ private fun ExerciseVisualContent(
             CharacterStage(
                 animationId = exercise.animationId,
                 modifier = modifier.padding(imagePadding),
+                highlightFor = muscleHighlight,
                 onUnavailable = { characterUnavailable = true }
             )
         } else {

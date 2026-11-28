@@ -242,7 +242,11 @@ data class MuscleSelection(
     /** The helper-bound muscle asset, which is the layer Stage 3 replaces the tubes with. */
     val showsMeshes: Boolean = false,
     /** The one instance a reviewer picked; a highlight is a tint, never a geometry change. */
-    val selected: MuscleInstanceId? = null
+    val selected: MuscleInstanceId? = null,
+    /** The sections the active exercise's own metadata lights, addressed by partition index. */
+    val highlight: MuscleHighlightPlan = MuscleHighlightPlan.NONE,
+    /** Which role source draws: the exercise's muscles, or the reviewer's pick. */
+    val highlightMode: MuscleHighlightMode = MuscleHighlightMode.EXERCISE
 ) {
 
     fun shows(instance: MuscleInstanceId, layer: MuscleLayer): Boolean =
@@ -263,6 +267,25 @@ data class MuscleSelection(
 
     /** Moves the highlight to [instance], or clears it with null. */
     fun withSelected(instance: MuscleInstanceId?): MuscleSelection = copy(selected = instance)
+
+    /** Adopts the active exercise's own roles; the mode stays wherever the reviewer left it. */
+    fun withHighlight(plan: MuscleHighlightPlan): MuscleSelection = copy(highlight = plan)
+
+    fun withHighlightMode(mode: MuscleHighlightMode): MuscleSelection = copy(highlightMode = mode)
+
+    /**
+     * The sections to light this frame: the exercise's roles, or the single instance a pick moved.
+     * Manual inspection answers from the pick alone, so a tap reads as the muscle it landed on rather
+     * than as one of the exercise's own movers.
+     */
+    fun highlightPlan(partition: MuscleSectionPartition): MuscleHighlightPlan = when (highlightMode) {
+        MuscleHighlightMode.EXERCISE -> highlight
+        MuscleHighlightMode.MANUAL -> selected
+            ?.let(partition::indexOf)
+            ?.takeIf { it != MuscleSectionState.NO_SECTION }
+            ?.let { MuscleHighlightPlan.single(it) }
+            ?: MuscleHighlightPlan.NONE
+    }
 
     /**
      * Whether the authored layer draws [section] of [partition]: the reviewer's selection, and the
@@ -454,11 +477,29 @@ class CharacterLayerController(
         publish()
     }
 
-    /** Highlights one instance, or clears the highlight with null. */
+    /** Highlights one instance, or clears the highlight with null; a pick inspects, so it leaves auto mode. */
     fun selectInstance(instance: MuscleInstanceId?) {
-        val next = current.withSelected(instance)
+        val next = if (instance == null) {
+            current.withSelected(null)
+        } else {
+            current.withSelected(instance).withHighlightMode(MuscleHighlightMode.MANUAL)
+        }
         if (next == current) return
         current = next
+        publish()
+    }
+
+    /** Adopts the roles the active exercise's metadata resolves to; a plan already held changes nothing. */
+    fun setExerciseHighlight(plan: MuscleHighlightPlan) {
+        if (plan == current.highlight) return
+        current = current.withHighlight(plan)
+        publish()
+    }
+
+    /** Switches between the exercise's own roles and manual inspection. */
+    fun setHighlightMode(mode: MuscleHighlightMode) {
+        if (mode == current.highlightMode) return
+        current = current.withHighlightMode(mode)
         publish()
     }
 

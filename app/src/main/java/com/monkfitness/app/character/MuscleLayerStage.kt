@@ -134,19 +134,24 @@ internal class MuscleLayerStage(
         layerSections = Array(assets.size) { index -> sections[index].toIntArray() }
     }
 
-    private val highlightSelection = MuscleHighlightSelection(object : MuscleHighlightTarget {
-        override fun setHighlight(section: Int, on: Boolean) {
-            if (section !in keys.indices) return
-            val layer = layers[sectionLayer[section]]
-            val colours = layer.colours ?: return
-            if (!colours.setHighlight(sectionLocal[section], on)) return
-            uploadStream(layer, COLOR_SLOT, colours.colours)
-            colorWrites++
+    /** Which partitions the highlight move in progress dirtied, so each uploads its colours once. */
+    private val dirtyLayers = BooleanArray(layers.size)
+
+    private val highlightSelection = MuscleHighlightSelection(keys.size, object : MuscleHighlightTarget {
+        override fun setHighlight(section: Int, level: MuscleHighlightLevel): Boolean {
+            val index = sectionLayer[section]
+            val colours = layers[index].colours ?: return false
+            if (!colours.setHighlight(sectionLocal[section], level)) return false
+            dirtyLayers[index] = true
+            return true
         }
     })
 
     /** How many sections the last frame showed. */
     val visibleCount: Int get() = state.shownCount
+
+    /** Sections carrying a role; the readout's `highlighted n`. */
+    val highlightedCount: Int get() = highlightSelection.highlighted
 
     /**
      * Builds one merged renderable per partition. Returns the failures joined, or null when both
@@ -197,21 +202,56 @@ internal class MuscleLayerStage(
         applyMask(index)
     }
 
-    /** Moves the highlight onto one section's vertices; only a moved selection rewrites colours. */
-    fun select(section: Int) {
-        val target = if (section in keys.indices && layers[sectionLayer[section]].slices.isNotEmpty()) {
-            section
-        } else {
-            MuscleSectionState.NO_SECTION
+    /**
+     * Applies this frame's highlight plan and records the section a manual pick owns. Only a section
+     * whose role moved rewrites its colour slice, and each partition uploads once, so a steady frame
+     * writes nothing. Returns the sections whose tint moved.
+     */
+    fun setHighlights(plan: MuscleHighlightPlan, selected: Int = MuscleSectionState.NO_SECTION): Int {
+        for (index in dirtyLayers.indices) dirtyLayers[index] = false
+        val writes = highlightSelection.apply(plan)
+        for (index in dirtyLayers.indices) {
+            if (!dirtyLayers[index]) continue
+            val colours = layers[index].colours ?: continue
+            uploadStream(layers[index], COLOR_SLOT, colours.colours)
+            colorWrites++
         }
-        highlightSelection.select(target)
-        state.select(target)
-        highlightApplied = target != MuscleSectionState.NO_SECTION
+        state.select(if (selected >= 0 && selected < keys.size) selected else MuscleSectionState.NO_SECTION)
+        highlightApplied = highlightSelection.highlighted > 0
+        return writes
+    }
+
+    /** The role [section]'s colour slice currently carries; the readout reads it back off the stage. */
+    fun highlightLevel(section: Int): MuscleHighlightLevel =
+        if (section in keys.indices) highlightSelection.levelOf(section) else MuscleHighlightLevel.NONE
+
+    /**
+     * The nearest drawn section along [ray], or `-1` on a miss. A hidden section is out of the mask, so
+     * a tap cannot see through the layer it toggled off, and each partition answers from its own
+     * palette — one frame of pose, two skins.
+     */
+    fun pick(ray: PickRay): Int {
+        // Before the first skin upload the palettes are still zeros, which would collapse every section
+        // onto the origin and answer a pick nobody could see.
+        if (destroyed || skinUploads == 0L) return MuscleSectionState.NO_SECTION
+        var best = MuscleSectionState.NO_SECTION
+        var bestDistance = Float.MAX_VALUE
+        for (index in layers.indices) {
+            val layer = layers[index]
+            val picker = layer.picker ?: continue
+            val globals = layerSections[index]
+            val hit = picker.pick(ray, layer.matrices) { local -> state.draws(globals[local]) } ?: continue
+            if (hit.distance < bestDistance) {
+                bestDistance = hit.distance
+                best = globals[hit.section]
+            }
+        }
+        return best
     }
 
     fun hideAll() {
         for (section in keys.indices) setShown(section, false)
-        select(MuscleSectionState.NO_SECTION)
+        setHighlights(MuscleHighlightPlan.NONE)
     }
 
     /** Skips a partition's draw when every one of its sections is hidden. */
@@ -234,7 +274,9 @@ internal class MuscleLayerStage(
         destroyed = true
         // A queued frame referencing a freed instance or buffer is a native crash inside FEngine::loop.
         engine.flushAndWait()
-        highlightSelection.select(MuscleSectionState.NO_SECTION)
+        // No colour upload here: the buffers are about to be freed, and a write queued after the drain
+        // would be the one crash this teardown order exists to prevent.
+        highlightApplied = false
         for (index in layers.indices) {
             val layer = layers[index]
             if (layer.entities.isNotEmpty()) scene.removeEntities(layer.entities)
@@ -295,7 +337,9 @@ internal class MuscleLayerStage(
 
             layer.slices = layout.slices
             layer.bindPositions = mergedPositions(ordered, layout)
-            layer.weights = MuscleSectionWeights(mergedWeights(ordered, layout), layout.slices)
+            val sectionWeights = MuscleSectionWeights(mergedWeights(ordered, layout), layout.slices)
+            layer.weights = sectionWeights
+            layer.joints = mergedJoints(ordered, layout)
             val authored = mergedColours(ordered, layout)
             layer.colours = MuscleSectionColors(authored, layout.slices)
 
@@ -303,9 +347,21 @@ internal class MuscleLayerStage(
             layer.entities = intArrayOf(entity)
             layer.vertexBuffer = buildVertexBuffer(ordered, layout, layer)
             val bellyIndices = mergedIndices(ordered, layout, tendon = false)
+            layer.bellyIndices = bellyIndices
             val bellyBuffer = indexBuffer(bellyIndices, layer)
             layer.indexBuffer = bellyBuffer
             val tendonIndices = mergedIndices(ordered, layout, tendon = true)
+            layer.tendonIndices = tendonIndices
+            // The picker reads the same three arrays the vertex buffer was filled from, so a tap and a
+            // draw can never disagree about where a section is.
+            layer.picker = MuscleSectionPicker(
+                positions = layer.bindPositions,
+                joints = layer.joints,
+                weights = sectionWeights.weights,
+                bellyIndices = bellyIndices,
+                tendonIndices = tendonIndices,
+                slices = layout.slices
+            )
 
             // A scene entity without a transform reads an unset component on every frame.
             engine.transformManager.create(entity)
@@ -366,6 +422,10 @@ internal class MuscleLayerStage(
             layer.entities = IntArray(0)
             layer.slices = emptyList()
             layer.jointCount = 0
+            layer.joints = IntArray(0)
+            layer.bellyIndices = IntArray(0)
+            layer.tendonIndices = IntArray(0)
+            layer.picker = null
             layer.weights = null
         }
     }
@@ -510,6 +570,18 @@ internal class MuscleLayerStage(
             section.weights.copyInto(weights, layout.slice(index).vertexOffset * 4)
         }
         return weights
+    }
+
+    /** The four palette slots per vertex, back to back: what a pick multiplies its matrices by. */
+    private fun mergedJoints(
+        sections: List<MuscleSectionMesh>,
+        layout: MuscleSectionLayout
+    ): IntArray {
+        val joints = IntArray(layout.vertexCount * 4)
+        for ((index, section) in sections.withIndex()) {
+            section.joints.copyInto(joints, layout.slice(index).vertexOffset * 4)
+        }
+        return joints
     }
 
     /** One of the partition's two triangle ranges, its section offsets re-based on the merged buffer. */
@@ -667,6 +739,11 @@ internal class MuscleLayerStage(
         var entities = IntArray(0)
         var slices: List<MuscleSectionSlice> = emptyList()
         var bindPositions = FloatArray(0)
+        /** The merged palette slots and triangle ranges a pick resolves the ray against. */
+        var joints = IntArray(0)
+        var bellyIndices = IntArray(0)
+        var tendonIndices = IntArray(0)
+        var picker: MuscleSectionPicker? = null
         /** The authored skin weights and the copy the BONE_WEIGHTS stream mirrors; null until load. */
         var weights: MuscleSectionWeights? = null
         /** The authored colours and the highlight the COLOR stream mirrors; null until load. */
@@ -756,10 +833,10 @@ internal class MuscleSectionWeights(
 /**
  * One partition's authored per-vertex colours and the copy its `COLOR` stream mirrors.
  *
- * The authored bytes blend the belly's crimson into the tendon's pale fibre vertex by vertex, so the
- * selection tint has to remember what it overwrote: highlighting a section writes the tint into its
- * slice, clearing it copies the authored slice back. A request for the state the stream already
- * holds reports no change, so a steady frame uploads nothing.
+ * The authored bytes blend the belly's crimson into the tendon's pale fibre vertex by vertex, so a role
+ * tint has to remember what it overwrote: lighting a section writes the tint into its slice, clearing it
+ * copies the authored slice back. A request for the level the stream already carries reports no change,
+ * so a steady frame uploads nothing.
  */
 internal class MuscleSectionColors(
     bind: ByteArray,
@@ -769,37 +846,35 @@ internal class MuscleSectionColors(
     /** The colours exactly as exported, four bytes per vertex, kept so a cleared section restores. */
     val bindColours: ByteArray = bind.copyOf()
 
-    /** The colours the vertex buffer carries; only a moved selection rewrites a section's slice. */
+    /** The colours the vertex buffer carries; only a moved role rewrites a section's slice. */
     val colours: ByteArray = bind.copyOf()
 
-    private val highlight = ByteArray(bind.size).also { array ->
-        val tint = byteArrayOf(
-            (TINT_RED * 255f).toInt().toByte(),
-            (TINT_GREEN * 255f).toInt().toByte(),
-            (TINT_BLUE * 255f).toInt().toByte(),
+    /** One flat tint per level, built once: a level replaces a whole section's slice, authored blend and all. */
+    private val tints: Array<ByteArray> = Array(MuscleHighlightLevel.entries.size) { index ->
+        val level = MuscleHighlightLevel.entries[index]
+        val bytes = byteArrayOf(
+            (level.red * 255f).toInt().toByte(),
+            (level.green * 255f).toInt().toByte(),
+            (level.blue * 255f).toInt().toByte(),
             0xFF.toByte()
         )
-        for (entry in 0 until array.size) array[entry] = tint[entry % 4]
+        ByteArray(bind.size) { entry -> bytes[entry % 4] }
     }
 
-    private val highlighted = BooleanArray(slices.size)
+    private val levels = IntArray(slices.size)
 
-    /** Tints or restores one section; false when the highlight already held that state. */
-    fun setHighlight(section: Int, on: Boolean): Boolean {
-        if (highlighted[section] == on) return false
-        highlighted[section] = on
+    /** Tints or restores one section; false when the slice already carried [level]. */
+    fun setHighlight(section: Int, level: MuscleHighlightLevel): Boolean {
+        if (levels[section] == level.ordinal) return false
+        levels[section] = level.ordinal
         val place = slices[section]
         val start = place.vertexOffset * 4
         val end = (place.vertexOffset + place.vertexCount) * 4
-        val source = if (on) highlight else bindColours
+        val source = if (level == MuscleHighlightLevel.NONE) bindColours else tints[level.ordinal]
         source.copyInto(colours, destinationOffset = start, startIndex = start, endIndex = end)
         return true
     }
 
-    private companion object {
-        /** The selection's amber: one tint for a whole section, whatever its authored blend. */
-        const val TINT_RED = 0.95f
-        const val TINT_GREEN = 0.62f
-        const val TINT_BLUE = 0.10f
-    }
+    /** The level [section]'s slice carries; a test reads the tint back through it. */
+    fun levelOf(section: Int): MuscleHighlightLevel = MuscleHighlightLevel.entries[levels[section]]
 }

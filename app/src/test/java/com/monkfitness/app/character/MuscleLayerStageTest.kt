@@ -20,6 +20,7 @@ import com.monkfitness.app.animation.Vector3
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -291,11 +292,14 @@ class MuscleLayerStageTest {
         val start = layout.slice(1).vertexOffset * 4
         val end = (layout.slice(1).vertexOffset + layout.slice(1).vertexCount) * 4
 
-        assertTrue("highlighting a section rewrites its slice", colours.setHighlight(1, true))
+        assertTrue(
+            "lighting a section rewrites its slice",
+            colours.setHighlight(1, MuscleHighlightLevel.PRIMARY)
+        )
         for (vertex in 0 until layout.slice(1).vertexCount) {
             val at = start + vertex * 4
             assertTrue(
-                "the tint is the selection's amber, not the authored blend",
+                "the mover's tint is the warm amber, not the authored blend",
                 colours.colours[at].toInt() and 0xFF > (colours.colours[at + 1].toInt() and 0xFF) &&
                     (colours.colours[at + 1].toInt() and 0xFF) > (colours.colours[at + 2].toInt() and 0xFF)
             )
@@ -312,10 +316,28 @@ class MuscleLayerStageTest {
             colours.colours.copyOfRange(end, authored.size)
         )
 
-        assertFalse("a steady frame re-highlights nothing", colours.setHighlight(1, true))
-        assertTrue("clearing the selection rewrites its slice", colours.setHighlight(1, false))
+        assertFalse(
+            "a steady frame relights nothing",
+            colours.setHighlight(1, MuscleHighlightLevel.PRIMARY)
+        )
+        assertTrue(
+            "a synergist is its own tint, not the mover's",
+            colours.setHighlight(1, MuscleHighlightLevel.SECONDARY)
+        )
+        val synergist = start
+        assertTrue(
+            "the synergist's tint is the cooler one: blue leads red",
+            (colours.colours[synergist + 2].toInt() and 0xFF) > (colours.colours[synergist].toInt() and 0xFF)
+        )
+        assertTrue(
+            "clearing the section rewrites its slice",
+            colours.setHighlight(1, MuscleHighlightLevel.NONE)
+        )
         assertArrayEquals("the authored belly-to-tendon blend returns bit for bit", authored, colours.colours)
-        assertFalse("a steady frame re-clears nothing", colours.setHighlight(1, false))
+        assertFalse(
+            "a steady frame re-clears nothing",
+            colours.setHighlight(1, MuscleHighlightLevel.NONE)
+        )
         assertArrayEquals("a highlight never overwrote the bind copy", authored, colours.bindColours)
     }
 
@@ -363,36 +385,41 @@ class MuscleLayerStageTest {
 
     @Test
     fun aSelectionTintsOnlyThePickedSectionsUniformAndClearsThePreviousOne() {
-        val tinted = BooleanArray(partition.size)
+        val levels = arrayOfNulls<MuscleHighlightLevel>(partition.size)
         var writes = 0
-        val selection = MuscleHighlightSelection(object : MuscleHighlightTarget {
-            override fun setHighlight(section: Int, on: Boolean) {
-                tinted[section] = on
+        val selection = MuscleHighlightSelection(partition.size, object : MuscleHighlightTarget {
+            override fun setHighlight(section: Int, level: MuscleHighlightLevel): Boolean {
+                levels[section] = if (level == MuscleHighlightLevel.NONE) null else level
                 writes++
+                return true
             }
         })
 
-        selection.select(2)
-        assertTrue("the picked section carries the highlight", tinted[2])
-        assertEquals("one section is tinted", 1, tinted.count { it })
+        selection.apply(MuscleHighlightPlan.single(2))
+        assertEquals("the picked section is a mover", MuscleHighlightLevel.PRIMARY, levels[2])
+        assertEquals("one section is tinted", 1, levels.count { it != null })
         assertEquals("one uniform write per selection", 1, writes)
 
-        selection.select(2)
-        assertEquals("re-selecting the same section writes no uniform", 1, writes)
+        selection.apply(MuscleHighlightPlan.single(2))
+        assertEquals("re-applying the same plan writes no uniform", 1, writes)
 
         // Across the partition boundary: the last superficial section to the first deep one.
-        selection.select(7)
-        assertFalse("the section that lost the selection returns to its authored look", tinted[2])
-        assertTrue("the newly picked section carries the highlight", tinted[7])
-        assertEquals("still one section tinted", 1, tinted.count { it })
+        selection.apply(MuscleHighlightPlan.single(7))
+        assertNull("the section that lost the selection returns to its authored look", levels[2])
+        assertEquals("the newly picked section carries the highlight", MuscleHighlightLevel.PRIMARY, levels[7])
+        assertEquals("still one section tinted", 1, levels.count { it != null })
 
-        selection.select(partition.size - 1)
-        assertFalse("the previous section is cleared whatever its layer", tinted[7])
-        assertTrue("the deep section can carry the highlight", tinted[partition.size - 1])
-        assertEquals("still one section tinted", 1, tinted.count { it })
+        selection.apply(MuscleHighlightPlan.single(partition.size - 1))
+        assertNull("the previous section is cleared whatever its layer", levels[7])
+        assertEquals(
+            "the deep section can carry the highlight",
+            MuscleHighlightLevel.PRIMARY,
+            levels[partition.size - 1]
+        )
+        assertEquals("still one section tinted", 1, levels.count { it != null })
 
-        selection.select(MuscleSectionState.NO_SECTION)
-        assertEquals("clearing the selection leaves no tinted section", 0, tinted.count { it })
+        selection.apply(MuscleHighlightPlan.NONE)
+        assertEquals("clearing the selection leaves no tinted section", 0, levels.count { it != null })
     }
 
     @Test

@@ -111,6 +111,10 @@ class CharacterSession(
     private var lastFrameNanos = 0L
     private var smoothedFps = 0f
     private var frames = 0L
+    /** The framing the camera was last placed with; a tap rebuilds its ray from it, never a new frame. */
+    private var framedView: CameraView3D? = null
+    private var viewportWidth = 0
+    private var viewportHeight = 0
     private val frameTimesNanos = LongArray(FRAME_SAMPLE_COUNT)
     private var frameTimeCursor = 0
     private var frameTimeSamples = 0
@@ -503,14 +507,17 @@ class CharacterSession(
      * when the exercise or the surface aspect changes. Both are inputs, never the current phase.
      */
     private fun applyFraming(width: Int, height: Int) {
-        val view = framer.frame(poseBuilder, alternating, width, height)
+        val framing = framer.frame(poseBuilder, alternating, width, height)
+        framedView = framing
+        viewportWidth = width
+        viewportHeight = height
         camera.setLensProjection(
-            view.fovVerticalDegrees.toDouble(), width.toDouble() / height.toDouble(), 0.05, 100.0
+            framing.fovVerticalDegrees.toDouble(), width.toDouble() / height.toDouble(), 0.05, 100.0
         )
         camera.lookAt(
-            view.eyeX.toDouble(), view.eyeY.toDouble(), view.eyeZ.toDouble(),
-            view.targetX.toDouble(), view.targetY.toDouble(), view.targetZ.toDouble(),
-            view.upX.toDouble(), view.upY.toDouble(), view.upZ.toDouble()
+            framing.eyeX.toDouble(), framing.eyeY.toDouble(), framing.eyeZ.toDouble(),
+            framing.targetX.toDouble(), framing.targetY.toDouble(), framing.targetZ.toDouble(),
+            framing.upX.toDouble(), framing.upY.toDouble(), framing.upZ.toDouble()
         )
     }
 
@@ -538,6 +545,52 @@ class CharacterSession(
 
     /** The authored layer's instances in solve order; empty until the anatomy is built. */
     val muscleInstances: List<MuscleInstanceId> get() = sceneFrame?.partition?.instances.orEmpty()
+
+    /** The instance a section index carries; the layer above maps it to a muscle, a side and a role. */
+    fun muscleSection(section: Int): MuscleInstanceId? = muscleInstances.getOrNull(section)
+
+    /** The role a section's colour slice carries, or [MuscleHighlightLevel.NONE] when it is unlit. */
+    fun muscleRole(section: Int): MuscleHighlightLevel =
+        muscleStage?.highlightLevel(section) ?: MuscleHighlightLevel.NONE
+
+    /** Adopts the roles the active exercise resolves to, addressed by section index. */
+    fun setExerciseHighlight(plan: MuscleHighlightPlan) {
+        layers.setExerciseHighlight(plan)
+    }
+
+    fun setMuscleHighlightMode(mode: MuscleHighlightMode) {
+        layers.setHighlightMode(mode)
+    }
+
+    /**
+     * Moves the highlight onto [section] and leaves automatic highlighting for inspection. False when
+     * the layer carries no such section, so a tap on the body cannot select a muscle nobody drew.
+     */
+    fun selectSection(section: Int): Boolean {
+        val instance = muscleInstances.getOrNull(section) ?: return false
+        layers.selectInstance(instance)
+        return true
+    }
+
+    /**
+     * The section under a viewport pixel, or [MuscleSectionState.NO_SECTION]. The ray is rebuilt from
+     * the framing this session already solved, so a tap never re-frames the exercise.
+     */
+    fun pickSection(pixelX: Float, pixelY: Float): Int {
+        val stage = muscleStage ?: return MuscleSectionState.NO_SECTION
+        val framing = framedView ?: return MuscleSectionState.NO_SECTION
+        val ray = PickRay.through(
+            eyeX = framing.eyeX, eyeY = framing.eyeY, eyeZ = framing.eyeZ,
+            forwardX = framing.targetX - framing.eyeX,
+            forwardY = framing.targetY - framing.eyeY,
+            forwardZ = framing.targetZ - framing.eyeZ,
+            upX = framing.upX, upY = framing.upY, upZ = framing.upZ,
+            fovVerticalDegrees = framing.fovVerticalDegrees,
+            width = viewportWidth, height = viewportHeight,
+            pixelX = pixelX, pixelY = pixelY
+        ) ?: return MuscleSectionState.NO_SECTION
+        return stage.pick(ray)
+    }
 
     fun destroy() {
         if (destroyed) return
@@ -626,6 +679,8 @@ class CharacterSession(
             muscleAssetSelected = muscleStage?.state?.selected ?: MuscleSectionState.NO_SECTION,
             muscleHighlightError = muscleStage?.highlightError,
             muscleHighlightApplied = muscleStage?.highlightApplied == true,
+            muscleHighlightMode = selectionGate.highlightMode.name.lowercase(java.util.Locale.US),
+            muscleHighlightedSections = muscleStage?.highlightedCount ?: 0,
             muscleHiddenInstances = selectionGate.hidden.map { "${it.muscleId}:${it.side.name}" },
             muscleSelectedInstance = selectionGate.selected?.let { "${it.muscleId}:${it.side.name}" },
             skinMode = skinMode.name.lowercase(java.util.Locale.US),
@@ -734,7 +789,10 @@ class CharacterSession(
             // over the body; the mask returns on the frame that head solves again.
             stage.setShown(section, selection.showsSection(partition, section, frame))
         }
-        stage.select(selection.selected?.let(partition::indexOf) ?: MuscleSectionState.NO_SECTION)
+        stage.setHighlights(
+            selection.highlightPlan(partition),
+            selection.selected?.let(partition::indexOf) ?: MuscleSectionState.NO_SECTION
+        )
         stageTimings.record(FrameStage.MUSCLE_SKIN, System.nanoTime() - start)
     }
 

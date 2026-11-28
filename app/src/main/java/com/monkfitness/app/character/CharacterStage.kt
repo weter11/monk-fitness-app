@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.TextureView
 import android.view.View
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
@@ -35,6 +37,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.monkfitness.app.R
+import com.monkfitness.app.anatomy.MuscleInstanceId
 import com.monkfitness.app.anatomy.MuscleLayer
 import com.monkfitness.app.animation.MotionCurves
 import com.monkfitness.app.animation.PoseBuilder
@@ -74,8 +77,14 @@ fun CharacterStage(
     backendRequest: BackendRequest = BackendPolicy.production,
     morphology: MorphologyPreset = MorphologyPreset.NEUTRAL,
     debugLayers: Boolean = false,
+    /**
+     * Resolves the muscles this motion trains, by the section index the renderer addresses them with.
+     * It is a caller's function because the mapping names muscles, and this package never does.
+     */
+    highlightFor: (List<MuscleInstanceId>) -> MuscleHighlightPlan = { MuscleHighlightPlan.NONE },
     onSession: (CharacterSession?) -> Unit = {},
-    onUnavailable: (String) -> Unit = {}
+    onUnavailable: (String) -> Unit = {},
+    onMuscleSelected: (MuscleInstanceId?) -> Unit = {}
 ) {
     val poseConfig = remember(animationId) { PoseRegistry.getPoseConfig(animationId) }
     if (poseConfig == null) {
@@ -109,6 +118,12 @@ fun CharacterStage(
     // not the first composition: keying on it alone would leave the initial preset unapplied.
     LaunchedEffect(attachment.session, morphology) {
         attachment.session?.setMorphology(morphology)
+    }
+    // One plan per session: the exercise's roles are resolved once the frame order is known, and a
+    // session is per exercise, so a switch arrives as a new session rather than as a new argument.
+    LaunchedEffect(attachment.session, highlightFor) {
+        val session = attachment.session ?: return@LaunchedEffect
+        session.setExerciseHighlight(highlightFor(session.muscleInstances))
     }
 
     val session = attachment.session
@@ -145,6 +160,20 @@ fun CharacterStage(
                         })
                     }
                 }
+            )
+            // Below the readout and above the view: a tap inspects the muscle under it, and the chips
+            // still take their own clicks because they are drawn after this layer.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(session) {
+                        detectTapGestures { offset ->
+                            val section = session.pickSection(offset.x, offset.y)
+                            if (section != MuscleSectionState.NO_SECTION && session.selectSection(section)) {
+                                onMuscleSelected(session.muscleSection(section))
+                            }
+                        }
+                    }
             )
             if (debugLayers && CharacterFeature.isEnabled) {
                 // The stage itself is full-bleed, so the readout owns the status bar inset it sits under.
@@ -222,6 +251,26 @@ private fun MuscleDebugOverlay(
                     label = { Text(layer.name.lowercase(Locale.US), fontSize = 11.sp) }
                 )
             }
+            MuscleHighlightMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = selection.highlightMode == mode,
+                    onClick = {
+                        controller.setHighlightMode(mode)
+                        selection = controller.selection
+                    },
+                    label = {
+                        Text(
+                            text = stringResource(
+                                when (mode) {
+                                    MuscleHighlightMode.EXERCISE -> R.string.character_debug_highlight_auto
+                                    MuscleHighlightMode.MANUAL -> R.string.character_debug_highlight_manual
+                                }
+                            ),
+                            fontSize = 11.sp
+                        )
+                    }
+                )
+            }
         }
         val instances = session.muscleInstances
         if (selection.showsMeshes && instances.isNotEmpty()) {
@@ -255,7 +304,7 @@ private fun MuscleDebugOverlay(
         }
         SelectionContainer {
             Text(
-                text = describeMuscles(diagnostics),
+                text = describeMuscles(session, diagnostics),
                 color = Color(0xFFB4C8DC),
                 fontSize = 10.sp
             )
@@ -263,7 +312,7 @@ private fun MuscleDebugOverlay(
     }
 }
 
-private fun describeMuscles(diagnostics: CharacterDiagnostics): String = buildString {
+private fun describeMuscles(session: CharacterSession, diagnostics: CharacterDiagnostics): String = buildString {
     if (diagnostics.muscleHeads == 0) {
         append("anatomy solve not built")
         return@buildString
@@ -286,8 +335,14 @@ private fun describeMuscles(diagnostics: CharacterDiagnostics): String = buildSt
         append(diagnostics.muscleAssetSections).append(" sections · ")
         append(diagnostics.muscleAssetLayers.joinToString(",").ifEmpty { "no layer" }).append(" · ")
         append(diagnostics.muscleAssetUploads).append(" palette uploads")
+        if (diagnostics.muscleHighlightedSections > 0) {
+            append("\nhighlighted ").append(diagnostics.muscleHighlightedSections)
+            append(" · ").append(diagnostics.muscleHighlightMode)
+        }
         if (diagnostics.muscleAssetSelected >= 0) {
             append(" · selected ").append(diagnostics.muscleAssetSelected)
+            val role = session.muscleRole(diagnostics.muscleAssetSelected)
+            if (role != MuscleHighlightLevel.NONE) append(' ').append(role.name.lowercase(Locale.US))
             if (diagnostics.muscleHighlightApplied) append(" · material applied")
         }
         val undrawn = diagnostics.muscleAssetSections - diagnostics.muscleAssetDrawn
