@@ -7,9 +7,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * The rig contract of `humanoid_v2`, measured on the asset that ships: every required bone present,
- * TRS nodes only, finite inverse binds that invert their rest world, at most four influences, one
- * skinned renderable, and the triangle budget.
+ * The rig contract of `humanoid_v2` — the baseline the shipped athletic skin is a reskin of — measured
+ * on the asset in the tree: every required bone present, TRS nodes only, finite inverse binds that
+ * invert their rest world, at most four influences, one skinned renderable, and the triangle budget.
  */
 class RigAssetContractTest {
 
