@@ -1579,3 +1579,36 @@ partition must stay one renderable with two geometry entries. An enclosure obser
 with `HelperBindTest.everyMuscleVertexStaysShortOfTheSkin` is the one case worth reporting as a
 regression: the export is proved against the bind pose, and the pose-time surface is what the device
 run adds.
+
+## 10. Stage 5 PR 4 — exercise highlighting and tap picking
+
+Not yet run on the handset. What the build in this PR is meant to answer, and how to read it:
+
+| Check | Reading |
+| --- | --- |
+| Automatic highlighting follows the exercise | with `meshes` on, the readout reads `highlighted n · exercise` where `n` is twice the motion's muscle count (both sides), and the amber sections match the movement being played |
+| Primary and secondary read apart | movers are amber and synergists cooler blue on the same mesh; no section carries both |
+| A mode, not a hidden rule | the `auto` / `manual` chips switch the readout's mode; `auto` restores the exercise's sections after a pick, `manual` keeps the pick |
+| A tap lands on the muscle under the finger | tapping a section prints `selected n primary` and tints it; tapping the body (no section) leaves the readout where it was |
+| A tap respects the layers | with `SUPERFICIAL` off, a tap on a deep section selects it; with both layers off the tap selects nothing |
+| Steady state | `frames` advances 57–60/s with a plan applied; `colorWrites` frozen, `weightWrites` frozen, `muscleSkin` p95 unchanged against the §9 reading |
+| One frame, two skins | a tap that crosses the partition boundary (last superficial to first deep) still answers one `selected` section, and `mesh=66/66` is unchanged |
+| A tap does not re-frame | the camera never breathes across repeated taps; only `selected` and the two partitions' colour uploads move |
+
+The readout's own counters are the evidence for all of it: `colorWrites` must stay where it was when
+the plan stops changing, which is the on-device form of the steady-frame invariant the unit tests hold
+on the JVM. A `selected` index that names a different section from the one under the finger is the
+regression to report: it means the ray, the framing or the palette used for the pick disagrees with
+what the GPU drew.
+
+**What could not be measured here.** There is no device in this environment, so no row above is a
+measurement. On the JVM the change is covered by `ExerciseMuscleMapTest` (the table names only
+registered motions and only atlas muscles; the plan lights both sides; the plan is the same whichever
+order the frame carries its sections), `MuscleSectionPickerTest` (nearest hit, hidden section skipped,
+miss, and a pick that follows the skin rather than the bind pose), `PickRayTest` (centre pixel, edge
+pixels against the lens and the aspect, degenerate basis), `MuscleSectionLayoutTest` (a plan lights
+movers and synergists differently and re-applying it writes nothing) and
+`MuscleLayerStageTest` (a role rewrite is uniform per section, and clearing restores the authored
+bytes). Tap accuracy, the pick's frame cost and whether the two tints actually read apart are the
+three things only the handset can answer.
+

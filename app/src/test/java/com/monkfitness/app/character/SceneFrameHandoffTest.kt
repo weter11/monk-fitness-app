@@ -162,6 +162,37 @@ class SceneFrameHandoffTest {
     }
 
     @Test
+    fun automaticHighlightingYieldsToInspectionAndComesBack() {
+        val controller = CharacterLayerController()
+        val partition = MuscleSectionPartition.of(AnatomyFrame.of(definition))
+        val exercisePlan = MuscleHighlightPlan(primary = intArrayOf(1, 2), secondary = intArrayOf(3))
+
+        controller.setExerciseHighlight(exercisePlan)
+        assertEquals(
+            "the exercise's own roles light by default",
+            exercisePlan,
+            controller.selection.highlightPlan(partition)
+        )
+        assertEquals(MuscleHighlightMode.EXERCISE, controller.selection.highlightMode)
+
+        val revision = controller.revision
+        controller.setExerciseHighlight(exercisePlan)
+        assertEquals("re-adopting the same plan is not a change", revision, controller.revision)
+
+        controller.selectInstance(partition.instances[5])
+        assertEquals("a pick inspects", MuscleHighlightMode.MANUAL, controller.selection.highlightMode)
+        assertEquals(
+            "inspection lights the one section it landed on",
+            MuscleHighlightPlan.single(5),
+            controller.selection.highlightPlan(partition)
+        )
+
+        controller.setHighlightMode(MuscleHighlightMode.EXERCISE)
+        assertEquals("the exercise's roles return", exercisePlan, controller.selection.highlightPlan(partition))
+        assertEquals("and the pick is still recorded for the overlay", partition.instances[5], controller.selection.selected)
+    }
+
+    @Test
     fun hidingOneLayerKeepsTheOtherDrawnAndOnlyTheLastOneOutStopsTheView() {
         val controller = CharacterLayerController()
         controller.toggleMeshes(true)

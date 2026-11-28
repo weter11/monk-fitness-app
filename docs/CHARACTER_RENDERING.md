@@ -279,6 +279,50 @@ memory and compares them with the files on disk. `MuscleMeshReproductionTest` do
 `:app:testDebugUnitTest`, so CI fails on a stale asset without a second toolchain, and a change to the
 atlas, the radius model or the skin clamp that is not re-exported fails on the commit that made it.
 
+## 8.3 Exercise-driven highlighting and tap picking
+
+The layers now answer two questions the reviewer used to answer by hand: which muscles does *this*
+exercise train, and which muscle is under my finger.
+
+**The join lives above the renderer.** `ui/character/ExerciseMuscleMap` holds one row per motion the
+character can play — the animation id, its movers and its synergists, in the atlas' own muscle ids —
+and resolves a row against the section order the frame carries. It is keyed by the motion and by
+nothing else: no day, phase or schedule mode is an input, so the same exercise lights the same
+sections in the 56-day program and in a generated workout. `character/` receives the result as
+`MuscleHighlightPlan`, which is section indices and nothing more, so `MuscleId` and `PathStatus` do not
+cross that seam and no muscle name reaches a Filament call. `CharacterStage` takes the
+resolution as a caller-supplied function (`highlightFor`) rather than importing the table, which is
+what keeps the arrow pointing one way.
+
+**Two roles, two tints, one stream.** `MuscleHighlightLevel` carries the three states a section can be
+in — unlit, `PRIMARY` (the amber a manual pick always used) and `SECONDARY` (a cooler tint) — and
+`MuscleSectionColors` writes them into the same `COLOR` vertex stream the authored belly-to-tendon
+blend lives in. A role is therefore still a tint on the two merged renderables: no third draw, no
+material instance per section, and the renderable count stays 2. A role that changed rewrites that
+section's slice; a plan that changed uploads each partition's colours once; a frame that changed
+nothing writes nothing, which is what keeps the steady-state cost at zero.
+
+**A mode instead of a hidden rule.** `MuscleHighlightMode` picks the source of the plan: `EXERCISE`
+draws the active exercise's movers and synergists, `MANUAL` draws the one section a pick moved. The
+readout carries both as chips and prints which is live, so a highlighted section is never ambiguous.
+Switching to `MANUAL` does not forget the exercise's plan; switching back restores it, because the plan
+and the pick are separate state.
+
+**A tap is a ray against the pose, not against the bind pose.** `PickRay.through` turns a viewport
+pixel into a ray from the framing the session already solved (eye, target, up and the lens — never a
+new frame), and `MuscleSectionPicker` resolves it against the partition's own merged triangles, skinning
+each vertex with `Σ wᵢ · Mᵢ · p` from the same palette the GPU is reading. Picking the bind pose instead
+would answer where a section stood before the exercise moved it. The nearest hit wins across both
+partitions; the mask, not the picker, decides what exists: a hidden section is a zero-weight section,
+so a tap cannot see through a layer that was toggled off. The result reaches the readout as a section
+index, and the layer above turns it into a muscle, a side and a role — the renderer never learns which.
+
+Two limits are deliberate. The muscle layer is still shown through the readout's `meshes` toggle, so
+automatic highlighting is visible only where the layer is; turning the layer on for every hero is a
+performance decision this change does not make. And a pick skins a partition on the frame thread
+(~15k vertices superficial), so it is a tap-time cost and never a per-frame one.
+
+
 ## 9. Performance policy
 
 Measured on device, through the diagnostics overlay: successful frames, frame count, smoothed FPS,

@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.monkfitness.app.anatomy.MuscleLayer
+import com.monkfitness.app.ui.character.ExerciseMuscleMap
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -215,6 +216,7 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             backendRequest = request,
             morphology = morphology,
             debugLayers = overlay,
+            highlightFor = { instances -> ExerciseMuscleMap.planFor(exercise.animationId, instances) },
             onSession = { session = it },
             onUnavailable = { reason -> status = "unavailable: $reason" }
         )
@@ -328,6 +330,8 @@ private fun CharacterDiagnostics.telemetry(): String = buildString {
     append(" solved=").append(musclesSolved)
     append(" selected=").append(muscleSelectedInstance ?: "-")
     append(" highlight=").append(muscleHighlightApplied)
+    append(" role=").append(muscleHighlightMode)
+    append(" lit=").append(muscleHighlightedSections)
     append(" hidden=").append(muscleHiddenInstances.joinToString(",").ifEmpty { "-" })
     for (stage in TRACKED_STAGES) {
         val reading = frameStages.firstOrNull { it.stage == stage } ?: continue

@@ -61,6 +61,10 @@ data class CharacterDiagnostics(
     val muscleHighlightError: String? = null,
     /** True while the selected section's own instance carries the highlight uniform. */
     val muscleHighlightApplied: Boolean = false,
+    /** Which role source lights the sections: `exercise` or `manual`. */
+    val muscleHighlightMode: String = "exercise",
+    /** Sections the last frame's plan lit, movers and synergists together. */
+    val muscleHighlightedSections: Int = 0,
     val muscleHiddenInstances: List<String> = emptyList(),
     val muscleSelectedInstance: String? = null,
     /** The body's own surface: `opaque`, or `xray` while a muscle layer draws through it. */

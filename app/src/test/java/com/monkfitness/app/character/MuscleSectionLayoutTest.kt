@@ -72,19 +72,51 @@ class MuscleSectionLayoutTest {
     @Test
     fun aSelectionWritesOneSectionPerChange() {
         var writes = 0
-        val selection = MuscleHighlightSelection(object : MuscleHighlightTarget {
-            override fun setHighlight(section: Int, on: Boolean) {
+        val selection = MuscleHighlightSelection(3, object : MuscleHighlightTarget {
+            override fun setHighlight(section: Int, level: MuscleHighlightLevel): Boolean {
                 writes++
+                return true
             }
         })
 
-        selection.select(1)
-        assertEquals("the first selection writes one section", 1, writes)
-        selection.select(1)
-        assertEquals("re-selecting it writes nothing", 1, writes)
-        selection.select(2)
-        assertEquals("a move writes the section that lost and the one that won", 3, writes)
-        selection.select(MuscleSectionState.NO_SECTION)
-        assertEquals("clearing writes the last section only", 4, writes)
+        assertEquals("the first selection writes one section", 1, selection.apply(MuscleHighlightPlan.single(1)))
+        assertEquals("and it landed", 1, writes)
+        assertEquals("re-applying it writes nothing", 0, selection.apply(MuscleHighlightPlan.single(1)))
+        assertEquals(
+            "a move writes the section that lost and the one that won",
+            2,
+            selection.apply(MuscleHighlightPlan.single(2))
+        )
+        assertEquals("clearing writes the last section only", 1, selection.apply(MuscleHighlightPlan.NONE))
+        assertEquals("a steady clear writes nothing", 0, selection.apply(MuscleHighlightPlan.NONE))
+        assertEquals("the writes are the four moves, not the applies", 4, writes)
+    }
+
+    @Test
+    fun aPlanLightsMoversAndSynergistsDifferently() {
+        val levels = arrayOfNulls<MuscleHighlightLevel>(4)
+        val selection = MuscleHighlightSelection(4, object : MuscleHighlightTarget {
+            override fun setHighlight(section: Int, level: MuscleHighlightLevel): Boolean {
+                levels[section] = level
+                return true
+            }
+        })
+
+        val plan = MuscleHighlightPlan(primary = intArrayOf(0, 2), secondary = intArrayOf(1))
+        assertEquals("one write per section the plan names", 3, selection.apply(plan))
+        assertEquals(MuscleHighlightLevel.PRIMARY, levels[0])
+        assertEquals(MuscleHighlightLevel.SECONDARY, levels[1])
+        assertEquals(MuscleHighlightLevel.PRIMARY, levels[2])
+        assertEquals("a section the plan omits is left alone", null, levels[3])
+        assertEquals("three sections carry a role", 3, selection.highlighted)
+
+        assertEquals("a steady frame re-applies nothing", 0, selection.apply(plan))
+        assertEquals(
+            "moving a mover to synergist is one write",
+            1,
+            selection.apply(MuscleHighlightPlan(primary = intArrayOf(2), secondary = intArrayOf(0, 1)))
+        )
+        assertEquals(MuscleHighlightLevel.SECONDARY, levels[0])
+        assertEquals("still three lit, only the roles moved", 3, selection.highlighted)
     }
 }

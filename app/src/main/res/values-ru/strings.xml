@@ -1259,4 +1259,6 @@
     <string name="library_counts_dishes">Блюда</string>
     <string name="character_debug_layer_tubes">трубки</string>
     <string name="character_debug_layer_meshes">сетки</string>
+    <string name="character_debug_highlight_auto">авто</string>
+    <string name="character_debug_highlight_manual">вручную</string>
 </resources>

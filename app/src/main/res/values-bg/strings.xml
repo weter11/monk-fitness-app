@@ -1266,4 +1266,6 @@
     <string name="library_counts_dishes">Ястия</string>
     <string name="character_debug_layer_tubes">тръби</string>
     <string name="character_debug_layer_meshes">мрежи</string>
+    <string name="character_debug_highlight_auto">авто</string>
+    <string name="character_debug_highlight_manual">ръчно</string>
 </resources>
