@@ -143,7 +143,7 @@ Proposed for the next stage (`CharacterThumbnails` carries the key and budget):
 - Any failure falls back to the 2D thumbnail. No per-row engine, no animated thumbnails, no
   multi-character scheduler.
 
-## 8. Rig assets: `humanoid_v2`
+## 8. Rig assets: `humanoid_athletic` on the `humanoid_v2` skeleton
 
 `app/src/main/assets/characters/humanoid_v2.glb` is the first rig **generated from
 `SkeletonDefinition`** rather than authored by hand. `scripts/character/generate_humanoid_v2.py`
@@ -170,9 +170,42 @@ skin influences, one skinned renderable, the 30k–40k triangle budget — and r
 joints without failing on them. CI regenerates the asset in memory and requires a byte-identical
 `sha256` (`generate_humanoid_v2.py --check`), so a hand-edited GLB fails the build.
 
-`humanoid_v2.glb` is the shipped asset: `CharacterFeature.ASSET_PATH`, `CHARACTER_ID` and
-`CharacterThumbnails.ASSET_VERSION` all name it, and `humanoid_v1.glb` has been removed. The runtime
-retargets it position-driven: a bone's world rotation is the correction that turns its parent-carried
+`humanoid_v2.glb` is the baseline: `RigAssetContractTest`, the retarget fixtures and
+`HelperBindTest` read it, and the shipped skin is checked against it. `humanoid_athletic.glb` is the
+shipped asset — `CharacterFeature.ASSET_PATH`, `CHARACTER_ID` and
+`CharacterThumbnails.ASSET_VERSION` name it — and it is a **reskin, not a second rig**.
+
+`scripts/character/generate_humanoid_athletic.py` imports the v2 generator's joint tables and, before
+it writes anything, asserts against the shipped `humanoid_v2.glb` that the 34 node names, their
+order, every rest translation, the parent chain, the skin's joint list and all 34 inverse binds are
+identical. Only the tube radii differ: a deeper chest, a narrower waist, heavier deltoid, arm, thigh
+and calf masses — 31,872 triangles, the same five morph targets, 16,875 of 17,300 vertices moved
+(mean 5.4 mm, max 24.0 mm). The script also measures all 288 atlas helper centre lines from
+`anatomy/helpers_v1.json` against the body's own elliptical tubes and refuses a silhouette that lets
+a muscle within 15 % of the skin; the worst station (rectus femoris, 0.3 m down the thigh) sits at
+29 % clear. The torso/arm clearance stays 11.96 mm and CI can pin the asset with `--check`.
+
+## 8.1 The X-ray skin pass
+
+The body ships opaque and stays that way whenever no muscle layer draws: `MuscleSelection.skinMode()`
+is `XRAY` when either `SUPERFICIAL` or `DEEP` is shown under either view (meshes or the diagnostic
+tubes), and `OPAQUE` otherwise. The asset's own material instance is never modified — X-ray is a
+second instance built once at load from the same ubershader permutation with `alphaMode = BLEND`
+(`SkinMaterialSurface`), swapped onto the body's primitive for as long as a layer is visible.
+
+The translucent instance culls back faces and writes no depth, so the opaque muscle renderables
+inside the silhouette are already resolved in the frame buffer when the skin blends over them: there
+is no depth sort against the partitions to get wrong, and the highlight tint stays legible. Alpha is
+0.30 with a higher roughness than the opaque skin, so the grazing angle carries the outline. The
+permitted attribute set of the blend permutation is compared with the body's own instance before it
+is adopted — a mismatch refuses X-ray and leaves the body opaque rather than drawing garbage.
+
+`SkinSurfaceSwitch` applies a mode only when it changes. The render loop asks for the mode every
+frame and the steady frame therefore performs no material write: a toggle costs one transition, and
+the 120 frames after it cost none (`SkinSurfaceTest`). `destroy` restores the asset's instance before
+the translucent one is freed.
+
+The runtime retargets it position-driven: a bone's world rotation is the correction that turns its parent-carried
 bind direction onto the published segment, with `B = Ry(+90°)` supplied once at construction from
 `BoneMap.basis`. The crown and the ten finger bones are unmapped and inherit their parent's world
 rotation with an identity local rotation; no twist policy is applied to them.
@@ -190,9 +223,11 @@ no device in the build environment.
 
 ## 10. Known costs and risks
 
-1. **APK size.** Filament JNI adds ~6.0 MB of arm64 native code and the generated GLB 2.04 MB.
-   Disabled by default but still packaged. A dynamic feature module or flavor split is the next
-   packaging step.
+1. **APK size.** Filament JNI adds ~6.0 MB of arm64 native code and the generated GLBs 4.1 MB — the
+   athletic skin plus the `humanoid_v2` baseline the rig tests read. Disabled by default but still
+   packaged. A dynamic feature module or flavor split is the next packaging step; dropping the baseline
+   from the packaged set would recover 2.1 MB and is safe for the runtime, which only opens
+   `CharacterFeature.ASSET_PATH`.
 2. **Two heroes, one slot.** The expanded session demo and the session preview are never live at
    the same time by construction (only the dialog passes `liveCharacter = true`), but a future screen
    that mounts two heroes would leave the second on 2D. That is the intended degradation.
