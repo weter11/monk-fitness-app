@@ -6,6 +6,8 @@ import com.monkfitness.app.character.GltfRig
 import com.monkfitness.app.character.HelperBindManifest
 import com.monkfitness.app.character.HelperBindSet
 import com.monkfitness.app.character.HelperBinds
+import com.monkfitness.app.character.MuscleMeshBuild
+import com.monkfitness.app.character.MuscleSkinSurface
 import com.monkfitness.app.character.X1Bind
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,9 +23,9 @@ import kotlin.math.sqrt
 
 /**
  * The exported helper binds are a claim about the solver's rest path: four per head at 0/30/70/100 % of
- * arc, exactly on the polyline, in the same asset metres and axes as `humanoid_v2.glb`'s skeleton. Both
- * are re-derived here, so a solver change that moves a rest path, or an export that leaves in engine
- * units, fails instead of shipping a layer bound off the body.
+ * arc, exactly on the polyline, in the same asset metres and axes as `humanoid_athletic.glb`'s
+ * skeleton. Both are re-derived here, so a solver change that moves a rest path, or an export that
+ * leaves in engine units, fails instead of shipping a layer bound off the body.
  *
  * The atlas is exported as one asset per layer, and every gate below runs on both: a layer that
  * crossed the palette limit, lost its body prefix or bound a section to another layer's helpers would
@@ -300,9 +302,9 @@ class HelperBindTest {
                 }
             }
             assertEquals(
-                "${layer.name}: 13 ring vertices of 8 plus two cap centres for each of the " +
-                    "${layer.exportedHeads.size} exported heads",
-                layer.exportedHeads.size * (13 * 8 + 2),
+                "${layer.name}: $RING_COUNT rings of $RING_SEGMENTS plus two cap centres for each of " +
+                    "the ${layer.exportedHeads.size} exported heads",
+                layer.exportedHeads.size * VERTICES_PER_HEAD,
                 vertices
             )
             assertTrue("a vertex's weights must sum to 1, worst $worstWeight", worstWeight <= 1e-4)
@@ -627,6 +629,173 @@ class HelperBindTest {
                 "over the $DEVIATION_BUDGET_METRES m budget",
             worst <= DEVIATION_BUDGET_METRES
         )
+    }
+
+    /**
+     * The sections are drawn inside the body, so the skin must bound every one of them: along a ring
+     * vertex's own ray from the ring's centre line, the body has to extend at least as far as the
+     * vertex stands. Where a path grazes the skin no section fits at all, and the export collapses
+     * that ring to the narrowest face it can draw — so that floor, and nothing wider, is the
+     * tolerance this gate carries.
+     */
+    @Test
+    fun everyMuscleVertexStaysShortOfTheSkin() {
+        val skin = MuscleSkinSurface.read(File(RIG).readBytes())
+        val frame = restFrame()
+        for (layer in layers) {
+            var vertices = 0
+            var beyond = 0
+            var worst = 0.0
+            var worstWhere = ""
+            var rings = 0
+            var gapRings = 0
+            for (primitive in layer.asset.primitives) {
+                val side = MuscleSide.entries.first { primitive.name.endsWith("_${it.name}") }
+                val muscleId = primitive.name.removeSuffix("_${side.name}")
+                for (head in 0 until headsIn(primitive)) {
+                    val slot = frame.heads.indexOf(MuscleHeadId(muscleId, side, head))
+                    require(slot >= 0) { "${primitive.name} head $head is not a slot of this definition" }
+                    for (ring in 0 until RING_COUNT) {
+                        // The muscle's own centre line, not the mean of its vertices: a dented ring's
+                        // centroid drifts, and a ray cast from it would read a neighbouring part.
+                        val centre = centrePoint(frame, slot, ring.toDouble() / (RING_COUNT - 1))
+                        val centreAt = floatArrayOf(centre[0].toFloat(), centre[1].toFloat(), centre[2].toFloat())
+                        var widest = -1.0
+                        var widestVertex = 0
+                        for (segment in 0 until RING_SEGMENTS) {
+                            val length = distanceTo(primitive.positions[vertexOf(head, ring, segment)], centre)
+                            if (length > widest) {
+                                widest = length
+                                widestVertex = segment
+                            }
+                        }
+                        rings++
+                        if (widest > 0.0) {
+                            val reach = skin.reach(
+                                centreAt,
+                                unit(centre, primitive.positions[vertexOf(head, ring, widestVertex)]),
+                                SKIN_REACH_METRES
+                            )
+                            // A gap between two body parts answers `reach` with the whole ray, so this
+                            // counts the rings that look out through one rather than through skin.
+                            if (reach >= SKIN_REACH_METRES) gapRings++
+                        }
+                        for (segment in 0 until RING_SEGMENTS) {
+                            val vertex = primitive.positions[vertexOf(head, ring, segment)]
+                            val length = distanceTo(vertex, centre)
+                            if (!(length > 0.0)) {
+                                throw AssertionError("${primitive.name} head $head ring $ring vertex $segment sits on its own centre")
+                            }
+                            val direction = unit(centre, vertex)
+                            vertices++
+                            // Only the run of surface the vertex could reach matters: a longer ray
+                            // cannot make the body end sooner.
+                            val room = skin.reach(centreAt, direction, MuscleMeshBuild.SKIN_REACH_METRES) - SKIN_MARGIN
+                            val allowed = maxOf(room, MuscleMeshBuild.MIN_MINOR_RADIUS_METRES)
+                            val breach = length - allowed.toDouble()
+                            if (breach > 0.0) beyond++
+                            if (breach > worst) {
+                                worst = breach
+                                worstWhere = "${primitive.name} head $head ring $ring vertex $segment"
+                            }
+                        }
+                    }
+                }
+            }
+            assertTrue("${layer.name} has no vertex to bound", vertices > 0)
+            assertTrue(
+                "${layer.name}: $worstWhere stands ${"%.2f".format(worst * 1000)} mm beyond the skin, over the " +
+                    "${"%.2f".format(MuscleMeshBuild.MIN_MINOR_RADIUS_METRES * 1000)} mm a collapsed ring needs",
+                worst <= MuscleMeshBuild.MIN_MINOR_RADIUS_METRES + 1e-4
+            )
+            println(
+                "L5 ${layer.name} enclosure: $beyond of $vertices vertices reach the skin's floor " +
+                    "(${"%.2f".format(worst * 1000)} mm worst), $gapRings of $rings rings look out through a " +
+                    "gap between body parts"
+            )
+        }
+    }
+
+    /**
+     * Where a belly ends is stated twice — by the atlas' tendon fractions and by the vertex colour that
+     * fades into fibre — and the tendon primitive is a third. All three must agree, or the pale ends
+     * would be drawn under the belly's matte material and the split would be a decoration.
+     */
+    @Test
+    fun theTendonPrimitiveIsThePaleEndOfEverySection() {
+        for (layer in layers) {
+            for (primitive in layer.asset.primitives) {
+                val muscleId = primitive.name.substringBeforeLast('_')
+                val muscle = definition.muscle(muscleId)
+                    ?: throw AssertionError("${primitive.name} names no muscle of the atlas")
+                val origin = muscle.tendon.originFraction
+                val insertion = muscle.tendon.insertionFraction
+                assertTrue("${primitive.name} carries no tendon triangle", primitive.tendonIndices.isNotEmpty())
+
+                // Every vertex of a tendon triangle sits at one end of its own head's path.
+                val fades = TENDON_FADE_ALLOWANCE
+                for (index in primitive.tendonIndices) {
+                    val u = primitive.uvs[index][0]
+                    assertTrue(
+                        "${primitive.name} draws vertex $index (path ${"%.3f".format(u)}) as tendon, " +
+                            "outside the $origin/$insertion the atlas authors",
+                        u <= origin + fades || u >= 1f - insertion - fades
+                    )
+                }
+
+                var bellyGreen = 0.0
+                var bellyRed = 0.0
+                for (index in primitive.bellyIndices) {
+                    bellyGreen += primitive.colours[index][1]
+                    bellyRed += primitive.colours[index][0]
+                }
+                var tendonGreen = 0.0
+                var tendonRed = 0.0
+                for (index in primitive.tendonIndices) {
+                    tendonGreen += primitive.colours[index][1]
+                    tendonRed += primitive.colours[index][0]
+                }
+                val belly = primitive.bellyIndices.size
+                val tendon = primitive.tendonIndices.size
+                assertTrue(
+                    "${primitive.name}: the tendon end is not paler than the belly it belongs to",
+                    tendonGreen / tendon > bellyGreen / belly + 20.0
+                )
+                assertTrue(
+                    "${primitive.name}: the belly is not red-dominant where its tendon is not",
+                    (bellyRed / belly - bellyGreen / belly) > (tendonRed / tendon - tendonGreen / tendon) + 30.0
+                )
+            }
+        }
+    }
+
+    /**
+     * The rest path's own point at arc fraction [u], in the rig's asset metres: the centre line a ring
+     * is built around.
+     */
+    private fun centrePoint(frame: AnatomyFrame, slot: Int, u: Double): DoubleArray {
+        val count = frame.pointCounts[slot]
+        val cumulative = DoubleArray(count)
+        for (index in 1 until count) cumulative[index] = cumulative[index - 1] + distance(frame, slot, index - 1, index)
+        val target = cumulative[count - 1] * u
+        var segment = 0
+        while (segment < count - 2 && cumulative[segment + 1] < target) segment++
+        val span = cumulative[segment + 1] - cumulative[segment]
+        val blend = if (span > 0.0) ((target - cumulative[segment]) / span).coerceIn(0.0, 1.0) else 0.0
+        val engine = DoubleArray(3) { component ->
+            frame.pointComponent(slot, segment, component) +
+                (frame.pointComponent(slot, segment + 1, component) - frame.pointComponent(slot, segment, component)) * blend
+        }
+        return toAsset(engine)
+    }
+
+    /** The unit direction from a ring's centre out to one of its vertices. */
+    private fun unit(centre: DoubleArray, vertex: FloatArray): FloatArray {
+        val dx = vertex[0] - centre[0]
+        val dy = vertex[1] - centre[1]
+        val dz = vertex[2] - centre[2]
+        val length = sqrt(dx * dx + dy * dy + dz * dz)
+        return floatArrayOf((dx / length).toFloat(), (dy / length).toFloat(), (dz / length).toFloat())
     }
 
     /** Whether at least one vertex in the triangle has an influence from a helper in [indices]. */
@@ -1103,7 +1272,12 @@ class HelperBindTest {
             val meshes = root.getJSONArray("meshes")
             primitives = (0 until meshes.length()).map { index ->
                 val mesh = meshes.getJSONObject(index)
-                val attributes = mesh.getJSONArray("primitives").getJSONObject(0).getJSONObject("attributes")
+                val declared = mesh.getJSONArray("primitives")
+                val attributes = declared.getJSONObject(0).getJSONObject("attributes")
+                // The belly is the first primitive and the tendon ends the second; the geometric
+                // gates run over both, because a section is whatever the renderer draws for it.
+                val belly = ints(declared.getJSONObject(0).getInt("indices"))
+                val tendon = if (declared.length() > 1) ints(declared.getJSONObject(1).getInt("indices")) else IntArray(0)
                 Primitive(
                     name = mesh.getString("name"),
                     positions = vectors(attributes.getInt("POSITION"), 3),
@@ -1111,7 +1285,11 @@ class HelperBindTest {
                     tangents = vectors(attributes.getInt("TANGENT"), 4),
                     joints = shorts(attributes.getInt("JOINTS_0"), 4),
                     weights = vectors(attributes.getInt("WEIGHTS_0"), 4),
-                    indices = ints(mesh.getJSONArray("primitives").getJSONObject(0).getInt("indices"))
+                    uvs = vectors(attributes.getInt("TEXCOORD_0"), 2),
+                    colours = bytes(attributes.getInt("COLOR_0"), 4),
+                    bellyIndices = belly,
+                    tendonIndices = tendon,
+                    indices = belly + tendon
                 )
             }
         }
@@ -1138,6 +1316,7 @@ class HelperBindTest {
             }
             val width = when (accessor.getInt("componentType")) {
                 5126 -> 4
+                5121 -> 1
                 5123 -> 2
                 5125 -> 4
                 else -> error("unexpected component type")
@@ -1167,6 +1346,13 @@ class HelperBindTest {
             }
         }
 
+        private fun bytes(accessorIndex: Int, components: Int): List<IntArray> {
+            val (base, count, stride) = layout(accessorIndex)
+            return (0 until count).map { index ->
+                IntArray(components) { entry -> bin.get(base + index * stride + entry).toInt() and 0xFF }
+            }
+        }
+
         private fun ints(accessorIndex: Int): IntArray {
             val (base, count, stride) = layout(accessorIndex)
             return IntArray(count) { index -> bin.getInt(base + index * stride) }
@@ -1179,6 +1365,13 @@ class HelperBindTest {
             val tangents: List<FloatArray>,
             val joints: List<IntArray>,
             val weights: List<FloatArray>,
+            /** Path fraction and ring fraction per vertex. */
+            val uvs: List<FloatArray>,
+            /** Four normalized bytes per vertex: the authored belly-to-tendon blend. */
+            val colours: List<IntArray>,
+            val bellyIndices: IntArray,
+            val tendonIndices: IntArray,
+            /** Both ranges, the belly first: what the section draws, whatever material draws it. */
             val indices: IntArray
         )
     }
@@ -1187,7 +1380,8 @@ class HelperBindTest {
         const val ASSET = "src/main/assets/anatomy/anatomy_v1.json"
         const val MANIFEST = "src/main/assets/anatomy/helpers_v1.json"
         const val DIR = "src/main/assets/characters"
-        const val RIG = "src/main/assets/characters/humanoid_v2.glb"
+        /** The shipped skin: the sections are sculpted to sit inside this surface and copy its binds. */
+        const val RIG = "src/main/assets/characters/humanoid_athletic.glb"
 
         /** A turn this sharp between two helper stations folds any tube of the muscle's own radius. */
         const val HAIRPIN_DEGREES = 90.0
@@ -1201,16 +1395,25 @@ class HelperBindTest {
         const val DEVIATION_BUDGET_METRES = 0.024
 
         /** Vertices around the path; the exporter's own ring, mirrored here as the section's contract. */
-        const val RING_SEGMENTS = 8
+        const val RING_SEGMENTS = 12
 
-        /** Rings per head, so a bend between two helper stations is interpolated rather than cut. */
-        const val RING_COUNT = 13
+        /** Rings per head, so a belly's contour and its two tendon tapers interpolate rather than cut. */
+        const val RING_COUNT = 17
+
+        /** How far a ring's own ray looks for the skin before a gap between body parts explains it. */
+        const val SKIN_REACH_METRES = MuscleMeshBuild.SKIN_REACH_METRES
 
         /** The two capped ends a head adds to its rings. */
         const val VERTICES_PER_HEAD = RING_COUNT * RING_SEGMENTS + 2
 
         /** A weight sum may drift by this much before the skin starts pulling the surface. */
         const val WEIGHT_SUM_TOLERANCE = 1e-4
+
+        /** The colour fade into the tendon that the atlas' fractions bound from either side. */
+        const val TENDON_FADE_ALLOWANCE = 0.03f
+
+        /** Clearance the export keeps between a muscle vertex and the skin it must stay inside. */
+        const val SKIN_MARGIN = 0.0015f
 
         /** Two triangles must share this much chord before they count as crossing, not touching. */
         const val INTERSECTION_EPSILON = 1e-9
