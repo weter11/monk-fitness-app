@@ -21,16 +21,17 @@ object MuscleExportFixture {
     /** Both partitions, in the order the runtime builds them. */
     val LAYERS: List<MuscleLayer> = MuscleLayer.entries
 
-    private val ASSETS: Map<MuscleLayer, String> = mapOf(
-        MuscleLayer.SUPERFICIAL to "src/main/assets/characters/muscles_sup.glb",
-        MuscleLayer.DEEP to "src/main/assets/characters/muscles_deep.glb"
-    )
-
     fun atlas(): HelperBindSet = HelperBindSet.read(File(MANIFEST).readText())
 
     fun binds(layer: MuscleLayer): HelperBinds = atlas().partition(layer)
 
-    fun assetPath(layer: MuscleLayer): String = ASSETS.getValue(layer)
+    /** The body a preset's muscle pair was sculpted against. */
+    fun bodyPath(preset: CharacterPreset = CharacterPreset.DEFAULT): String =
+        "src/main/assets/${preset.bodyAssetPath}"
+
+    /** The GLB [layer] is drawn from under [preset]; read from the preset, never a second table. */
+    fun assetPath(layer: MuscleLayer, preset: CharacterPreset = CharacterPreset.DEFAULT): String =
+        "src/main/assets/${preset.muscleAssetPath(layer)}"
 
     /** The shipped definition reduced to the muscles the named partitions export at least one head for. */
     fun definition(

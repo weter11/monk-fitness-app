@@ -385,9 +385,9 @@ Run in order on each device. "Pass" means the stated observation was actually se
 | 3 | Squat | Squat chip | Hips descend, knees bend, feet stay planted; motion matches the 2D demo in the app | joint defects (knee/hip collapse, penetration) |
 | 4 | Push-up | Push-up chip | Body lowers/raises around the hands, elbows bend, no arm/floor slicing | defects |
 | 5 | Plank | Plank chip | Static hold with small breathing motion; forearms on the floor | defects, any floating/sinking |
-| 6 | Slim | Morphology slim | Silhouette narrows; shoulders/elbows/hips/knees keep volume; no engine restart (frame count keeps rising) | screenshot, deformation defects |
-| 7 | Heavy | Morphology heavy | Torso/waist widen; no limb interpenetration at joints | screenshot, penetration |
-| 8 | Muscular | Morphology muscular | Shoulder/limb volume rises; neutral pose still upright when switching back to neutral | screenshot |
+| 6 | Female preset | Preset chip `female` | Silhouette is narrower at the shoulders and chest with full hips; the exercise plays unchanged; no crash on the session rebuild (frame count restarts, instance count is 34) | screenshot, deformation defects, rebuild time |
+| 7 | Morphology: fat | Overlay slider `fat` → 100 % | Waist and chest widen smoothly with no step, no limb interpenetration at the shoulders or hips | screenshot, penetration |
+| 8 | Morphology: mass and build | `mass` → 100 %, then `build` → 100 %, then back to 0 | Shoulder/limb volume rises, then the whole body scales; the figure stays upright and the pose is identical at every setting | screenshot |
 | 9 | Background / foreground | Home, wait 5 s, return | Rendering pauses in background (no frames, no crash), resumes on return without a black view | resume time, defects |
 | 10 | Screen rotation | Rotate device with auto-rotate on | Activity recreates, character returns upright, correct aspect, no stretched view | rotation count survived, defects |
 | 11 | Surface recreation | Enter split-screen and resize, or turn screen off/on | Character returns after the surface is recreated; `surface` goes false then true; no crash | logcat around detach/attach |
@@ -1612,3 +1612,32 @@ movers and synergists differently and re-applying it writes nothing) and
 bytes). Tap accuracy, the pick's frame cost and whether the two tints actually read apart are the
 three things only the handset can answer.
 
+
+## 11. Stage 6 PR 1 — body presets, morphology and the female asset
+
+Not yet run on the handset. What the build in this PR is meant to answer, and how to read it:
+
+| Check | Reading |
+| --- | --- |
+| A preset is a session, not a mutation | tapping `female_athletic` rebuilds the character: `frames` restarts from a small number under the same PID, the telemetry line's `preset=` flips, and the readout's first line names the new preset |
+| Both presets retarget identically | the same exercise plays the same motion on both presets: joint angles, foot contact and the pelvis height match the male run, because both bodies share one 34-joint rig and one pose |
+| The female silhouette | narrower shoulder line and chest, fuller hip band; limbs thinner than the male preset without the thighs collapsing at the hip |
+| Morphology moves the body, not the rig | `morph` at `1,0,0`, then `0,1,0`, then `0,0,1`: shoulders/limbs thicken, then waist and chest, then the whole body including the head; `joints=` stays 34 and `frames` never stops |
+| Muscles stay inside the skin | with `meshes` on and X-ray active, no section pokes through the surface on either preset, at rest or at the bottom of a squat; the same holds with `morph=1,1,1` |
+| X-ray behaves the same on both | `skin=XRAY` on either preset; toggling the last muscle layer off returns `skin=OPAQUE`, and neither preset reports `(refused)` |
+| Steady state | the `morph` line stops moving once the slider stops: no repeated `setMorphWeights` uploads, `fps`/`p95` unchanged against the §10 reading with the same layers on |
+| Session teardown | switching preset ×5 alternates renders; no native crash, one PID, `dumpsys activity exit-info` gains no `APP CRASH(NATIVE)` timestamp |
+
+A preset switch is the one case that legitimately restarts the frame count: the session owns the
+engine-side asset, so it is destroyed and rebuilt rather than mutated in place. Everything else in the
+table must leave `frames` advancing and the PID unchanged.
+
+**What could not be measured here.** There is no device in this environment, so no row above is a
+measurement; the checklist rows 6–8 in §3 are the device form of the same three cases. On the JVM the
+change is covered by `PresetRigTest` (34-joint identity, rest transforms, inverse binds, morph-target
+names and X-ray preconditions for every preset, plus the female asset's topology and silhouette),
+`MorphologyTest` (band, monotonicity, which control reaches which band, the cache token, and the
+one-upload-per-change guard), `HelperBindTest` (every geometry gate, including muscle enclosure, over
+all four muscle assets against each preset's own skin), `MuscleMeshReproductionTest` and
+`:tools:anatomy-export:checkMuscles` (all four assets are the builder's current output) and
+`PresetRigTest`/`CharacterBoundaryTest` (every preset's body ships in the APK).

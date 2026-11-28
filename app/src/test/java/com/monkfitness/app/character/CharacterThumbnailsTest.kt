@@ -7,20 +7,21 @@ import org.junit.Test
 
 class CharacterThumbnailsTest {
 
-    private val squat = CharacterThumbnails.key("squat_standard", MorphologyPreset.NEUTRAL)
+    private val squat = CharacterThumbnails.key("squat_standard", CharacterPreset.DEFAULT, Morphology.NEUTRAL)
 
     @Test
     fun anUnchangedRequestHitsTheSameEntry() {
-        val same = CharacterThumbnails.key("squat_standard", MorphologyPreset.NEUTRAL)
+        val same = CharacterThumbnails.key("squat_standard", CharacterPreset.DEFAULT, Morphology.NEUTRAL)
         assertTrue(squat == same)
     }
 
     @Test
-    fun exerciseMorphologyTierAndFrameAllInvalidateTheEntry() {
-        assertNotEquals(squat, CharacterThumbnails.key("pushup_standard", MorphologyPreset.NEUTRAL))
-        assertNotEquals(squat, CharacterThumbnails.key("squat_standard", MorphologyPreset.HEAVY))
-        assertNotEquals(squat, CharacterThumbnails.key("squat_standard", MorphologyPreset.NEUTRAL, tier = "reduced"))
-        assertNotEquals(squat, CharacterThumbnails.key("squat_standard", MorphologyPreset.NEUTRAL, progress = 0.9f))
+    fun exercisePresetMorphologyTierAndFrameAllInvalidateTheEntry() {
+        assertNotEquals(squat, CharacterThumbnails.key("pushup_standard", CharacterPreset.DEFAULT, Morphology.NEUTRAL))
+        assertNotEquals(squat, CharacterThumbnails.key("squat_standard", CharacterPreset.FEMALE_ATHLETIC, Morphology.NEUTRAL))
+        assertNotEquals(squat, CharacterThumbnails.key("squat_standard", CharacterPreset.DEFAULT, Morphology(bodyFat = 0.8f)))
+        assertNotEquals(squat, CharacterThumbnails.key("squat_standard", CharacterPreset.DEFAULT, Morphology.NEUTRAL, tier = "reduced"))
+        assertNotEquals(squat, CharacterThumbnails.key("squat_standard", CharacterPreset.DEFAULT, Morphology.NEUTRAL, progress = 0.9f))
         assertNotEquals(
             squat,
             squat.copy(assetVersion = squat.assetVersion + "-next")
@@ -29,8 +30,8 @@ class CharacterThumbnailsTest {
 
     @Test
     fun progressIsQuantisedSoLiveMotionDoesNotFloodTheCache() {
-        val a = CharacterThumbnails.key("squat_standard", MorphologyPreset.NEUTRAL, progress = 0.5f)
-        val b = CharacterThumbnails.key("squat_standard", MorphologyPreset.NEUTRAL, progress = 0.504f)
+        val a = CharacterThumbnails.key("squat_standard", CharacterPreset.DEFAULT, Morphology.NEUTRAL, progress = 0.5f)
+        val b = CharacterThumbnails.key("squat_standard", CharacterPreset.DEFAULT, Morphology.NEUTRAL, progress = 0.504f)
         assertTrue(a == b)
     }
 

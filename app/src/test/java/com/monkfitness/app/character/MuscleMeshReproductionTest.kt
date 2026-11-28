@@ -17,31 +17,35 @@ class MuscleMeshReproductionTest {
 
     @Test
     fun everyShippedMuscleAssetIsWhatTheBuilderWritesToday() {
-        val rig = File(RIG)
-        assertTrue("generated rig missing: ${rig.absolutePath}", rig.isFile)
-        val input = MuscleMeshBuild.Input.of(
-            AnatomyDefinitionLoader.load(File(MuscleExportFixture.ANATOMY).readText()),
-            HelperBindSet.read(File(MuscleExportFixture.MANIFEST).readText()),
-            rig.readBytes()
-        )
+        val definition = AnatomyDefinitionLoader.load(File(MuscleExportFixture.ANATOMY).readText())
+        val atlas = HelperBindSet.read(File(MuscleExportFixture.MANIFEST).readText())
 
-        for (layer in MuscleExportFixture.LAYERS) {
-            val built = MuscleMeshBuild.build(input, layer)
-            val shipped = File(MuscleExportFixture.assetPath(layer)).readBytes()
-            assertEquals(
-                "${layer} asset is ${shipped.size} bytes, the builder writes ${built.size}: " +
-                    "re-run :tools:anatomy-export:exportMuscles",
-                built.size,
-                shipped.size
-            )
-            var firstDifference = -1
-            for (index in built.indices) {
-                if (built[index] != shipped[index]) {
-                    firstDifference = index
-                    break
+        for (preset in CharacterPreset.entries) {
+            val rig = File(MuscleExportFixture.bodyPath(preset))
+            assertTrue("generated rig missing: ${rig.absolutePath}", rig.isFile)
+            val input = MuscleMeshBuild.Input.of(definition, atlas, rig.readBytes())
+            for (layer in MuscleExportFixture.LAYERS) {
+                val built = MuscleMeshBuild.build(input, layer)
+                val shipped = File(MuscleExportFixture.assetPath(layer, preset)).readBytes()
+                assertEquals(
+                    "${preset.id} $layer asset is ${shipped.size} bytes, the builder writes ${built.size}: " +
+                        "re-run :tools:anatomy-export:exportMuscles",
+                    built.size,
+                    shipped.size
+                )
+                var firstDifference = -1
+                for (index in built.indices) {
+                    if (built[index] != shipped[index]) {
+                        firstDifference = index
+                        break
+                    }
                 }
+                assertEquals(
+                    "${preset.id} $layer asset does not match the builder from byte $firstDifference",
+                    -1,
+                    firstDifference
+                )
             }
-            assertEquals("${layer} asset does not match the builder from byte $firstDifference", -1, firstDifference)
         }
     }
 
@@ -51,14 +55,10 @@ class MuscleMeshReproductionTest {
         val input = MuscleMeshBuild.Input.of(
             AnatomyDefinitionLoader.load(File(MuscleExportFixture.ANATOMY).readText()),
             HelperBindSet.read(File(MuscleExportFixture.MANIFEST).readText()),
-            File(RIG).readBytes()
+            File(MuscleExportFixture.bodyPath()).readBytes()
         )
         val superficial = MuscleMeshBuild.build(input, MuscleLayer.SUPERFICIAL)
         val deep = MuscleMeshBuild.build(input, MuscleLayer.DEEP)
         assertTrue("the two partitions must not write the same bytes", !superficial.contentEquals(deep))
-    }
-
-    private companion object {
-        const val RIG = "src/main/assets/${CharacterFeature.ASSET_PATH}"
     }
 }

@@ -24,16 +24,17 @@ object CharacterThumbnails {
     const val MAX_CACHE_BYTES = 4 * 1024 * 1024
     const val MAX_ENTRIES = 24
 
-    /** Bumped whenever the packaged character asset changes; part of every cache key. */
-    const val ASSET_VERSION = "humanoid_athletic/1"
+    /** Bumped whenever the packaged character assets change; part of every cache key. */
+    const val ASSET_VERSION = "presets/1"
 
     fun key(
         animationId: String,
-        morphology: MorphologyPreset,
+        preset: CharacterPreset,
+        morphology: Morphology,
         progress: Float = 0.5f,
         tier: String = DEFAULT_TIER
     ): CharacterThumbnailKey = CharacterThumbnailKey(
-        characterId = CharacterFeature.CHARACTER_ID,
+        characterId = preset.id,
         morphology = morphology.id,
         animationId = animationId,
         qualityTier = tier,

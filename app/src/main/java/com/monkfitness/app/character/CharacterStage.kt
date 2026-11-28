@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.FilterChip
@@ -51,6 +53,7 @@ import java.util.Locale
 /** Everything one stage's session is built from; a keyed exercise switch produces a new value. */
 private class CharacterAttachSpec(
     val request: BackendRequest,
+    val preset: CharacterPreset,
     val poseSource: CharacterPoseSource,
     val poseBuilder: PoseBuilder,
     val alternating: Boolean
@@ -75,7 +78,9 @@ fun CharacterStage(
     animationId: String,
     modifier: Modifier = Modifier,
     backendRequest: BackendRequest = BackendPolicy.production,
-    morphology: MorphologyPreset = MorphologyPreset.NEUTRAL,
+    /** The body archetype to load; a different preset is a different asset pair, so a new session. */
+    preset: CharacterPreset = CharacterPreset.DEFAULT,
+    morphology: Morphology = Morphology.NEUTRAL,
     debugLayers: Boolean = false,
     /**
      * Resolves the muscles this motion trains, by the section index the renderer addresses them with.
@@ -104,9 +109,16 @@ fun CharacterStage(
         }
     }
 
+    // The debug overlay drives both; a caller that passes a new value takes them back.
+    var activePreset by remember { mutableStateOf(preset) }
+    var activeMorphology by remember { mutableStateOf(morphology) }
+    LaunchedEffect(preset) { activePreset = preset }
+    LaunchedEffect(morphology) { activeMorphology = morphology }
+
     val attachment = rememberCharacterAttachment(
         poseSource = poseSource,
         request = backendRequest,
+        preset = activePreset,
         poseBuilder = poseConfig.builder,
         alternating = poseConfig.alternating
     )
@@ -115,9 +127,9 @@ fun CharacterStage(
         attachment.failure?.let(onUnavailable)
     }
     // The session arrives after the effect below commits, so the morphology follows the session and
-    // not the first composition: keying on it alone would leave the initial preset unapplied.
-    LaunchedEffect(attachment.session, morphology) {
-        attachment.session?.setMorphology(morphology)
+    // not the first composition: keying on it alone would leave the initial build unapplied.
+    LaunchedEffect(attachment.session, activeMorphology) {
+        attachment.session?.setMorphology(activeMorphology)
     }
     // One plan per session: the exercise's roles are resolved once the frame order is known, and a
     // session is per exercise, so a switch arrives as a new session rather than as a new argument.
@@ -179,6 +191,10 @@ fun CharacterStage(
                 // The stage itself is full-bleed, so the readout owns the status bar inset it sits under.
                 MuscleDebugOverlay(
                     session = session,
+                    preset = activePreset,
+                    morphology = activeMorphology,
+                    onPreset = { activePreset = it },
+                    onMorphology = { activeMorphology = it },
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .statusBarsPadding()
@@ -195,6 +211,10 @@ fun CharacterStage(
 @Composable
 private fun MuscleDebugOverlay(
     session: CharacterSession,
+    preset: CharacterPreset,
+    morphology: Morphology,
+    onPreset: (CharacterPreset) -> Unit,
+    onMorphology: (Morphology) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val controller = session.layers
@@ -222,6 +242,43 @@ private fun MuscleDebugOverlay(
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // A preset is an asset pair, so a tap here rebuilds the session and reframes with it.
+            CharacterPreset.entries.forEach { candidate ->
+                FilterChip(
+                    selected = candidate == preset,
+                    onClick = { if (candidate != preset) onPreset(candidate) },
+                    label = {
+                        Text(
+                            text = stringResource(
+                                when (candidate) {
+                                    CharacterPreset.MALE_ATHLETIC -> R.string.character_debug_preset_male
+                                    CharacterPreset.FEMALE_ATHLETIC -> R.string.character_debug_preset_female
+                                }
+                            ),
+                            fontSize = 11.sp
+                        )
+                    }
+                )
+            }
+        }
+        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MorphologyControl(
+                label = stringResource(R.string.character_debug_morph_mass),
+                value = morphology.muscleMass,
+                onChange = { onMorphology(Morphology(it, morphology.bodyFat, morphology.build)) }
+            )
+            MorphologyControl(
+                label = stringResource(R.string.character_debug_morph_fat),
+                value = morphology.bodyFat,
+                onChange = { onMorphology(Morphology(morphology.muscleMass, it, morphology.build)) }
+            )
+            MorphologyControl(
+                label = stringResource(R.string.character_debug_morph_build),
+                value = morphology.build,
+                onChange = { onMorphology(Morphology(morphology.muscleMass, morphology.bodyFat, it)) }
+            )
+        }
         androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(
                 selected = selection.showsTubes,
@@ -312,7 +369,29 @@ private fun MuscleDebugOverlay(
     }
 }
 
+/** One `0..1` morphology slider, sized to sit three across a phone's debug overlay. */
+@Composable
+private fun MorphologyControl(
+    label: String,
+    value: Float,
+    onChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.width(104.dp)) {
+        Text(text = "$label ${(value * 100f).toInt()}", color = Color(0xFFB4C8DC), fontSize = 10.sp)
+        androidx.compose.material3.Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = 0f..1f,
+            modifier = Modifier.height(20.dp)
+        )
+    }
+}
+
 private fun describeMuscles(session: CharacterSession, diagnostics: CharacterDiagnostics): String = buildString {
+    // First line, so a device screenshot names the preset and the weights it is reading.
+    append(diagnostics.preset).append(" · ").append(diagnostics.morphology)
+    append('\n')
     if (diagnostics.muscleHeads == 0) {
         append("anatomy solve not built")
         return@buildString
@@ -371,12 +450,13 @@ private const val DEBUG_REFRESH_MILLIS = 500L
 private fun rememberCharacterAttachment(
     poseSource: CharacterPoseSource,
     request: BackendRequest,
+    preset: CharacterPreset,
     poseBuilder: PoseBuilder,
     alternating: Boolean
 ): CharacterAttachment {
     val context = LocalContext.current.applicationContext
-    val spec = remember(request, poseSource, poseBuilder, alternating) {
-        CharacterAttachSpec(request, poseSource, poseBuilder, alternating)
+    val spec = remember(request, preset, poseSource, poseBuilder, alternating) {
+        CharacterAttachSpec(request, preset, poseSource, poseBuilder, alternating)
     }
     var attachment by remember(spec) { mutableStateOf(CharacterAttachment.NONE) }
 
@@ -418,7 +498,7 @@ private fun loadCharacter(context: Context, spec: CharacterAttachSpec): Characte
             request = spec.request,
             selection = selection,
             capabilities = capabilities,
-            assetPath = CharacterFeature.ASSET_PATH,
+            preset = spec.preset,
             poseSource = spec.poseSource,
             poseBuilder = spec.poseBuilder,
             alternating = spec.alternating

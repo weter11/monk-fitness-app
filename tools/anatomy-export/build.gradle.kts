@@ -17,6 +17,7 @@ sourceSets {
             "com/monkfitness/app/animation/**",
             "com/monkfitness/app/poses/**",
             "com/monkfitness/app/character/X1Bind.kt",
+            "com/monkfitness/app/character/CharacterPreset.kt",
             "com/monkfitness/app/character/BoneMap.kt",
             "com/monkfitness/app/character/HelperBindManifest.kt",
             "com/monkfitness/app/character/HelperBinds.kt",
@@ -59,7 +60,7 @@ tasks.register<JavaExec>("exportHelpers") {
 
 tasks.register<JavaExec>("exportMuscles") {
     group = "export"
-    description = "Writes muscles_sup.glb and muscles_deep.glb, each skinned to its layer's helper binds."
+    description = "Writes one muscle pair per body preset, each skinned to its layer's helper binds."
     mainClass.set("com.monkfitness.app.anatomyexport.MuscleMeshExport")
     classpath = sourceSets["main"].runtimeClasspath
 }
@@ -67,7 +68,7 @@ tasks.register<JavaExec>("exportMuscles") {
 // The checked-in assets are the builder's own output; CI fails when they are not.
 tasks.register<JavaExec>("checkMuscles") {
     group = "verification"
-    description = "Fails when muscles_sup.glb or muscles_deep.glb differs from a fresh export."
+    description = "Fails when any preset's muscle asset differs from a fresh export."
     mainClass.set("com.monkfitness.app.anatomyexport.MuscleMeshExport")
     classpath = sourceSets["main"].runtimeClasspath
     args("--check")

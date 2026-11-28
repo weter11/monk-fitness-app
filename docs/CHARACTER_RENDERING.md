@@ -116,16 +116,53 @@ Rules:
 `CharacterBackendTest` proves the attempt order, the fallback, and that only a real Vulkan engine is
 reported as Vulkan; a physical device is still required to know what a given driver does.
 
-## 6. Morphology
+## 6. Morphology and body presets
 
-`MorphologyPreset` (neutral/slim/heavy/muscular) is a vector of morph weights applied with
-`RenderableManager.setMorphWeights` to each skinned renderable. It never rebuilds the engine, never
-touches bone matrices and never changes the rig: a 100° knee is 100° on every preset. The renderable
-target count is read from gltfio, so a preset with more weights than the asset has cannot overrun.
+Two things move the body, and they are deliberately different mechanisms.
 
-Joint-level correctness is proven on the JVM (rest invariant, squat movement, joint mapping).
-Shoulder/elbow/hip/knee *surface* deformation, penetration and anatomical plausibility are **not**
-proven by those tests and require the device checklist.
+**A preset is an asset pair.** `CharacterPreset` (`character/CharacterPreset.kt`) names a body and
+its two muscle GLBs:
+
+| Preset | Body | Superficial / deep muscle layers |
+| --- | --- | --- |
+| `male_athletic` (default) | `characters/humanoid_athletic.glb` | `muscles_sup.glb` / `muscles_deep.glb` |
+| `female_athletic` | `characters/humanoid_female_athletic.glb` | `muscles_sup_female.glb` / `muscles_deep_female.glb` |
+
+Both bodies ride the **same 34-joint skeleton**, with the same joint order, rest translations, parent
+chain and inverse binds as `humanoid_v2.glb`, so a preset switch changes no bone, no retarget and no
+pose: it is a load of a different asset, and `CharacterStage` keys the session on it so the switch
+rebuilds rather than mutating a live rig. `PresetRigTest` measures that identity per preset against
+the baseline, and `HelperBindTest` runs every geometry gate over **all four** muscle assets (two
+presets × two layers) — a gate that read only the pair the runtime happens to load first would leave
+the other preset's enclosure unmeasured.
+
+**Morphology is a weight vector, never a rebuild.** `Morphology(muscleMass, bodyFat, build)` is three
+`0..1` fractions of the skin's own authored morph amplitudes, written by slot into the asset's five
+targets (`ShoulderWidth`, `ChestVolume`, `WaistWidth`, `LimbThickness`, `HeadScale`) and applied with
+`RenderableManager.setMorphWeights` to each skinned renderable. The renderable's target count is read
+from gltfio, so a shorter asset takes the prefix and cannot be overrun. It never rebuilds the engine,
+never touches bone matrices and never changes the rig: a 100° knee is 100° on every preset.
+
+Three consequences hold the design together, and each is gated:
+
+- **Zero is the authored build.** Every preset's muscle pair is exported against its own body at zero
+  weights, so the sculpted sections are enclosed at rest by construction, not by a runtime correction.
+- **No control can shrink the body.** Every weight is `>= 0` and every authored morph delta points
+  outward, so any morphology only moves the skin away from the muscle layer it encloses
+  (`MorphologyTest.noControlEverShrinksTheBody`, `MorphologyTest.noSettingLeavesTheZeroToOneBand`).
+  This is why "slim" is the preset's own baseline rather than a negative weight.
+- **A change is one upload.** `CharacterSession.setMorphology` returns immediately when the setting is
+  the one already applied, and otherwise rewrites a buffer allocated at load and re-uploads it — no
+  per-frame allocation, and a steady frame writes nothing.
+
+The debug overlay (`CharacterStage.MuscleDebugOverlay`) carries both: a preset chip per archetype,
+which rebuilds the session with the new asset pair, and a `mass` / `fat` / `build` slider each, which
+moves the live session's weights. Accordion-free and event-driven: no ticker polls the sliders.
+
+Joint-level correctness is proven on the JVM (rest invariant, squat movement, joint mapping, preset
+rig identity, muscle enclosure per preset). Shoulder/elbow/hip/knee *surface* deformation, penetration
+under load and anatomical plausibility are **not** proven by those tests and still require the device
+checklist in `docs/CHARACTER_DEVICE_VALIDATION.md`.
 
 ## 7. Thumbnails
 
@@ -171,9 +208,8 @@ joints without failing on them. CI regenerates the asset in memory and requires 
 `sha256` (`generate_humanoid_v2.py --check`), so a hand-edited GLB fails the build.
 
 `humanoid_v2.glb` is the baseline: `RigAssetContractTest`, the retarget fixtures and
-`HelperBindTest` read it, and the shipped skin is checked against it. `humanoid_athletic.glb` is the
-shipped asset — `CharacterFeature.ASSET_PATH`, `CHARACTER_ID` and
-`CharacterThumbnails.ASSET_VERSION` name it — and it is a **reskin, not a second rig**.
+`HelperBindTest` read it, and every preset's skin is checked against it. `humanoid_athletic.glb` is
+the default preset's body (`CharacterPreset.DEFAULT`), and it is a **reskin, not a second rig**.
 
 `scripts/character/generate_humanoid_athletic.py` imports the v2 generator's joint tables and, before
 it writes anything, asserts against the shipped `humanoid_v2.glb` that the 34 node names, their
@@ -184,6 +220,18 @@ and calf masses — 31,872 triangles, the same five morph targets, 16,875 of 17,
 `anatomy/helpers_v1.json` against the body's own elliptical tubes and refuses a silhouette that lets
 a muscle within 15 % of the skin; the worst station (rectus femoris, 0.3 m down the thigh) sits at
 29 % clear. The torso/arm clearance stays 11.96 mm and CI can pin the asset with `--check`.
+
+`scripts/character/generate_humanoid_female_athletic.py` writes the female skin the same way and is
+gated harder, because it is the asset most likely to be re-authored by hand: it asserts the 34 node
+names, order, rest translations, parent chain, skin joint list and inverse binds against **both**
+`humanoid_v2.glb` and `humanoid_athletic.glb`, and it asserts that its index buffer is byte-identical
+to the athletic mesh's — the female body is the athletic topology re-radiused, so the two presets share
+every vertex index and every joint weight and differ only in `POSITION` (16,875 of 17,300 vertices
+moved; mean 4.2 mm, max 19.4 mm). The silhouette is measured against the athletic asset rather than
+asserted absolutely, because a linear tube cannot be concave: the female torso is wider at the hip
+(99 mm vs 89 mm half-width), narrower at the waist (94 vs 99) and narrower at the chest (86 vs 104),
+and the worst atlas station still sits at 77 % of its own skin. Triangle and morph-target counts are
+the athletic asset's own, and CI pins the file with `--check`.
 
 ## 8.1 The X-ray skin pass
 
@@ -274,10 +322,12 @@ steady frame uploads nothing.
 
 ### 8.2.2 The asset is checked, not assumed
 
-`MuscleMeshExport --check` (Gradle: `:tools:anatomy-export:checkMuscles`) rebuilds both layers in
-memory and compares them with the files on disk. `MuscleMeshReproductionTest` does the same inside
-`:app:testDebugUnitTest`, so CI fails on a stale asset without a second toolchain, and a change to the
-atlas, the radius model or the skin clamp that is not re-exported fails on the commit that made it.
+`MuscleMeshExport --check` (Gradle: `:tools:anatomy-export:checkMuscles`) rebuilds every preset's
+two layers in memory and compares them with the files on disk — four assets, each built against its
+own preset's body, so the file and the skin it was clamped to cannot drift apart.
+`MuscleMeshReproductionTest` does the same inside `:app:testDebugUnitTest`, so CI fails on a stale
+asset without a second toolchain, and a change to the atlas, the radius model or a preset's skin clamp
+that is not re-exported fails on the commit that made it.
 
 ## 8.3 Exercise-driven highlighting and tap picking
 

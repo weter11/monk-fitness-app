@@ -108,6 +108,27 @@ private data class DebugCommand(val id: Int, val action: String, val instance: S
 
 private data class ExerciseOption(val animationId: String, val label: String)
 
+/** The harness' morphology press: a chip cycles one control through the band and back to zero. */
+private fun nextStep(value: Float): Float = if (value >= 0.75f) 0f else value + 0.5f
+
+private val morphologySteps: List<Pair<String, (Morphology) -> Morphology>> = listOf(
+    "mass" to { m -> Morphology(nextStep(m.muscleMass), m.bodyFat, m.build) },
+    "fat" to { m -> Morphology(m.muscleMass, nextStep(m.bodyFat), m.build) },
+    "build" to { m -> Morphology(m.muscleMass, m.bodyFat, nextStep(m.build)) }
+)
+
+/** `mass,fat,build` as three `0..1` fractions, or null when the token is not that shape. */
+private fun parseMorphology(token: String?): Morphology? {
+    val parts = token?.split(',') ?: return null
+    if (parts.size != 3) return null
+    val values = parts.map { it.trim().toFloatOrNull() ?: return null }
+    return try {
+        Morphology(values[0], values[1], values[2])
+    } catch (error: IllegalArgumentException) {
+        null
+    }
+}
+
 /** A layer name accepted by the `layer` debug action, or null when the token names no layer. */
 private fun muscleLayer(name: String?): MuscleLayer? =
     MuscleLayer.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -150,7 +171,8 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
     val context = LocalContext.current
     val activity = context as? CharacterDiagnosticsActivity
     var exercise by remember { mutableStateOf(exercises.first()) }
-    var morphology by remember { mutableStateOf(MorphologyPreset.NEUTRAL) }
+    var preset by remember { mutableStateOf(CharacterPreset.DEFAULT) }
+    var morphology by remember { mutableStateOf(Morphology.NEUTRAL) }
     var session by remember { mutableStateOf<CharacterSession?>(null) }
     var status by remember { mutableStateOf("starting") }
     var overlay by remember { mutableStateOf(true) }
@@ -178,6 +200,8 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             "hide" -> instance != null
             "show" -> instance != null
             "exercise" -> exercises.any { it.animationId == instruction.instance }
+            "preset" -> CharacterPreset.entries.any { it.id == instruction.instance }
+            "morph" -> parseMorphology(instruction.instance) != null
             "layer" -> muscleLayer(instruction.instance) != null
             "sequence" -> true
             "meshes", "tubes", "pause", "resume", "step", "overlay" -> true
@@ -189,6 +213,9 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             "show" -> instance?.let { target.layers.setInstanceVisible(it, true) }
             "exercise" -> exercises.firstOrNull { it.animationId == instruction.instance }
                 ?.let { exercise = it }
+            "preset" -> CharacterPreset.entries.firstOrNull { it.id == instruction.instance }
+                ?.let { preset = it }
+            "morph" -> parseMorphology(instruction.instance)?.let { morphology = it }
             // Each partition has its own toggle, so a run can prove one skin draws without the other.
             "layer" -> muscleLayer(instruction.instance)
                 ?.let { target.layers.toggleLayer(CharacterLayerId.of(it)) }
@@ -214,6 +241,7 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             animationId = exercise.animationId,
             modifier = Modifier.fillMaxSize(),
             backendRequest = request,
+            preset = preset,
             morphology = morphology,
             debugLayers = overlay,
             highlightFor = { instances -> ExerciseMuscleMap.planFor(exercise.animationId, instances) },
@@ -259,11 +287,20 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MorphologyPreset.entries.forEach { option ->
+                CharacterPreset.entries.forEach { option ->
                     FilterChip(
-                        selected = option == morphology,
-                        onClick = { morphology = option },
+                        selected = option == preset,
+                        onClick = { preset = option },
                         label = { Text(option.id, fontSize = 12.sp) }
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                morphologySteps.forEach { (label, next) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { morphology = next(morphology) },
+                        label = { Text(label, fontSize = 12.sp) }
                     )
                 }
             }
@@ -321,6 +358,8 @@ private fun CharacterDiagnostics.describe(request: BackendRequest): String = bui
 /** One machine-readable line per poll: the readings a device run transcribes into the record. */
 private fun CharacterDiagnostics.telemetry(): String = buildString {
     append("backend=").append(backendToken)
+    append(" preset=").append(preset)
+    append(" morph=").append(morphology)
     append(" skin=").append(skinMode).append(if (skinError == null) "" else "(refused)")
     append(" frames=").append(frames)
     append(" fps=").append(fps.toInt())

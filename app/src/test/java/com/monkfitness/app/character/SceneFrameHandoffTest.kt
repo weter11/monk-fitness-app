@@ -230,16 +230,20 @@ class SceneFrameHandoffTest {
     }
 
     @Test
-    fun theMorphologyPresetNeverOutgrowsTheAssetsTargets() {
+    fun theMorphologyNeverOutgrowsTheAssetsTargets() {
+        val heavy = Morphology(bodyFat = 1f, build = 1f)
+        val expected = FloatArray(Morphology.TARGETS)
+        heavy.writeWeights(expected)
+
         val three = MorphWeightSet(3)
-        assertEquals("an asset with three targets accepts a prefix of the preset", 3, three.apply(MorphologyPreset.HEAVY))
+        assertEquals("an asset with three targets accepts a prefix of the morphology", 3, three.apply(heavy))
         val out = FloatArray(8)
         assertEquals(3, three.copyInto(out))
-        assertArrayEquals(MorphologyPreset.HEAVY.weights.copyOf(3), out.copyOf(3), 0f)
+        assertArrayEquals(expected.copyOf(3), out.copyOf(3), 0f)
         assertEquals("the tail is never written", 0f, out[3], 0f)
 
-        assertEquals(0, MorphWeightSet(0).apply(MorphologyPreset.SLIM))
-        assertEquals(5, MorphWeightSet(5).apply(MorphologyPreset.MUSCULAR))
+        assertEquals(0, MorphWeightSet(0).apply(heavy))
+        assertEquals(5, MorphWeightSet(5).apply(heavy))
     }
 
     private fun assetSectionNames(layer: MuscleLayer): Set<String> {

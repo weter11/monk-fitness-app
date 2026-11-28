@@ -31,8 +31,9 @@ jobs:
       run: |
         python3 scripts/character/generate_humanoid_v2.py --check
         python3 scripts/character/generate_humanoid_athletic.py --check
+        python3 scripts/character/generate_humanoid_female_athletic.py --check
 
-    - name: Verify the muscle assets match their builder
+    - name: Verify every preset's muscle assets match their builder
       run: ./gradlew :tools:anatomy-export:checkMuscles
 
     - name: Upload APK
