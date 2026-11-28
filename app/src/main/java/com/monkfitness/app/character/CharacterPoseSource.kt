@@ -73,6 +73,23 @@ data class CharacterDiagnostics(
     val skinMode: String = "opaque",
     /** Why the translucent skin instance was refused, or null when the body can switch. */
     val skinError: String? = null,
+    /** The haircut, its colour, the garment set and the skin tone the wardrobe draws. */
+    val hairStyle: String = HairStyle.NONE.id,
+    val hairColor: String = HairColor.BRUNETTE.id,
+    val apparel: String = ApparelSet.NONE.id,
+    val skinTone: String = SkinTone.NATIVE.id,
+    /** What the garment draws as: `opaque`, `xray` under a muscle layer, or `hidden`. */
+    val apparelDraw: String = "hidden",
+    /** Why the tone instance was refused, or null when the tone draws. */
+    val skinToneError: String? = null,
+    /** Why the wardrobe could not be built or shown, or null when it drew. */
+    val appearanceError: String? = null,
+    /** Appearance writes (hair, garment, tone): a steady frame must leave this still. */
+    val appearanceWrites: Int = 0,
+    /** Parts of the appearance asset in the scene: the eyes, at most one haircut, at most one garment. */
+    val appearanceLive: Int = 0,
+    /** Frames whose palette reached the wardrobe's skinning buffer. */
+    val appearanceBones: Long = 0,
     /** Per-stage p50/p95 over the same window as [frameTimeP95Ms]; empty until a frame ran. */
     val frameStages: List<FrameStageReading> = emptyList()
 )

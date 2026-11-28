@@ -1,0 +1,124 @@
+package com.monkfitness.app.character
+
+/**
+ * A modular haircut. [meshName] is the part of the appearance asset it draws, or null for [NONE].
+ *
+ * A style is a mesh swap inside one asset, never a second rig: every hair part binds the `Head` joint
+ * alone, so a style change cannot move a bone or a pose.
+ */
+enum class HairStyle(val id: String, val meshName: String?) {
+    NONE("none", null),
+    SHORT_CROP("short_crop", "Hair_ShortCrop"),
+    HIGH_PONYTAIL("high_ponytail", "Hair_HighPonytail"),
+    BOB_CUT("bob_cut", "Hair_BobCut")
+}
+
+/**
+ * A hair colour: the base colour the strands draw in and the sheen lobe that makes light catch them.
+ *
+ * The sheen is a second specular lobe rather than a brighter base colour, which is what keeps a dark
+ * head of hair from reading as a black helmet under a moving light.
+ */
+enum class HairColor(
+    val id: String,
+    val red: Float,
+    val green: Float,
+    val blue: Float,
+    val sheenRed: Float,
+    val sheenGreen: Float,
+    val sheenBlue: Float,
+    val roughness: Float,
+    val sheenRoughness: Float
+) {
+    BLONDE("blonde", 0.42f, 0.30f, 0.11f, 0.75f, 0.62f, 0.36f, 0.34f, 0.28f),
+    BRUNETTE("brunette", 0.10f, 0.062f, 0.034f, 0.34f, 0.24f, 0.15f, 0.38f, 0.32f),
+    BLACK("black", 0.022f, 0.020f, 0.019f, 0.15f, 0.15f, 0.16f, 0.30f, 0.30f),
+    AUBURN("auburn", 0.20f, 0.055f, 0.020f, 0.55f, 0.24f, 0.10f, 0.36f, 0.30f)
+}
+
+/**
+ * A skin tone preset: the body's PBR base colour and the roughness that goes with it.
+ *
+ * [NATIVE] keeps the asset's own authored tone — the body ships its own colour, and a preset that
+ * claimed to be the default would silently repaint it. A deeper tone ships a lower roughness because
+ * the same skin reads glossier the darker it is; that difference is what stops the body reading as one
+ * uniform plastic shell across the presets.
+ */
+enum class SkinTone(
+    val id: String,
+    val red: Float,
+    val green: Float,
+    val blue: Float,
+    val roughness: Float
+) {
+    NATIVE("native", 0f, 0f, 0f, 0f),
+    FAIR("fair", 0.72f, 0.56f, 0.47f, 0.62f),
+    TAN("tan", 0.56f, 0.38f, 0.26f, 0.56f),
+    OLIVE("olive", 0.42f, 0.30f, 0.19f, 0.55f),
+    DEEP("deep", 0.18f, 0.11f, 0.075f, 0.48f);
+
+    /** False for [NATIVE]: the body's own instance draws, and nothing is written. */
+    val authored: Boolean get() = this != NATIVE
+}
+
+/** A modular garment set; [meshName] is the part of the appearance asset it draws. */
+enum class ApparelSet(val id: String, val meshName: String?) {
+    NONE("none", null),
+    COMPRESSION_SET("compression_set", "Apparel_CompressionSet")
+}
+
+/** What a garment draws as this frame, once the muscle layers have had their say. */
+enum class ApparelDraw { HIDDEN, OPAQUE, XRAY }
+
+/**
+ * The garment's own answer to the X-ray pass.
+ *
+ * The muscle sections are drawn *under* the garment, so an opaque garment in X-ray mode would hide the
+ * layer it was opened to inspect. It therefore blends at the skin's own alpha while a muscle layer
+ * draws; a body whose blend permutation was refused ([translucent] false) hides the garment instead of
+ * blocking the layer — the layer being legible is the point of the mode.
+ */
+fun apparelDraw(set: ApparelSet, mode: SkinMode, translucent: Boolean): ApparelDraw = when {
+    set.meshName == null -> ApparelDraw.HIDDEN
+    mode == SkinMode.OPAQUE -> ApparelDraw.OPAQUE
+    translucent -> ApparelDraw.XRAY
+    else -> ApparelDraw.HIDDEN
+}
+
+/**
+ * Everything the wardrobe decides: a haircut, its colour, a garment set and a skin tone.
+ *
+ * It is a value rather than four setters because a change lands as one guarded apply: the switch reads
+ * which of the four moved and writes only those, so dragging a colour chip cannot rewrite the garment.
+ */
+class Appearance(
+    val hairStyle: HairStyle = HairStyle.NONE,
+    val hairColor: HairColor = HairColor.BRUNETTE,
+    val apparel: ApparelSet = ApparelSet.NONE,
+    val skinTone: SkinTone = SkinTone.NATIVE
+) {
+
+    /** A stable token for a cache key, distinct for every distinct setting. */
+    val id: String = "${hairStyle.id}/${hairColor.id}/${apparel.id}/${skinTone.id}"
+
+    fun withHair(style: HairStyle, color: HairColor = hairColor): Appearance =
+        Appearance(style, color, apparel, skinTone)
+
+    fun withApparel(next: ApparelSet): Appearance = Appearance(hairStyle, hairColor, next, skinTone)
+
+    fun withSkin(tone: SkinTone): Appearance = Appearance(hairStyle, hairColor, apparel, tone)
+
+    override fun equals(other: Any?): Boolean =
+        other is Appearance && other.hairStyle == hairStyle && other.hairColor == hairColor &&
+            other.apparel == apparel && other.skinTone == skinTone
+
+    override fun hashCode(): Int =
+        ((hairStyle.hashCode() * 31 + hairColor.hashCode()) * 31 + apparel.hashCode()) * 31 + skinTone.hashCode()
+
+    override fun toString(): String = "Appearance($id)"
+
+    companion object {
+        /** Bare head, no garment, the body's own tone: the look a session starts in. */
+        val DEFAULT = Appearance()
+    }
+}

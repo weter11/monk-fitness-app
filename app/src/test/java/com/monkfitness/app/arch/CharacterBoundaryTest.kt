@@ -82,6 +82,11 @@ class CharacterBoundaryTest {
             val asset = File(path)
             assertTrue("the runtime must ship the body it names for ${preset.id}: $path", asset.isFile)
             assertTrue("a compressed GLB cannot be memory-mapped by gltfio", asset.length() > 1_000_000)
+            val appearance = File("src/main/assets/${preset.appearanceAssetPath}")
+            assertTrue(
+                "the runtime must ship the wardrobe it names for ${preset.id}: ${preset.appearanceAssetPath}",
+                appearance.isFile
+            )
         }
     }
 
