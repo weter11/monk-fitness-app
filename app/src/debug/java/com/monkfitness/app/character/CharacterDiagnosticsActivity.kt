@@ -292,6 +292,7 @@ private fun CharacterDiagnostics.describe(request: BackendRequest): String = bui
     append(" · GLES ").append(capabilities.glEsVersion)
     append(" · Vulkan ").append(capabilities.vulkanSummary)
     append('\n').append(joints).append(" bones · ").append(morphTargets).append(" morphs · ").append(morphology)
+    append(" · skin ").append(skinMode)
     append('\n').append(frames).append(" frames · ").append(fps.toInt()).append(" fps · p95 ")
     append(String.format(Locale.US, "%.2f", frameTimeP95Ms)).append(" ms")
     append(" · surface ").append(hasSurface).append(" · running ").append(running)
@@ -318,6 +319,7 @@ private fun CharacterDiagnostics.describe(request: BackendRequest): String = bui
 /** One machine-readable line per poll: the readings a device run transcribes into the record. */
 private fun CharacterDiagnostics.telemetry(): String = buildString {
     append("backend=").append(backendToken)
+    append(" skin=").append(skinMode).append(if (skinError == null) "" else "(refused)")
     append(" frames=").append(frames)
     append(" fps=").append(fps.toInt())
     append(" p95=").append(fixed(frameTimeP95Ms))

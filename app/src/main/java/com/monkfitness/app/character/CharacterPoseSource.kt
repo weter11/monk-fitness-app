@@ -63,6 +63,10 @@ data class CharacterDiagnostics(
     val muscleHighlightApplied: Boolean = false,
     val muscleHiddenInstances: List<String> = emptyList(),
     val muscleSelectedInstance: String? = null,
+    /** The body's own surface: `opaque`, or `xray` while a muscle layer draws through it. */
+    val skinMode: String = "opaque",
+    /** Why the translucent skin instance was refused, or null when the body can switch. */
+    val skinError: String? = null,
     /** Per-stage p50/p95 over the same window as [frameTimeP95Ms]; empty until a frame ran. */
     val frameStages: List<FrameStageReading> = emptyList()
 )
