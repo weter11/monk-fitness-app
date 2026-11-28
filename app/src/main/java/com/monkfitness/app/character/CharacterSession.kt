@@ -96,6 +96,9 @@ class CharacterSession(
     private var tubeError: String? = null
     private var muscleStage: MuscleLayerStage? = null
     private var muscleError: String? = null
+    private var skinSurface: SkinSurfaceSwitch? = null
+    private var skinMaterial: SkinMaterialSurface? = null
+    private var skinMode: SkinMode = SkinMode.OPAQUE
     private var morphWeights: MorphWeightSet? = null
     private var anatomyError: String? = null
     private var muscleTriangles = 0
@@ -229,6 +232,7 @@ class CharacterSession(
             morphWeights = MorphWeightSet(morphTargetsByRenderable.values.maxOrNull() ?: 0)
 
             applyMorphology(morphology)
+            prepareSkinSurface()
             prepareAnatomy(instance)
             null
         } catch (error: Throwable) {
@@ -255,6 +259,18 @@ class CharacterSession(
             weights.copyInto(buffer)
             renderableManager.setMorphWeights(renderable, buffer, 0)
         }
+    }
+
+    /**
+     * Builds the X-ray instance before the first frame. A refusal leaves the body opaque: the
+     * translucent pass is an overlay state, never a reason to fail the load.
+     */
+    private fun prepareSkinSurface() {
+        val entity = skinnedRenderables.firstOrNull() ?: return
+        val surface = SkinMaterialSurface(engine, renderableManager, materialProvider, entity)
+        skinSurface = SkinSurfaceSwitch(surface)
+        skinMaterial = surface
+        surface.prepare()
     }
 
     /**
@@ -537,6 +553,11 @@ class CharacterSession(
         uiHelper.detach()
         swapChain?.let { engine.destroySwapChain(it) }
         swapChain = null
+        // Before the asset and the provider that own the materials: the body goes back to the
+        // instance the asset shipped with, then the translucent instance this session built dies.
+        skinSurface = null
+        skinMaterial?.destroy()
+        skinMaterial = null
         // Before the asset and the provider that own this layer's material: the tube instance was made
         // by the provider and, on the fallback path, copied an instance the asset is about to free.
         tubeMesh?.destroy()
@@ -607,6 +628,8 @@ class CharacterSession(
             muscleHighlightApplied = muscleStage?.highlightApplied == true,
             muscleHiddenInstances = selectionGate.hidden.map { "${it.muscleId}:${it.side.name}" },
             muscleSelectedInstance = selectionGate.selected?.let { "${it.muscleId}:${it.side.name}" },
+            skinMode = skinMode.name.lowercase(java.util.Locale.US),
+            skinError = skinMaterial?.refusal,
             frameStages = stageTimings.readings()
         )
         lastDiagnostics = diagnostics
@@ -648,6 +671,10 @@ class CharacterSession(
         val poseStart = System.nanoTime()
         val pose = frameProducer.next()
         stageTimings.record(FrameStage.POSE_BUILD, System.nanoTime() - poseStart)
+
+        // A steady frame asks for the mode it already draws and writes nothing; only a toggle lands.
+        skinSurface?.apply(layers.selection.skinMode())
+        skinMode = skinSurface?.mode ?: SkinMode.OPAQUE
 
         solveMuscles(pose)
 

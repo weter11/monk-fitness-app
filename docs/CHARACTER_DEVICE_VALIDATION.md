@@ -1540,3 +1540,22 @@ What this does not establish: the OpenGL ES fallback was never taken on this han
 on the first attempt — so the fallback is proven by the selector's unit tests and not by a device run.
 Translucent Stage 5 materials do not exist yet, so no reading here measures them, and the numbers
 still come from a debug build whose flag is off in every shipped configuration.
+
+## 8. Stage 5 PR 2 — the athletic skin and the X-ray pass
+
+Not yet run on the handset. What the build in this PR is meant to answer, and how to read it:
+
+| Check | Reading |
+| --- | --- |
+| The athletic skin loads | `joints=34`, `morphs=5`, no `error:`; the figure is visibly deeper in the chest and narrower at the waist than the Stage-4 mannequin |
+| Opaque by default | `skin=opaque` with both muscle layers off; the body casts its ground shadow |
+| X-ray on a layer | toggle `SUPERFICIAL` or `DEEP` on with the mesh view → `skin=xray`, `mesh=66/66` still, all sections legible through the torso |
+| No depth artefacts | no skin-coloured band cutting across a section, no section vanishing behind the sternum or the abdomen at any pose |
+| Steady state | `frames` advances 57–60/s with `skin=xray` held; no `muscleSkin` or `frameStages` regression against the Stage-4 table above |
+| Back to opaque | toggling the last layer off returns `skin=opaque` and restores the shadow |
+
+A `skin=opaque(refused)` reading means the blend permutation's attribute set did not match the body's
+instance and X-ray was refused rather than drawn wrong; the `skinError` string in
+`CharacterDiagnostics` carries the reason. Nothing in this change touches `animation/**`, `poses/**`,
+`CharacterFrameProducer.kt`, `ExerciseCameraFramer3D.kt` or the nine `UNAFFECTED_CORPUS_DIGEST`
+guards.
