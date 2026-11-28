@@ -1559,3 +1559,23 @@ instance and X-ray was refused rather than drawn wrong; the `skinError` string i
 `CharacterDiagnostics` carries the reason. Nothing in this change touches `animation/**`, `poses/**`,
 `CharacterFrameProducer.kt`, `ExerciseCameraFramer3D.kt` or the nine `UNAFFECTED_CORPUS_DIGEST`
 guards.
+
+## 9. Stage 5 PR 3 — the sculpted muscles and their two materials
+
+Not yet run on the handset. What this build is meant to answer, and how to read it:
+
+| Check | Reading |
+| --- | --- |
+| Both partitions still load | `mesh=66/66`, `solved=true`, no `error:`; the readout's section count is unchanged by the sculpting |
+| Two primitives, one renderable | the readout's `mesh=66/66` is unchanged, and the layer still holds one entity per partition — the tendon range is a second geometry entry of that entity, not a fourth renderable |
+| The belly reads as a belly | the superficial layer shows a rounded contour with longitudinal grooves under the key light, not a constant-width sleeve |
+| The tendon ends read as tendon | the pale ends of each section catch a highlight the belly does not; the boundary sits at the atlas' tendon fractions, not at a ring count |
+| Enclosure | no section pokes through the skin at any pose in the sequence, in the opaque view; where a path runs on the skin the section reads as a flat strap, never as a spike |
+| Steady state | `frames` advances 57–60/s with both layers on; `muscleSkin` p95 within ~0.1 ms of the Stage-4 reading, and `weightWrites`/`colorWrites` frozen |
+| Region cost | skinning 14,688 vertices instead of 7,632 (two primitives per partition); the `muscleSkin` stage is the number that answers it |
+
+A `renderables=4` reading means `MuscleLayerStage` built a second entity for the tendon range; the
+partition must stay one renderable with two geometry entries. An enclosure observation that disagrees
+with `HelperBindTest.everyMuscleVertexStaysShortOfTheSkin` is the one case worth reporting as a
+regression: the export is proved against the bind pose, and the pose-time surface is what the device
+run adds.

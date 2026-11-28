@@ -32,6 +32,9 @@ jobs:
         python3 scripts/character/generate_humanoid_v2.py --check
         python3 scripts/character/generate_humanoid_athletic.py --check
 
+    - name: Verify the muscle assets match their builder
+      run: ./gradlew :tools:anatomy-export:checkMuscles
+
     - name: Upload APK
       uses: actions/upload-artifact@v7
       with:

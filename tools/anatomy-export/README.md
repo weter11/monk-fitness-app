@@ -31,6 +31,7 @@ or with explicit paths:
 | `--anatomy` | `<root>/app/src/main/assets/anatomy/anatomy_v1.json` |
 | `--rig` | `<root>/app/src/main/assets/characters/humanoid_v2.glb` |
 | `--out` | `<root>/app/src/main/assets/anatomy/helpers_v1.json` |
+| `--rig` (muscles) | `<root>/app/src/main/assets/characters/humanoid_athletic.glb` |
 
 `MuscleMeshExport` takes `--root`, `--anatomy`, `--rig`, `--helpers`, and one output per layer:
 `--sup-out` defaulting to `<root>/app/src/main/assets/characters/muscles_sup.glb` (the Stage-3 name,
@@ -66,23 +67,45 @@ non-finite rest length is refused before it can be serialised as invalid JSON, a
 
 ## The muscle assets
 
-`muscles_sup.glb` and `muscles_deep.glb` are each one skinned section per muscle and side — one
-primitive each, named `<muscleId>_<side>` — over a skin of the rig's own 34 joints, whose inverse
-binds are copied from `humanoid_v2.glb` byte for byte, followed by that layer's helpers in manifest
-order. The superficial asset carries 46 sections over 242 joints; the deep asset 20 sections over
-114. A vertex carries at most two influences; every ring between two stations is weighted between the
-two helpers that own that arc fraction.
+`muscles_sup.glb` and `muscles_deep.glb` are each one skinned section per muscle and side, named
+`<muscleId>_<side>`, over a skin of the rig's own 34 joints, whose inverse binds are copied from
+`humanoid_athletic.glb` byte for byte, followed by that layer's helpers in manifest order. The
+superficial asset carries 46 sections over 242 joints; the deep asset 20 sections over 114. A vertex
+carries at most two influences; every ring between two stations is weighted between the two helpers
+that own that arc fraction.
 
-They are a deterministic stand-in, not art. The rings sit on the solver's rest path and their frames
-are slerped between the two helpers' bind frames, which is the same blend linear-blend skinning
-applies, so the surface is where the skin will put it. `HelperBindTest` gates both: inverse binds
-equal the manifest within `1e-3 m`, the 34-joint body prefix is identical, uniform scale 1 on every
-helper, at most four influences per vertex, finite unit normals and tangents, positive section
-volume, no degenerate triangle, and no triangle facing into the surface. The one exception is
-gluteus maximus, whose rest path doubles back through 125° between two stations: a tube of the
-muscle's own radius cannot follow that without folding, so its fold is held to a measured area and
-disappears when authored geometry replaces this mesh. Sections of different layers live in different
-assets, so a superficial section may sit over a deep one; the interpenetration check is per asset.
+The geometry itself is `character/MuscleMeshBuild.kt` in the app module, not here: the builder that
+writes the assets is the one the app's tests re-run, so `MuscleMeshReproductionTest` fails the build
+when a checked-in asset is stale. This tool is the command line over it.
+
+A section is a sculpted surface rather than a tube: 17 rings of 12 vertices around each head's solved
+rest path, with the radius eased between the atlas' knots, an elliptical cross-section taken from
+`widthMetres`/`thicknessMetres` and oriented by which way the skin is closer, fibre grooves that fade
+as the muscle thins, and normals/tangents derived from the sculpted surface itself. Each ring is then
+held short of the skin: `MuscleSkinSurface` answers how far the body still extends along a ring
+vertex's own ray (the far side of the first run of crossings, because the body is a stack of
+overlapping shells), and the vertex is pulled in to that bound. The belly and the tendon ends are two
+primitives over the same vertices, the second drawn under a glossier material, and `COLOR_0` carries
+the authored crimson-to-fibre blend per vertex.
+
+`HelperBindTest` gates both assets: inverse binds equal the manifest within `1e-3 m`, the 34-joint
+body prefix is identical, uniform scale 1 on every helper, at most four influences per vertex, finite
+unit normals and tangents, positive section volume, no degenerate triangle, no triangle facing into
+the surface, no vertex beyond the skin, and the tendon range pale where the belly is not. The one
+exception is gluteus maximus, whose rest path doubles back through 125° between two stations: a
+section of the muscle's own width cannot follow that without folding, so its fold is held to a
+measured area. Sections of different layers live in different assets, so a superficial section may sit
+over a deep one; the interpenetration check is per asset.
+
+## Checking the shipped assets
+
+```bash
+./gradlew :tools:anatomy-export:checkMuscles
+```
+
+regenerates both layers in memory and compares them with the files on disk, failing the build when
+they differ. `MuscleMeshReproductionTest` runs the same comparison inside `:app:testDebugUnitTest`,
+so CI covers it without the export module.
 
 ## Why a JVM module
 
