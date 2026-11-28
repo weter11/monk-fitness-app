@@ -2,6 +2,7 @@ package com.monkfitness.app.anatomy
 
 import com.monkfitness.app.animation.SkeletonDefinition
 import com.monkfitness.app.animation.Vector3
+import com.monkfitness.app.character.CharacterPreset
 import com.monkfitness.app.character.GltfRig
 import com.monkfitness.app.character.HelperBindManifest
 import com.monkfitness.app.character.HelperBindSet
@@ -40,11 +41,16 @@ class HelperBindTest {
 
     private val atlas: HelperBindSet = HelperBindSet.read(File(MANIFEST).readText())
 
-    /** The two exported layers, each with its own partition, asset and coverage. */
-    private val layers: List<LayerAsset> = listOf(
-        LayerAsset(MuscleLayer.SUPERFICIAL, "muscles_sup.glb"),
-        LayerAsset(MuscleLayer.DEEP, "muscles_deep.glb")
-    )
+    /**
+     * Every preset's exported layers, each with its own partition, asset, body and coverage. Each
+     * preset's muscle pair is sculpted against its own skin, so a gate that read only the pair the
+     * runtime happens to load first would leave the other preset's enclosure unmeasured.
+     */
+    private val layers: List<LayerAsset> = CharacterPreset.entries.flatMap { preset ->
+        MuscleLayer.entries.map { layer ->
+            LayerAsset(preset, layer, preset.muscleAssetPath(layer).substringAfterLast('/'))
+        }
+    }
 
     /**
      * One layer's export: the partition its manifest carries, the heads that partition binds, and the
@@ -52,13 +58,20 @@ class HelperBindTest {
      * the manifest, never a list of names — and [eachLayerExportCoversEveryHeadOfThatLayerInFrameOrder]
      * pins that coverage to the frame's head order.
      */
-    private inner class LayerAsset(val layer: MuscleLayer, file: String) {
+    private inner class LayerAsset(val preset: CharacterPreset, val layer: MuscleLayer, file: String) {
 
-        val name: String = file
+        val name: String = "${preset.id}/$file"
         val binds: HelperBinds = atlas.partition(layer)
         val exportedHeads: List<MuscleHeadId> = binds.binds.map { it.head }.distinct()
         val muscles: Set<String> = exportedHeads.mapTo(HashSet()) { it.muscleId }
         val asset: MuscleAsset = MuscleAsset(File("$DIR/$file"))
+
+        /** The body this asset's sections were clamped to, in the same metres and axes. */
+        val skin: MuscleSkinSurface by lazy {
+            MuscleSkinSurface.read(File("src/main/assets/${preset.bodyAssetPath}").readBytes())
+        }
+
+        val body: GltfRig by lazy { GltfRig.parse(File("src/main/assets/${preset.bodyAssetPath}").readBytes()) }
     }
 
     @Test
@@ -75,11 +88,13 @@ class HelperBindTest {
                 layer.exportedHeads
             )
         }
-        assertEquals(
-            "the two layer assets must cover the whole atlas, head for head",
-            frame.headCount,
-            layers.sumOf { it.exportedHeads.size }
-        )
+        for (preset in CharacterPreset.entries) {
+            assertEquals(
+                "${preset.id}: the two layer assets must cover the whole atlas, head for head",
+                frame.headCount,
+                layers.filter { it.preset == preset }.sumOf { it.exportedHeads.size }
+            )
+        }
     }
 
     @Test
@@ -140,30 +155,40 @@ class HelperBindTest {
         val manifest = manifest()
         assertEquals("helpers are written in the rig's own unit", HelperBindManifest.UNITS, manifest.getString("units"))
 
-        val envelope = bodyEnvelope()
-        // The rig is a metre-scale body: a manifest left in engine units is ~247x this tall.
-        assertTrue("the rig's body is ${envelope[4]} m tall, not a metre-scale human", envelope[4] in 1.4..2.0)
-
         val helpers = manifest.getJSONArray("helpers")
         var lowest = Double.MAX_VALUE
         var highest = -Double.MAX_VALUE
-        for (index in 0 until helpers.length()) {
-            val helper = helpers.getJSONObject(index)
-            val name = helper.getString("name")
-            val position = helper.getJSONArray("position")
-            val point = doubleArrayOf(position.getDouble(0), position.getDouble(1), position.getDouble(2))
-            lowest = minOf(lowest, point[1])
-            highest = maxOf(highest, point[1])
-            assertTrue("$name sits at y=${point[1]} m, outside the body's 0.0..1.75 m", point[1] >= 0.0 && point[1] <= 1.75)
+        // Every preset is measured, because a helper that leaves the female skin never has to leave
+        // the male one: the atlas is shared and only the surface under it differs.
+        for (preset in CharacterPreset.entries) {
+            val envelope = bodyEnvelope(preset.bodyAssetPath)
+            // The rig is a metre-scale body: a manifest left in engine units is ~247x this tall.
             assertTrue(
-                "$name at (${point[0]}, ${point[1]}, ${point[2]}) m leaves the rig's body envelope " +
-                    "x ${envelope[0]}..${envelope[3]}, y ${envelope[1]}..${envelope[4]}, z ${envelope[2]}..${envelope[5]}",
-                point[0] >= envelope[0] && point[0] <= envelope[3] &&
-                    point[1] >= envelope[1] && point[1] <= envelope[4] &&
-                    point[2] >= envelope[2] && point[2] <= envelope[5]
+                "the ${preset.id} body is ${envelope[4]} m tall, not a metre-scale human",
+                envelope[4] in 1.4..2.0
             )
+            for (index in 0 until helpers.length()) {
+                val helper = helpers.getJSONObject(index)
+                val name = helper.getString("name")
+                val position = helper.getJSONArray("position")
+                val point = doubleArrayOf(position.getDouble(0), position.getDouble(1), position.getDouble(2))
+                lowest = minOf(lowest, point[1])
+                highest = maxOf(highest, point[1])
+                assertTrue(
+                    "$name sits at y=${point[1]} m, outside the body's 0.0..1.75 m",
+                    point[1] >= 0.0 && point[1] <= 1.75
+                )
+                assertTrue(
+                    "$name at (${point[0]}, ${point[1]}, ${point[2]}) m leaves the ${preset.id} body " +
+                        "envelope x ${envelope[0]}..${envelope[3]}, y ${envelope[1]}..${envelope[4]}, " +
+                        "z ${envelope[2]}..${envelope[5]}",
+                    point[0] >= envelope[0] && point[0] <= envelope[3] &&
+                        point[1] >= envelope[1] && point[1] <= envelope[4] &&
+                        point[2] >= envelope[2] && point[2] <= envelope[5]
+                )
+            }
         }
-        println("helper y bounds = $lowest..$highest m, inside the rig's envelope")
+        println("helper y bounds = $lowest..$highest m, inside every preset's envelope")
     }
 
     @Test
@@ -205,8 +230,8 @@ class HelperBindTest {
     fun everyMuscleAssetKeepsTheBodyRigAsItsJointPrefix() {
         // The host passes the body's own skinning buffer into the layer's palette, so the first joints
         // must be the rig's, matrix for matrix: any edit there would move the whole body.
-        val body = GltfRig.parse(File(RIG).readBytes())
         for (layer in layers) {
+            val body = layer.body
             assertEquals("${layer.name} prefixes the rig's ${body.jointNodes.size} joints", layer.binds.skinJoints, body.jointNodes.size)
             for (index in 0 until body.jointNodes.size) {
                 val expected = body.inverseBinds[index]
@@ -640,9 +665,9 @@ class HelperBindTest {
      */
     @Test
     fun everyMuscleVertexStaysShortOfTheSkin() {
-        val skin = MuscleSkinSurface.read(File(RIG).readBytes())
         val frame = restFrame()
         for (layer in layers) {
+            val skin = layer.skin
             var vertices = 0
             var beyond = 0
             var worst = 0.0
@@ -1157,9 +1182,9 @@ class HelperBindTest {
         return doubleArrayOf(direction.x.toDouble(), direction.y.toDouble(), direction.z.toDouble())
     }
 
-    /** `[minX, minY, minZ, maxX, maxY, maxZ]` of the rig's skinned body, read from the GLB's accessors. */
-    private fun bodyEnvelope(): DoubleArray {
-        val buffer = ByteBuffer.wrap(File(RIG).readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+    /** `[minX, minY, minZ, maxX, maxY, maxZ]` of [path]'s skinned body, read from the GLB's accessors. */
+    private fun bodyEnvelope(path: String = RIG): DoubleArray {
+        val buffer = ByteBuffer.wrap(File("src/main/assets/$path").readBytes()).order(ByteOrder.LITTLE_ENDIAN)
         buffer.int // magic
         buffer.int // version
         buffer.int // total length
@@ -1380,8 +1405,8 @@ class HelperBindTest {
         const val ASSET = "src/main/assets/anatomy/anatomy_v1.json"
         const val MANIFEST = "src/main/assets/anatomy/helpers_v1.json"
         const val DIR = "src/main/assets/characters"
-        /** The shipped skin: the sections are sculpted to sit inside this surface and copy its binds. */
-        const val RIG = "src/main/assets/characters/humanoid_athletic.glb"
+        /** The default preset's skin: the shared rig contract is measured against it first. */
+        val RIG = CharacterPreset.DEFAULT.bodyAssetPath
 
         /** A turn this sharp between two helper stations folds any tube of the muscle's own radius. */
         const val HAIRPIN_DEGREES = 90.0

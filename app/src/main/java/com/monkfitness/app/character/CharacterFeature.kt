@@ -9,26 +9,13 @@ import com.monkfitness.app.anatomy.MuscleLayer
  */
 object CharacterFeature {
 
-    const val ASSET_PATH = "characters/humanoid_athletic.glb"
-
     /**
-     * The baseline mannequin the athletic skin is a reskin of. Same joints, same rest stance, same
-     * inverse binds; the rig tests still measure it, and the athletic asset is checked against it.
+     * The baseline mannequin every preset is a reskin of — same joints, same rest stance, same
+     * inverse binds. The rig tests still measure it, and each preset's body is checked against it.
      */
     const val BASELINE_ASSET_PATH = "characters/humanoid_v2.glb"
 
     const val ANATOMY_PATH = "anatomy/anatomy_v1.json"
-
-    /** The helper-bound muscle assets, one skin per layer; their binds come from [HelperBindSet.ASSET_PATH]. */
-    const val MUSCLE_ASSET_PATH = "characters/muscles_sup.glb"
-    const val MUSCLE_DEEP_ASSET_PATH = "characters/muscles_deep.glb"
-    const val CHARACTER_ID = "humanoid_athletic"
-
-    /** The GLB that skins [layer]: each partition is exported under the 255-bone limit on its own. */
-    fun muscleAssetPath(layer: MuscleLayer): String = when (layer) {
-        MuscleLayer.SUPERFICIAL -> MUSCLE_ASSET_PATH
-        MuscleLayer.DEEP -> MUSCLE_DEEP_ASSET_PATH
-    }
 
     /** The label a partition's failures carry in the readout. */
     fun muscleAssetLabel(layer: MuscleLayer): String = layer.name.lowercase(java.util.Locale.US)

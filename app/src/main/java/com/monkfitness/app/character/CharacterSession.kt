@@ -49,7 +49,7 @@ class CharacterSession(
     private val request: BackendRequest,
     private val selection: BackendSelection<Engine>,
     private val capabilities: GraphicsCapabilities,
-    private val assetPath: String,
+    private val preset: CharacterPreset = CharacterPreset.DEFAULT,
     private val poseSource: CharacterPoseSource,
     private val poseBuilder: PoseBuilder,
     private val alternating: Boolean,
@@ -83,7 +83,11 @@ class CharacterSession(
     private var unitsPerMetre = 1f
 
     private var retargeter: PoseRetargeter? = null
-    private var morphology = MorphologyPreset.NEUTRAL
+    private var morphology: Morphology = Morphology.NEUTRAL
+    /** One upload buffer per asset target count, allocated at load and rewritten in place. */
+    private var morphUpload: FloatArray = FloatArray(0)
+    /** The guard that keeps a steady setting from uploading weights again. */
+    private val morphologySwitch = MorphologySwitch { next -> uploadMorphology(next) }
 
     /** The dev-only layer switchboard: toggled from the debug overlay, read by the diagnostics. */
     val layers: CharacterLayerController = CharacterLayerController()
@@ -185,6 +189,7 @@ class CharacterSession(
     /** Loads and binds the character. Returns an error message, or null on success. */
     fun load(): String? {
         if (destroyed) return "session already destroyed"
+        val assetPath = preset.bodyAssetPath
         return try {
             val bytes = context.assets.open(assetPath).use { it.readBytes() }
             val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
@@ -233,7 +238,9 @@ class CharacterSession(
             boneBuffer = ByteBuffer.allocateDirect(jointCount * 16 * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer()
             unitsPerMetre = X1Bind.unitsPerMetre(definition)
-            morphWeights = MorphWeightSet(morphTargetsByRenderable.values.maxOrNull() ?: 0)
+            val targetCount = morphTargetsByRenderable.values.maxOrNull() ?: 0
+            morphWeights = MorphWeightSet(targetCount)
+            morphUpload = FloatArray(targetCount)
 
             applyMorphology(morphology)
             prepareSkinSurface()
@@ -246,23 +253,35 @@ class CharacterSession(
         }
     }
 
-    fun setMorphology(preset: MorphologyPreset) {
-        morphology = preset
-        applyMorphology(preset)
+    /**
+     * Moves the body to [next]. The upload is the only work: the weights are rewritten in place into
+     * a buffer sized at load, so a setting the asset already holds costs nothing and a steady frame
+     * never touches the renderable again.
+     */
+    fun setMorphology(next: Morphology) {
+        morphology = next
+        applyMorphology(next)
     }
 
-    private fun applyMorphology(preset: MorphologyPreset) {
-        val weights = morphWeights ?: return
-        if (morphTargetsByRenderable.isEmpty()) return
-        weights.apply(preset)
+    private fun applyMorphology(next: Morphology) {
+        morphologySwitch.apply(next)
+    }
+
+    /** Writes the weights and hands them to every skinned renderable; false when nothing was set. */
+    private fun uploadMorphology(next: Morphology): Boolean {
+        val weights = morphWeights ?: return false
+        if (morphTargetsByRenderable.isEmpty()) return false
+        weights.apply(next)
         morphTargetsByRenderable.forEach { (entity, count) ->
             if (count <= 0) return@forEach
             val renderable = renderableManager.getInstance(entity)
             if (renderable == 0) return@forEach
-            val buffer = FloatArray(count)
-            weights.copyInto(buffer)
-            renderableManager.setMorphWeights(renderable, buffer, 0)
+            // Each renderable may declare fewer targets than the asset's widest one; the upload is
+            // read from the head of the same buffer, so it is one copy rather than one array each.
+            weights.copyInto(morphUpload)
+            renderableManager.setMorphWeights(renderable, morphUpload, 0)
         }
+        return true
     }
 
     /**
@@ -350,7 +369,7 @@ class CharacterSession(
             val layerIndex = HashMap<MuscleLayer, Int>(MuscleLayer.entries.size)
             for (layer in MuscleLayer.entries) {
                 val binds = atlas.partition(layer)
-                val bytes = context.assets.open(CharacterFeature.muscleAssetPath(layer)).use { it.readBytes() }
+                val bytes = context.assets.open(preset.muscleAssetPath(layer)).use { it.readBytes() }
                 val skinner = MuscleLayerSkinner(
                     rig = GltfRig.parse(bytes),
                     binds = binds,
@@ -651,6 +670,7 @@ class CharacterSession(
             fallbackReason = selection.fallbackReason,
             joints = jointCount,
             morphTargets = morphTargetsByRenderable.values.maxOrNull() ?: 0,
+            preset = preset.id,
             morphology = morphology.id,
             frames = frames,
             fps = smoothedFps,

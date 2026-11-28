@@ -1268,4 +1268,9 @@
     <string name="character_debug_layer_meshes">mesh</string>
     <string name="character_debug_highlight_auto">auto</string>
     <string name="character_debug_highlight_manual">manuale</string>
+    <string name="character_debug_preset_male">uomo</string>
+    <string name="character_debug_preset_female">donna</string>
+    <string name="character_debug_morph_mass">massa</string>
+    <string name="character_debug_morph_fat">grasso</string>
+    <string name="character_debug_morph_build">corporatura</string>
 </resources>

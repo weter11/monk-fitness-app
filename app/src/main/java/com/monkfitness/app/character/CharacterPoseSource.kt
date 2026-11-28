@@ -18,6 +18,8 @@ data class CharacterDiagnostics(
     val fallbackReason: String?,
     val joints: Int,
     val morphTargets: Int,
+    /** The preset whose body and muscle assets this session loaded. */
+    val preset: String = CharacterPreset.DEFAULT.id,
     val morphology: String,
     val frames: Long,
     val fps: Float,

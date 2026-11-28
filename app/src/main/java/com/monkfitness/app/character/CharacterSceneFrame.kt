@@ -47,12 +47,8 @@ class MorphWeightSet(val count: Int) {
 
     val weights: FloatArray = FloatArray(count)
 
-    /** Writes the preset's first [count] entries; returns how many landed. */
-    fun apply(preset: MorphologyPreset): Int {
-        val written = minOf(count, preset.weights.size)
-        for (index in 0 until written) weights[index] = preset.weights[index]
-        return written
-    }
+    /** Writes the morphology's first [count] weights; returns how many landed. */
+    fun apply(morphology: Morphology): Int = morphology.writeWeights(weights, count)
 
     /** Copies the live weights into [out] from index 0; returns the number of entries written. */
     fun copyInto(out: FloatArray): Int {

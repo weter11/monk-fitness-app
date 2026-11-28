@@ -1268,4 +1268,9 @@
     <string name="character_debug_layer_meshes">мрежи</string>
     <string name="character_debug_highlight_auto">авто</string>
     <string name="character_debug_highlight_manual">ръчно</string>
+    <string name="character_debug_preset_male">мъж</string>
+    <string name="character_debug_preset_female">жена</string>
+    <string name="character_debug_morph_mass">маса</string>
+    <string name="character_debug_morph_fat">мазнина</string>
+    <string name="character_debug_morph_build">телосложение</string>
 </resources>
