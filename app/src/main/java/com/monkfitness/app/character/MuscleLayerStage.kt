@@ -34,12 +34,14 @@ internal class MuscleLayerAsset(
  * the body uploads followed by one bone per helper, so a solved path moves the mesh without touching
  * a vertex on the CPU.
  *
- * A partition's sections are concatenated into one vertex buffer and one index buffer, so the scene
- * holds two skinned renderables — not one per muscle and side — and each partition uploads one bone
- * buffer per frame. Sections stay addressable by their slice: hiding one zeroes its four skin weights,
- * so the GPU sends every vertex of it to the origin in every pose, and showing it restores the
- * authored weights — both only when the mask actually changes; a selection rewrites the vertex colour
- * of the two affected sections and nothing else.
+ * A partition's sections are concatenated into one vertex buffer and two index buffers — the belly
+ * range and its tendon ends — so the scene holds two skinned renderables, each drawn as two
+ * primitives of one skin, and each partition uploads one bone buffer per frame. The two primitives
+ * differ only in the material instance they draw under, which is how the tendon ends answer light
+ * differently from the belly. Sections stay addressable by their slice: hiding one zeroes its four
+ * skin weights, so the GPU sends every vertex of it to the origin in every pose, and showing it
+ * restores the authored weights — both only when the mask actually changes; a selection rewrites the
+ * vertex colour of the two affected sections and nothing else.
  * Sections are addressed by index into the keys handed in, and each key names the asset that carries
  * it, so no muscle identity, side or solve verdict crosses into this class.
  */
@@ -136,9 +138,9 @@ internal class MuscleLayerStage(
         override fun setHighlight(section: Int, on: Boolean) {
             if (section !in keys.indices) return
             val layer = layers[sectionLayer[section]]
-            if (layer.slices.isEmpty()) return
-            layer.paint(sectionLocal[section], on)
-            uploadStream(layer, COLOR_SLOT, layer.colors)
+            val colours = layer.colours ?: return
+            if (!colours.setHighlight(sectionLocal[section], on)) return
+            uploadStream(layer, COLOR_SLOT, colours.colours)
             colorWrites++
         }
     })
@@ -240,12 +242,16 @@ internal class MuscleLayerStage(
             layer.entities = IntArray(0)
             layer.material?.let { engine.destroyMaterialInstance(it) }
             layer.material = null
+            layer.tendonMaterial?.let { engine.destroyMaterialInstance(it) }
+            layer.tendonMaterial = null
             for (buffer in layer.bufferObjects) engine.destroyBufferObject(buffer)
             layer.bufferObjects.clear()
             layer.vertexBuffer?.let { engine.destroy(it) }
             layer.vertexBuffer = null
             layer.indexBuffer?.let { engine.destroy(it) }
             layer.indexBuffer = null
+            layer.tendonIndexBuffer?.let { engine.destroy(it) }
+            layer.tendonIndexBuffer = null
             layer.skinningBuffer?.let { engine.destroySkinningBuffer(it) }
             layer.skinningBuffer = null
             layer.jointCount = 0
@@ -276,18 +282,10 @@ internal class MuscleLayerStage(
             }
             val layout = MuscleSectionLayout.of(ordered)
 
-            val instance = instanceFor(materialProvider, layer.label)
-            val missing = APPEARANCE_PARAMETERS.filterNot(instance.material::hasParameter)
-            if (missing.isNotEmpty()) {
-                val reason = "the material of ${layer.label} has no ${missing.joinToString()}"
-                if (HIGHLIGHT_PARAMETER in missing) layer.highlightError = reason
-                throw IllegalStateException(reason)
-            }
-            instance.setParameter(BASE_COLOR_PARAMETER, 1f, 1f, 1f, 1f)
-            instance.setParameter(METALLIC_PARAMETER, 0f)
-            instance.setParameter(ROUGHNESS_PARAMETER, MUSCLE_ROUGHNESS)
-            instance.setParameter(HIGHLIGHT_PARAMETER, 0f, 0f, 0f)
-            layer.material = instance
+            val belly = instanceFor(materialProvider, layer.label, MUSCLE_ROUGHNESS)
+            layer.material = belly
+            val tendon = instanceFor(materialProvider, "${layer.label}-tendon", TENDON_ROUGHNESS)
+            layer.tendonMaterial = tendon
 
             shared = SkinningBuffer.Builder()
                 .boneCount(mesh.jointCount)
@@ -298,24 +296,21 @@ internal class MuscleLayerStage(
             layer.slices = layout.slices
             layer.bindPositions = mergedPositions(ordered, layout)
             layer.weights = MuscleSectionWeights(mergedWeights(ordered, layout), layout.slices)
-            layer.colors = baseColors(layout.vertexCount)
+            val authored = mergedColours(ordered, layout)
+            layer.colours = MuscleSectionColors(authored, layout.slices)
 
             val entity = EntityManager.get().create()
             layer.entities = intArrayOf(entity)
             layer.vertexBuffer = buildVertexBuffer(ordered, layout, layer)
-            val indices = mergedIndices(ordered, layout)
-            val indexBuffer = IndexBuffer.Builder()
-                .indexCount(indices.size)
-                .bufferType(IndexBuffer.Builder.IndexType.UINT)
-                .build(engine)
-            layer.indexBuffer = indexBuffer
-            val indexUpload = intBuffer(indices)
-            layer.uploads += indexUpload
-            indexBuffer.setBuffer(engine, indexUpload, 0, indices.size * 4)
+            val bellyIndices = mergedIndices(ordered, layout, tendon = false)
+            val bellyBuffer = indexBuffer(bellyIndices, layer)
+            layer.indexBuffer = bellyBuffer
+            val tendonIndices = mergedIndices(ordered, layout, tendon = true)
 
             // A scene entity without a transform reads an unset component on every frame.
             engine.transformManager.create(entity)
-            RenderableManager.Builder(1)
+            val primitives = if (tendonIndices.isEmpty()) 1 else 2
+            val builder = RenderableManager.Builder(primitives)
                 .boundingBox(boxOf(layer.bindPositions))
                 .culling(false)
                 .castShadows(false)
@@ -325,9 +320,21 @@ internal class MuscleLayerStage(
                 .geometryType(RenderableManager.Builder.GeometryType.DYNAMIC)
                 .geometry(
                     0, RenderableManager.PrimitiveType.TRIANGLES,
-                    layer.vertexBuffer!!, indexBuffer, 0, indices.size
+                    layer.vertexBuffer!!, bellyBuffer, 0, bellyIndices.size
                 )
-                .material(0, instance)
+            if (primitives == 2) {
+                val tendonBuffer = indexBuffer(tendonIndices, layer)
+                layer.tendonIndexBuffer = tendonBuffer
+                builder.geometry(
+                    1, RenderableManager.PrimitiveType.TRIANGLES,
+                    layer.vertexBuffer!!, tendonBuffer, 0, tendonIndices.size
+                )
+            }
+            builder.material(0, belly)
+            // A material index names a primitive: with one geometry entry there is nothing for the
+            // tendon instance to draw, and Filament refuses a material without a primitive.
+            if (primitives == 2) builder.material(1, tendon)
+            builder
                 .enableSkinningBuffers(true)
                 .skinning(shared, mesh.jointCount, 0)
                 .build(engine, entity)
@@ -344,12 +351,16 @@ internal class MuscleLayerStage(
             for (entity in layer.entities) if (entity != 0) engine.destroy(entity)
             layer.material?.let { engine.destroyMaterialInstance(it) }
             layer.material = null
+            layer.tendonMaterial?.let { engine.destroyMaterialInstance(it) }
+            layer.tendonMaterial = null
             for (buffer in layer.bufferObjects) engine.destroyBufferObject(buffer)
             layer.bufferObjects.clear()
             layer.vertexBuffer?.let { engine.destroy(it) }
             layer.vertexBuffer = null
             layer.indexBuffer?.let { engine.destroy(it) }
             layer.indexBuffer = null
+            layer.tendonIndexBuffer?.let { engine.destroy(it) }
+            layer.tendonIndexBuffer = null
             shared?.let { engine.destroySkinningBuffer(it) }
             layer.skinningBuffer = null
             layer.entities = IntArray(0)
@@ -360,10 +371,15 @@ internal class MuscleLayerStage(
     }
 
     /**
-     * One material instance per partition: the provider's untextured variant with vertex colours, so
-     * the section tint is a vertex stream rather than a per-section instance.
+     * One material instance per appearance: the provider's untextured variant with vertex colours, so
+     * the section tint and the belly-to-tendon blend are both vertex streams rather than per-section
+     * instances. The belly and its tendon ends differ only in how they answer light.
      */
-    private fun instanceFor(materialProvider: UbershaderProvider, label: String): MaterialInstance {
+    private fun instanceFor(
+        materialProvider: UbershaderProvider,
+        label: String,
+        roughness: Float
+    ): MaterialInstance {
         val key = MaterialProvider.MaterialKey()
         key.hasVertexColors = true
         val instance = materialProvider.createMaterialInstance(key, intArrayOf(0, 0), "muscle-$label", null)
@@ -375,7 +391,29 @@ internal class MuscleLayerStage(
                 "the material of $label needs $missing, the section layout supplies $REQUIRED_ATTRIBUTES"
             )
         }
+        val absent = APPEARANCE_PARAMETERS.filterNot(instance.material::hasParameter)
+        if (absent.isNotEmpty()) {
+            engine.destroyMaterialInstance(instance)
+            if (HIGHLIGHT_PARAMETER in absent) highlightError = "the material of $label has no ${absent.joinToString()}"
+            throw IllegalStateException("the material of $label has no ${absent.joinToString()}")
+        }
+        instance.setParameter(BASE_COLOR_PARAMETER, 1f, 1f, 1f, 1f)
+        instance.setParameter(METALLIC_PARAMETER, 0f)
+        instance.setParameter(ROUGHNESS_PARAMETER, roughness)
+        instance.setParameter(HIGHLIGHT_PARAMETER, 0f, 0f, 0f)
         return instance
+    }
+
+    /** One merged index buffer for one of the partition's two triangle ranges. */
+    private fun indexBuffer(indices: IntArray, layer: Layer): IndexBuffer {
+        val buffer = IndexBuffer.Builder()
+            .indexCount(indices.size)
+            .bufferType(IndexBuffer.Builder.IndexType.UINT)
+            .build(engine)
+        val upload = intBuffer(indices)
+        layer.uploads += upload
+        buffer.setBuffer(engine, upload, 0, indices.size * 4)
+        return buffer
     }
 
     /** One vertex stream: the attribute it fills, how it is typed, and the bytes it carries. */
@@ -393,7 +431,7 @@ internal class MuscleLayerStage(
     ): VertexBuffer {
         val weights = layer.weights
             ?: throw IllegalStateException("${layer.label} builds a vertex buffer with no weights")
-        val streams = streams(sections, layout, weights.weights)
+        val streams = streams(sections, layout, weights.weights, layer.colours!!.colours)
         val builder = VertexBuffer.Builder()
             .vertexCount(layout.vertexCount)
             .bufferCount(streams.size)
@@ -426,7 +464,8 @@ internal class MuscleLayerStage(
     private fun streams(
         sections: List<MuscleSectionMesh>,
         layout: MuscleSectionLayout,
-        weights: FloatArray
+        weights: FloatArray,
+        colours: ByteArray
     ): List<Stream> {
         val vertexCount = layout.vertexCount
         val positions = FloatArray(vertexCount * 3)
@@ -444,7 +483,7 @@ internal class MuscleLayerStage(
             Stream(VertexBuffer.VertexAttribute.POSITION, VertexBuffer.AttributeType.FLOAT3, false, floatBytes(positions)),
             Stream(VertexBuffer.VertexAttribute.UV0, VertexBuffer.AttributeType.FLOAT2, false, floatBytes(uvs)),
             Stream(VertexBuffer.VertexAttribute.UV1, VertexBuffer.AttributeType.USHORT2, true, ByteArray(vertexCount * 4)),
-            Stream(VertexBuffer.VertexAttribute.COLOR, VertexBuffer.AttributeType.UBYTE4, true, baseColors(vertexCount)),
+            Stream(VertexBuffer.VertexAttribute.COLOR, VertexBuffer.AttributeType.UBYTE4, true, colours),
             Stream(VertexBuffer.VertexAttribute.TANGENTS, VertexBuffer.AttributeType.SHORT4, true, tangents),
             Stream(VertexBuffer.VertexAttribute.BONE_INDICES, VertexBuffer.AttributeType.USHORT4, false, ushortBytes(joints)),
             Stream(VertexBuffer.VertexAttribute.BONE_WEIGHTS, VertexBuffer.AttributeType.FLOAT4, false, floatBytes(weights))
@@ -473,18 +512,34 @@ internal class MuscleLayerStage(
         return weights
     }
 
+    /** One of the partition's two triangle ranges, its section offsets re-based on the merged buffer. */
     private fun mergedIndices(
         sections: List<MuscleSectionMesh>,
-        layout: MuscleSectionLayout
+        layout: MuscleSectionLayout,
+        tendon: Boolean
     ): IntArray {
-        val indices = IntArray(layout.indexCount)
+        val indices = IntArray(if (tendon) layout.tendonIndexCount else layout.bellyIndexCount)
+        var written = 0
         for ((index, section) in sections.withIndex()) {
             val slice = layout.slice(index)
-            for (entry in section.indices.indices) {
-                indices[slice.indexOffset + entry] = section.indices[entry] + slice.vertexOffset
+            val source = if (tendon) section.tendonIndices else section.bellyIndices
+            val base = if (tendon) slice.tendonIndexOffset else slice.bellyIndexOffset
+            for (entry in source.indices) {
+                indices[base + entry] = source[entry] + slice.vertexOffset
+                written++
             }
         }
+        check(written == indices.size) { "the ${if (tendon) "tendon" else "belly"} range is short by ${indices.size - written}" }
         return indices
+    }
+
+    /** The authored per-vertex colours of every section, back to back in the merged buffer. */
+    private fun mergedColours(sections: List<MuscleSectionMesh>, layout: MuscleSectionLayout): ByteArray {
+        val colours = ByteArray(layout.vertexCount * 4)
+        for ((index, section) in sections.withIndex()) {
+            section.colours.copyInto(colours, layout.slice(index).vertexOffset * 4)
+        }
+        return colours
     }
 
     /** The section's authored normal and tangent, packed into snorm16 quaternions. */
@@ -532,12 +587,6 @@ internal class MuscleLayerStage(
             maxOf((max[2] - min[2]) * 0.5f, 1e-3f)
         )
         return box
-    }
-
-    private fun baseColors(vertexCount: Int): ByteArray {
-        val colors = ByteArray(vertexCount * 4)
-        for (vertex in 0 until vertexCount) writeVertexColor(colors, vertex, highlight = false)
-        return colors
     }
 
     /** Rewrites one whole stream of a loaded partition; only a mask or selection change reaches here. */
@@ -608,16 +657,20 @@ internal class MuscleLayerStage(
         val skinner: MuscleLayerSkinner get() = spec.skinner
 
         var material: MaterialInstance? = null
+        /** The tendon ends' instance: the same vertices, a tighter surface response. */
+        var tendonMaterial: MaterialInstance? = null
         var skinningBuffer: SkinningBuffer? = null
         var vertexBuffer: VertexBuffer? = null
         var indexBuffer: IndexBuffer? = null
+        var tendonIndexBuffer: IndexBuffer? = null
         var jointCount = 0
         var entities = IntArray(0)
         var slices: List<MuscleSectionSlice> = emptyList()
         var bindPositions = FloatArray(0)
         /** The authored skin weights and the copy the BONE_WEIGHTS stream mirrors; null until load. */
         var weights: MuscleSectionWeights? = null
-        var colors = ByteArray(0)
+        /** The authored colours and the highlight the COLOR stream mirrors; null until load. */
+        var colours: MuscleSectionColors? = null
         var matrices = FloatArray(0)
         var palette: FloatBuffer =
             ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -628,12 +681,6 @@ internal class MuscleLayerStage(
         var failure: String? = null
         var highlightError: String? = null
 
-        fun paint(slice: Int, on: Boolean) {
-            val place = slices[slice]
-            for (vertex in 0 until place.vertexCount) {
-                writeVertexColor(colors, place.vertexOffset + vertex, on)
-            }
-        }
     }
 
     private companion object {
@@ -645,13 +692,9 @@ internal class MuscleLayerStage(
         const val METALLIC_PARAMETER = "metallicFactor"
         const val ROUGHNESS_PARAMETER = "roughnessFactor"
 
-        const val MUSCLE_RED = 0.62f
-        const val MUSCLE_GREEN = 0.2f
-        const val MUSCLE_BLUE = 0.24f
-        const val MUSCLE_ROUGHNESS = 0.55f
-        const val HIGHLIGHT_RED = 0.95f
-        const val HIGHLIGHT_GREEN = 0.62f
-        const val HIGHLIGHT_BLUE = 0.10f
+        /** The belly's response, and the glossier one its tendon ends carry. */
+        const val MUSCLE_ROUGHNESS = 0.62f
+        const val TENDON_ROUGHNESS = 0.28f
 
         val APPEARANCE_PARAMETERS = listOf(
             BASE_COLOR_PARAMETER,
@@ -710,13 +753,53 @@ internal class MuscleSectionWeights(
     }
 }
 
-/** The authored muscle colour, or the selection tint, as one normalized-ubyte vertex colour. */
-private fun writeVertexColor(colors: ByteArray, vertex: Int, highlight: Boolean) {
-    val red = if (highlight) 0.95f else 0.62f
-    val green = if (highlight) 0.62f else 0.2f
-    val blue = if (highlight) 0.10f else 0.24f
-    colors[vertex * 4] = (red * 255f).toInt().toByte()
-    colors[vertex * 4 + 1] = (green * 255f).toInt().toByte()
-    colors[vertex * 4 + 2] = (blue * 255f).toInt().toByte()
-    colors[vertex * 4 + 3] = 0xFF.toByte()
+/**
+ * One partition's authored per-vertex colours and the copy its `COLOR` stream mirrors.
+ *
+ * The authored bytes blend the belly's crimson into the tendon's pale fibre vertex by vertex, so the
+ * selection tint has to remember what it overwrote: highlighting a section writes the tint into its
+ * slice, clearing it copies the authored slice back. A request for the state the stream already
+ * holds reports no change, so a steady frame uploads nothing.
+ */
+internal class MuscleSectionColors(
+    bind: ByteArray,
+    private val slices: List<MuscleSectionSlice>
+) {
+
+    /** The colours exactly as exported, four bytes per vertex, kept so a cleared section restores. */
+    val bindColours: ByteArray = bind.copyOf()
+
+    /** The colours the vertex buffer carries; only a moved selection rewrites a section's slice. */
+    val colours: ByteArray = bind.copyOf()
+
+    private val highlight = ByteArray(bind.size).also { array ->
+        val tint = byteArrayOf(
+            (TINT_RED * 255f).toInt().toByte(),
+            (TINT_GREEN * 255f).toInt().toByte(),
+            (TINT_BLUE * 255f).toInt().toByte(),
+            0xFF.toByte()
+        )
+        for (entry in 0 until array.size) array[entry] = tint[entry % 4]
+    }
+
+    private val highlighted = BooleanArray(slices.size)
+
+    /** Tints or restores one section; false when the highlight already held that state. */
+    fun setHighlight(section: Int, on: Boolean): Boolean {
+        if (highlighted[section] == on) return false
+        highlighted[section] = on
+        val place = slices[section]
+        val start = place.vertexOffset * 4
+        val end = (place.vertexOffset + place.vertexCount) * 4
+        val source = if (on) highlight else bindColours
+        source.copyInto(colours, destinationOffset = start, startIndex = start, endIndex = end)
+        return true
+    }
+
+    private companion object {
+        /** The selection's amber: one tint for a whole section, whatever its authored blend. */
+        const val TINT_RED = 0.95f
+        const val TINT_GREEN = 0.62f
+        const val TINT_BLUE = 0.10f
+    }
 }

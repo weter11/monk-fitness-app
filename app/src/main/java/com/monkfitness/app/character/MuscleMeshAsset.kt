@@ -14,19 +14,24 @@ internal class MuscleSectionMesh(
     val normals: FloatArray,
     val tangents: FloatArray,
     val uvs: FloatArray,
+    /** Four normalized bytes per vertex: the authored belly-to-tendon colour of that vertex. */
+    val colours: ByteArray,
     /** Four palette slots per vertex, flattened; the renderable's skinning buffer indexes them. */
     val joints: IntArray,
     val weights: FloatArray,
-    val indices: IntArray,
+    /** The section's belly triangles, wound so their faces point out of the muscle. */
+    val bellyIndices: IntArray,
+    /** Its tendon ends, drawn as a second primitive under the glossier material. */
+    val tendonIndices: IntArray,
     /** `min xyz, max xyz`, the renderable's explicit AABB. */
     val bounds: FloatArray
 ) {
     val vertexCount: Int get() = positions.size / 3
-    val indexCount: Int get() = indices.size
+    val indexCount: Int get() = bellyIndices.size + tendonIndices.size
 }
 
 /**
- * The muscle GLB read without gltfio: every section's primitive and the joint count its skin binds,
+ * The muscle GLB read without gltfio: every section's primitives and the joint count its skin binds,
  * so the layer can own its vertex buffers, index buffers and skinning buffer.
  *
  * Reading is strict on purpose: a joint outside the skin, an index outside the section or a weight
@@ -42,9 +47,14 @@ internal class MuscleMeshAsset private constructor(
         private const val CHUNK_JSON = 0x4E4F534A
         private const val CHUNK_BIN = 0x004E4942
         private const val FLOAT = 5126
+        private const val UNSIGNED_BYTE = 5121
         private const val UNSIGNED_SHORT = 5123
         private const val UNSIGNED_INT = 5125
         private const val MODE_TRIANGLES = 4
+
+        /** The two primitives a section carries: the belly first, the tendon ends second. */
+        private const val BELLY_MATERIAL = 0
+        private const val TENDON_MATERIAL = 1
 
         fun read(bytes: ByteArray): MuscleMeshAsset {
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -79,6 +89,7 @@ internal class MuscleMeshAsset private constructor(
                 }
                 val width = when (entry.getInt("componentType")) {
                     FLOAT -> 4
+                    UNSIGNED_BYTE -> 1
                     UNSIGNED_SHORT -> 2
                     UNSIGNED_INT -> 4
                     else -> throw IllegalArgumentException(
@@ -91,7 +102,8 @@ internal class MuscleMeshAsset private constructor(
                     count = entry.getInt("count"),
                     stride = stride,
                     componentType = entry.getInt("componentType"),
-                    components = components
+                    components = components,
+                    normalized = entry.optBoolean("normalized", false)
                 )
             }
             fun floats(index: Int): FloatArray {
@@ -112,6 +124,18 @@ internal class MuscleMeshAsset private constructor(
                     if (width == 2) bin.getShort(at).toInt() and 0xFFFF else bin.getInt(at)
                 }
             }
+            fun colourBytes(index: Int, vertexCount: Int): ByteArray {
+                val a = accessor(index)
+                require(a.componentType == UNSIGNED_BYTE && a.components == 4) {
+                    "accessor $index is not a normalized ubyte4 colour"
+                }
+                require(a.normalized) { "accessor $index carries no normalized flag" }
+                val out = ByteArray(vertexCount * 4)
+                for (entry in 0 until vertexCount * 4) {
+                    out[entry] = bin.get(a.base + (entry / 4) * a.stride + entry % 4)
+                }
+                return out
+            }
 
             val skinJointCount = json.getJSONArray("skins").getJSONObject(0)
                 .getJSONArray("joints").length()
@@ -122,26 +146,55 @@ internal class MuscleMeshAsset private constructor(
             for (index in 0 until meshes.length()) {
                 val mesh = meshes.getJSONObject(index)
                 val name = mesh.optString("name").ifEmpty { "section$index" }
-                val primitive = mesh.getJSONArray("primitives").getJSONObject(0)
-                require(primitive.optInt("mode", MODE_TRIANGLES) == MODE_TRIANGLES) {
+                val primitives = mesh.getJSONArray("primitives")
+                require(primitives.length() in 1..2) {
+                    "$name carries ${primitives.length()} primitives, not a belly and an optional tendon"
+                }
+                val belly = primitives.getJSONObject(0)
+                require(belly.optInt("material", BELLY_MATERIAL) == BELLY_MATERIAL) {
+                    "$name's first primitive is not the belly"
+                }
+                require(belly.optInt("mode", MODE_TRIANGLES) == MODE_TRIANGLES) {
                     "$name is not a triangle primitive"
                 }
-                val attributes = primitive.getJSONObject("attributes")
+                val attributes = belly.getJSONObject("attributes")
                 val positions = floats(attributes.getInt("POSITION"))
                 val normals = floats(attributes.getInt("NORMAL"))
                 val tangents = floats(attributes.getInt("TANGENT"))
                 val uvs = floats(attributes.getInt("TEXCOORD_0"))
                 val joints = unsigned(attributes.getInt("JOINTS_0"))
                 val weights = floats(attributes.getInt("WEIGHTS_0"))
-                val indices = unsigned(primitive.getInt("indices"))
                 val vertexCount = positions.size / 3
                 require(vertexCount > 0) { "$name has no vertex" }
+                val colours = colourBytes(attributes.getInt("COLOR_0"), vertexCount)
                 require(normals.size == positions.size) { "$name normals do not match its vertices" }
                 require(tangents.size == vertexCount * 4) { "$name tangents do not match its vertices" }
                 require(uvs.size == vertexCount * 2) { "$name uv0 does not match its vertices" }
                 require(joints.size == vertexCount * 4) { "$name joints do not match its vertices" }
                 require(weights.size == vertexCount * 4) { "$name weights do not match its vertices" }
-                require(indices.size % 3 == 0) { "$name indices are not whole triangles" }
+
+                val bellyIndices = unsigned(belly.getInt("indices"))
+                val tendonIndices = if (primitives.length() == 2) {
+                    val tendon = primitives.getJSONObject(1)
+                    require(tendon.optInt("material", TENDON_MATERIAL) == TENDON_MATERIAL) {
+                        "$name's second primitive is not the tendon ends"
+                    }
+                    require(tendon.optInt("mode", MODE_TRIANGLES) == MODE_TRIANGLES) {
+                        "$name's tendon is not a triangle primitive"
+                    }
+                    val hat = tendon.getJSONObject("attributes").getInt("POSITION")
+                    require(hat == attributes.getInt("POSITION")) {
+                        "$name's tendon primitive carries its own vertices, not the section's"
+                    }
+                    unsigned(tendon.getInt("indices"))
+                } else {
+                    IntArray(0)
+                }
+                require(bellyIndices.size % 3 == 0 && tendonIndices.size % 3 == 0) {
+                    "$name indices are not whole triangles"
+                }
+                require(bellyIndices.isNotEmpty()) { "$name carries no belly triangle" }
+
                 var lowest = Int.MAX_VALUE
                 var highest = -1
                 for (joint in joints) {
@@ -149,7 +202,10 @@ internal class MuscleMeshAsset private constructor(
                     if (joint < lowest) lowest = joint
                     if (joint > highest) highest = joint
                 }
-                for (triangle in indices) {
+                for (triangle in bellyIndices) {
+                    require(triangle in 0 until vertexCount) { "$name indexes vertex $triangle of $vertexCount" }
+                }
+                for (triangle in tendonIndices) {
                     require(triangle in 0 until vertexCount) { "$name indexes vertex $triangle of $vertexCount" }
                 }
                 for (vertex in 0 until vertexCount) {
@@ -177,9 +233,11 @@ internal class MuscleMeshAsset private constructor(
                     normals = normals,
                     tangents = tangents,
                     uvs = uvs,
+                    colours = colours,
                     joints = joints,
                     weights = weights,
-                    indices = indices,
+                    bellyIndices = bellyIndices,
+                    tendonIndices = tendonIndices,
                     bounds = bounds
                 )
             }
@@ -193,6 +251,7 @@ internal class MuscleMeshAsset private constructor(
         val count: Int,
         val stride: Int,
         val componentType: Int,
-        val components: Int
+        val components: Int,
+        val normalized: Boolean
     )
 }
