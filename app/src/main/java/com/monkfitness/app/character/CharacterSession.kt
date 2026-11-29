@@ -26,7 +26,6 @@ import com.monkfitness.app.anatomy.MuscleInstanceId
 import com.monkfitness.app.anatomy.MuscleLayer
 import com.monkfitness.app.anatomy.PathStatus
 import com.monkfitness.app.animation.Joint
-import com.monkfitness.app.animation.PoseBuilder
 import com.monkfitness.app.animation.SkeletonDefinition
 import com.monkfitness.app.animation.SkeletonPipeline
 import com.monkfitness.app.animation.SkeletonPose
@@ -38,8 +37,11 @@ import java.nio.FloatBuffer
 /**
  * One live character and every Filament object it owns; [destroy] is the only teardown path.
  *
- * A session is per exercise: [CharacterStage] builds a new one when the pose changes, so the camera
- * is framed once for the exercise here and re-framed only when the surface resizes — never per frame.
+ * The session outlives the exercise and the body it draws. The engine, renderer, scene, view, camera
+ * and swap chain are built once and freed once, and an exercise switch, a `Male`/`Female` switch, a
+ * camera preset or a fullscreen move all arrive through [submit] and land on the frame thread. Two
+ * consecutive gender switches used to build two engines in a row and free the outgoing one while the
+ * incoming one bound its first swap chain, which is the native crash the Adreno 735 reported.
  */
 class CharacterSession(
     private val context: Context,
@@ -47,10 +49,8 @@ class CharacterSession(
     private val request: BackendRequest,
     private val selection: BackendSelection<Engine>,
     private val capabilities: GraphicsCapabilities,
-    private val preset: CharacterPreset = CharacterPreset.DEFAULT,
-    private val poseSource: CharacterPoseSource,
-    private val poseBuilder: PoseBuilder,
-    private val alternating: Boolean,
+    initialPreset: CharacterPreset = CharacterPreset.DEFAULT,
+    initialPose: StagePose,
     private val definition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
 ) {
 
@@ -63,10 +63,27 @@ class CharacterSession(
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
     private val choreographer = Choreographer.getInstance()
     private val pipeline = SkeletonPipeline(definition)
-    private val frameProducer = CharacterFrameProducer(pipeline, poseBuilder.metadata, poseSource)
     private val framer = ExerciseCameraFramer3D(definition)
 
+    /** Everything the UI thread has asked for since the last frame; never read outside [render]. */
+    private val commands = StageCommandQueue()
+
+    /** The bodies this session has loaded, and the guard that frees each of them exactly once. */
+    private val rigs = RigGenerations()
+
+    private var rigGeneration = RigGenerations.NONE
+    private var preset: CharacterPreset = initialPreset
+    private var pose: StagePose = initialPose
+    private var frameProducer =
+        CharacterFrameProducer(pipeline, initialPose.builder.metadata, initialPose.source)
+    private var cameraPreset: CameraPreset = CameraPreset.DEFAULT
+    private var paused = false
+    private var heldPose: SkeletonPose? = null
+    private var highlightResolver: StageHighlightResolver = { MuscleHighlightPlan.NONE }
+
     private var swapChain: SwapChain? = null
+    /** The surface the chain was made from, so a pause can free the chain and a resume rebuild it. */
+    private var lastSurface: Surface? = null
     private var assetLoader: AssetLoader? = null
     private var asset: FilamentAsset? = null
     private var materialProvider: UbershaderProvider? = null
@@ -83,8 +100,8 @@ class CharacterSession(
     private var morphology: Morphology = Morphology.NEUTRAL
     /** One upload buffer per asset target count, allocated at load and rewritten in place. */
     private var morphUpload: FloatArray = FloatArray(0)
-    /** The guard that keeps a steady setting from uploading weights again. */
-    private val morphologySwitch = MorphologySwitch { next -> uploadMorphology(next) }
+    /** Rebuilt per rig: a reloaded body has to be told the weights again. */
+    private var morphologySwitch = MorphologySwitch { next -> uploadMorphology(next) }
 
     /** The dev-only layer switchboard: toggled from the debug overlay, read by the diagnostics. */
     val layers: CharacterLayerController = CharacterLayerController()
@@ -101,7 +118,7 @@ class CharacterSession(
     private var skinMaterial: SkinMaterialSurface? = null
     private var appearanceStage: AppearanceStage? = null
     private var appearanceSwitch: AppearanceSwitch? = null
-    private var appearance: Appearance = AppearanceDefaults.forPreset(preset)
+    private var appearance: Appearance = AppearanceDefaults.forPreset(initialPreset)
     private var appearanceError: String? = null
     private var environmentStage: EnvironmentStage? = null
     private var environmentSwitch: EnvironmentSwitch? = null
@@ -122,6 +139,8 @@ class CharacterSession(
     private var lastFrameNanos = 0L
     private var smoothedFps = 0f
     private var frames = 0L
+    /** True between a surface arriving and the driver taking it away; the loop honours it. */
+    private var isSurfaceReady = false
     /** The framing the camera was last placed with; a tap rebuilds its ray from it, never a new frame. */
     private var framedView: CameraView3D? = null
     private var viewportWidth = 0
@@ -146,6 +165,12 @@ class CharacterSession(
     /** The backend as the telemetry line prints it: `vulkan`, `opengl` or `unknown`. */
     val backendLabel: String get() = backendToken(backendName)
 
+    /** The body this session draws; a preset request replaces it on the frame thread. */
+    val activePreset: CharacterPreset get() = preset
+
+    /** The generation that owns the live body's Filament resources, or [RigGenerations.NONE]. */
+    val rigId: Int get() = rigGeneration
+
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running || destroyed) return
@@ -156,7 +181,8 @@ class CharacterSession(
                 smoothedFps = if (smoothedFps == 0f) fps else smoothedFps * 0.9f + fps * 0.1f
             }
             render(frameTimeNanos)
-            choreographer.postFrameCallback(this)
+            // A frame that paused the loop (or a surface that went away in it) must not re-arm it.
+            if (running && !destroyed) choreographer.postFrameCallback(this)
         }
     }
 
@@ -164,21 +190,26 @@ class CharacterSession(
         override fun onNativeWindowChanged(surface: Surface) {
             // The old chain may still be referenced by a frame the render thread is executing;
             // Vulkan frees it asynchronously, so the drain has to come before the destroy.
-            swapChain?.let {
-                engine.flushAndWait()
-                engine.destroySwapChain(it)
-            }
+            releaseSwapChain()
             swapChain = engine.createSwapChain(surface)
+            isSurfaceReady = true
+            lastSurface = surface
+            // The callback is never stacked: [running] is the only reason to post it, and it is removed
+            // first so a surface that arrives twice in a row cannot double the loop.
+            if (running && !destroyed) {
+                choreographer.removeFrameCallback(frameCallback)
+                choreographer.postFrameCallback(frameCallback)
+            }
         }
 
         override fun onDetachedFromSurface() {
-            swapChain?.let {
-                engine.flushAndWait()
-                engine.destroySwapChain(it)
-            }
-            swapChain = null
-            // The loop keeps running but renders nothing until a new chain exists; pausing here
-            // would leave a resized split-screen view frozen with no lifecycle event to restart it.
+            // The order is the point: the frame callback stops, the driver drains, and only then is the
+            // chain those frames were drawing into freed. Destroying it while a queued frame still
+            // references it is a crash inside FEngine::loop, not an exception.
+            isSurfaceReady = false
+            lastSurface = null
+            choreographer.removeFrameCallback(frameCallback)
+            releaseSwapChain()
         }
 
         override fun onResized(width: Int, height: Int) {
@@ -193,10 +224,47 @@ class CharacterSession(
         configureScene()
     }
 
-    /** Loads and binds the character. Returns an error message, or null on success. */
+    /**
+     * Loads and binds the initial body. Returns an error message, or null on success.
+     *
+     * Only the first load reports through its return value: a later preset switch is applied on the
+     * frame thread, where a failure is published through [error] and the last good body stays up.
+     */
     fun load(): String? {
         if (destroyed) return "session already destroyed"
-        val assetPath = preset.bodyAssetPath
+        rigGeneration = rigs.begin()
+        return loadRig(preset)
+    }
+
+    /** Hands the frame thread a state change. Safe from the main thread; none of it touches Filament. */
+    fun submit(update: StageUpdate) = commands.post(update)
+
+    fun submitPose(pose: StagePose) = commands.submitPose(pose)
+
+    fun submitMorphology(morphology: Morphology) = commands.submitMorphology(morphology)
+
+    fun submitEnvironment(environment: CharacterEnvironment) = commands.submitEnvironment(environment)
+
+    fun submitCamera(camera: CameraPreset) = commands.submitCamera(camera)
+
+    fun submitPaused(paused: Boolean) = commands.submitPaused(paused)
+
+    /** Adopts the roles the active exercise resolves to; re-resolved after every rig load. */
+    fun submitHighlight(resolver: StageHighlightResolver) = commands.submitHighlight(resolver)
+
+    /** The appearance this session draws; a caller that has not set one reads the preset's look. */
+    val appearanceSettings: Appearance get() = appearance
+
+    /** The location this session draws; a caller that has not set one reads the default. */
+    val environmentSettings: CharacterEnvironment get() = environment
+
+    /** The camera preset this session frames with. */
+    val cameraSettings: CameraPreset get() = cameraPreset
+
+    val isPaused: Boolean get() = paused
+
+    private fun loadRig(next: CharacterPreset): String? {
+        val assetPath = next.bodyAssetPath
         return try {
             val bytes = context.assets.open(assetPath).use { it.readBytes() }
             val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
@@ -250,11 +318,15 @@ class CharacterSession(
             morphWeights = MorphWeightSet(targetCount)
             morphUpload = FloatArray(targetCount)
 
+            // A reloaded body starts from the asset's own build: the switch's memory of the last upload
+            // described the rig that was just freed.
+            morphologySwitch = MorphologySwitch { weights -> uploadMorphology(weights) }
             applyMorphology(morphology)
             prepareSkinSurface()
             prepareAppearance()
             prepareEnvironment(provider)
             prepareAnatomy(instance)
+            applyHighlight()
             null
         } catch (error: Throwable) {
             val message = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
@@ -264,16 +336,142 @@ class CharacterSession(
     }
 
     /**
+     * Frees the live rig in the one order that is safe: its entities leave the scene, then the stages
+     * that own material instances, then the asset, and the provider last because it owns the materials
+     * every instance above was made from.
+     *
+     * Retiring the generation is what makes a second call a no-op. Nulling the references is not
+     * enough on its own: a swap and a destroy both reach here, and a `null` check cannot see a
+     * resource that a failed load already handed back.
+     */
+    private fun disposeRig() {
+        if (!rigs.retire(rigs.current)) return
+        rigGeneration = RigGenerations.NONE
+        anatomySolver?.close()
+        anatomySolver = null
+        // Before the asset and the provider that own the materials: the body goes back to the
+        // instance the asset shipped with, then the translucent instance this session built dies.
+        skinSurface = null
+        skinMaterial?.destroy()
+        skinMaterial = null
+        // Before the provider and the engine: every instance and buffer this stage built is its own.
+        appearanceSwitch = null
+        appearanceStage?.destroy()
+        appearanceStage = null
+        // The lights belong to the session; the room's geometry was made from this rig's provider.
+        environmentSwitch = null
+        environmentStage?.releaseForRigSwap()
+        // Before the asset and the provider that own this layer's material: the tube instance was made
+        // by the provider and, on the fallback path, copied an instance the asset is about to free.
+        tubeMesh?.destroy()
+        tubeMesh = null
+        // Before the provider that owns the asset's materials, and before the asset loader.
+        muscleStage?.destroy()
+        muscleStage = null
+        asset?.let { loaded ->
+            scene.removeEntities(loaded.entities)
+            assetLoader?.destroyAsset(loaded)
+        }
+        asset = null
+        assetLoader?.destroy()
+        assetLoader = null
+        // Materials outlive every instance that references them, so the provider goes last of the three.
+        materialProvider?.destroyMaterials()
+        materialProvider?.destroy()
+        materialProvider = null
+        // Everything that addressed the freed objects goes with them, so the frames between the swap
+        // and the next successful load cannot read a stale index.
+        skinnedRenderables = IntArray(0)
+        morphTargetsByRenderable = emptyMap()
+        boneMatrices = FloatArray(0)
+        // The next body is written with the new skin's own joint count, not this one's stride.
+        boneBuffer = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        morphWeights = null
+        morphUpload = FloatArray(0)
+        sceneFrame = null
+        anatomyFrame = null
+        muscleMesh = null
+        retargeter = null
+        jointCount = 0
+        bodyJointNames = emptyList()
+        tubeError = null
+        muscleError = null
+        appearanceError = null
+        musclesSolved = false
+        muscleTriangles = 0
+        muscleHeadsRefused = 0
+        muscleInstancesDrawn = 0
+        heldPose = null
+    }
+
+    /**
+     * Replaces the body on the frame thread. The engine, the scene, the view and the swap chain are
+     * not touched: that is the point of the swap, and the reason a second toggle no longer races a
+     * freshly created engine against the one it is replacing.
+     */
+    private fun swapRig(next: CharacterPreset) {
+        disposeRig()
+        rigGeneration = rigs.begin()
+        preset = next
+        loadRig(next)?.let { error = it }
+    }
+
+    private fun applyHighlight() {
+        layers.setExerciseHighlight(highlightResolver(muscleInstances))
+    }
+
+    /**
+     * Applies one frame's worth of requests. It runs on the thread that owns every Filament object and
+     * before the frame is begun, so a body built here is complete before anything draws it.
+     */
+    private fun applyPending() {
+        val update = commands.drain()
+        if (update.isEmpty) return
+        update.pose?.let { next ->
+            // The stage re-submits the exercise it is already drawing whenever it recomposes; only a
+            // different builder or carrier is a switch, and only a switch re-derives the camera.
+            if (next.builder === pose.builder && next.source === pose.source) return@let
+            pose = next
+            frameProducer = CharacterFrameProducer(pipeline, next.builder.metadata, next.source)
+            heldPose = null
+            // The view belongs to the exercise, not to the stage: a switch re-derives it.
+            reframe()
+        }
+        update.camera?.let { next ->
+            if (next != cameraPreset) {
+                cameraPreset = next
+                reframe()
+            }
+        }
+        update.preset?.let { next ->
+            if (next != preset || !rigs.hasLive) {
+                swapRig(next)
+                reframe()
+            }
+        }
+        update.morphology?.let { applyMorphology(it) }
+        update.appearance?.let { setAppearanceNow(it) }
+        update.environment?.let { setEnvironmentNow(it) }
+        update.highlight?.let {
+            highlightResolver = it
+            applyHighlight()
+        }
+        update.paused?.let { paused = it }
+    }
+
+    /** Re-derives the camera for the surface it is drawing on; a zero size is not a frame yet. */
+    private fun reframe() {
+        if (viewportWidth <= 0 || viewportHeight <= 0) return
+        applyFraming(viewportWidth, viewportHeight)
+    }
+
+    /**
      * Moves the body to [next]. The upload is the only work: the weights are rewritten in place into
      * a buffer sized at load, so a setting the asset already holds costs nothing and a steady frame
      * never touches the renderable again.
      */
-    fun setMorphology(next: Morphology) {
-        morphology = next
-        applyMorphology(next)
-    }
-
     private fun applyMorphology(next: Morphology) {
+        morphology = next
         morphologySwitch.apply(next)
     }
 
@@ -312,25 +510,19 @@ class CharacterSession(
      * Moves the wardrobe to [next]. The switch reads which of the four axes moved and writes only
      * those, so a colour change cannot rewrite the garment and a steady frame writes nothing.
      */
-    fun setAppearance(next: Appearance) {
+    private fun setAppearanceNow(next: Appearance) {
         appearance = next
         appearanceSwitch?.apply(next)
     }
 
-    /** The appearance this session draws; a caller that has not set one reads the default. */
-    val appearanceSettings: Appearance get() = appearance
-
     /**
-     * Moves the session to [next]. The stage was built at load and the switch guards the write, so a
+     * Moves the location to [next]. The stage was built at load and the switch guards the write, so a
      * location change costs one call and a steady frame costs none.
      */
-    fun setEnvironment(next: CharacterEnvironment) {
+    private fun setEnvironmentNow(next: CharacterEnvironment) {
         environment = next
         environmentSwitch?.apply(next)
     }
-
-    /** The location this session draws; a caller that has not set one reads the default. */
-    val environmentSettings: CharacterEnvironment get() = environment
 
     /**
      * Generates the three locations and uploads them once. A refusal is reported and the body still
@@ -593,10 +785,11 @@ class CharacterSession(
 
     /**
      * Frames the exercise for the surface it is drawn on: one view for the whole rep, re-derived only
-     * when the exercise or the surface aspect changes. Both are inputs, never the current phase.
+     * when the exercise, the camera preset or the surface aspect changes. All three are inputs, never
+     * the current phase.
      */
     private fun applyFraming(width: Int, height: Int) {
-        val framing = framer.frame(poseBuilder, alternating, width, height)
+        val framing = framer.frame(pose.builder, pose.alternating, width, height, cameraPreset)
         framedView = framing
         viewportWidth = width
         viewportHeight = height
@@ -624,7 +817,27 @@ class CharacterSession(
         if (destroyed || running) return
         running = true
         lastFrameNanos = 0L
+        choreographer.removeFrameCallback(frameCallback)
         choreographer.postFrameCallback(frameCallback)
+    }
+
+    /**
+     * Stops the loop and frees the swap chain, keeping the surface: what a pause must do before the
+     * screen goes away. The callback stops first, the driver drains, and only then is the chain freed.
+     */
+    fun pauseSurface() {
+        pause()
+        releaseSwapChain()
+    }
+
+    /** Rebuilds the chain from the surface this session still holds and starts the loop again. */
+    fun resumeSurface() {
+        val surface = lastSurface
+        if (surface != null && swapChain == null) {
+            swapChain = engine.createSwapChain(surface)
+            isSurfaceReady = true
+        }
+        start()
     }
 
     fun pause() {
@@ -641,11 +854,6 @@ class CharacterSession(
     /** The role a section's colour slice carries, or [MuscleHighlightLevel.NONE] when it is unlit. */
     fun muscleRole(section: Int): MuscleHighlightLevel =
         muscleStage?.highlightLevel(section) ?: MuscleHighlightLevel.NONE
-
-    /** Adopts the roles the active exercise resolves to, addressed by section index. */
-    fun setExerciseHighlight(plan: MuscleHighlightPlan) {
-        layers.setExerciseHighlight(plan)
-    }
 
     fun setMuscleHighlightMode(mode: MuscleHighlightMode) {
         layers.setHighlightMode(mode)
@@ -690,49 +898,29 @@ class CharacterSession(
         engine.flushAndWait()
         // After the frame loop stops, so no solve is in flight: the lanes are threads, and a session
         // that leaves them parked holds four stacks per exercise switch.
-        anatomySolver?.close()
-        anatomySolver = null
+        disposeRig()
         uiHelper.detach()
-        swapChain?.let { engine.destroySwapChain(it) }
-        swapChain = null
-        // Before the asset and the provider that own the materials: the body goes back to the
-        // instance the asset shipped with, then the translucent instance this session built dies.
-        skinSurface = null
-        skinMaterial?.destroy()
-        skinMaterial = null
-        // Before the provider and the engine: every instance and buffer this stage built is its own.
-        appearanceSwitch = null
-        appearanceStage?.destroy()
-        appearanceStage = null
-        // Before the provider that owns its material instances, and before the engine: every buffer
-        // and light this stage built is its own.
+        releaseSwapChain()
+        // The lights are the session's own; the rig's geometry went with the rig.
         environmentSwitch = null
         environmentStage?.destroy()
         environmentStage = null
-        // Before the asset and the provider that own this layer's material: the tube instance was made
-        // by the provider and, on the fallback path, copied an instance the asset is about to free.
-        tubeMesh?.destroy()
-        tubeMesh = null
-        // Before the provider that owns the asset's materials, and before the asset loader.
-        muscleStage?.destroy()
-        muscleStage = null
-        asset?.let { loaded ->
-            scene.removeEntities(loaded.entities)
-            assetLoader?.destroyAsset(loaded)
-        }
-        assetLoader?.destroy()
-        assetLoader = null
-        // Materials outlive every instance that references them, so the provider goes last of the three.
-        materialProvider?.destroyMaterials()
-        materialProvider?.destroy()
-        materialProvider = null
-        asset = null
         engine.destroyRenderer(renderer)
         // The view is bound to the scene, so it is torn down before the scene it points at.
         engine.destroyView(view)
         engine.destroyScene(scene)
         engine.destroyCameraComponent(cameraEntity)
         engine.destroy()
+    }
+
+    /** Frees the chain the frames draw into; the caller has already stopped the frame callback. */
+    private fun releaseSwapChain() {
+        isSurfaceReady = false
+        swapChain?.let {
+            engine.flushAndWait()
+            engine.destroySwapChain(it)
+        }
+        swapChain = null
     }
 
     fun diagnostics(): CharacterDiagnostics {
@@ -839,13 +1027,21 @@ class CharacterSession(
     }
 
     private fun render(frameTimeNanos: Long) {
+        // Everything the UI asked for lands here, before the frame that will draw it: a body built in
+        // this step is complete before renderer.beginFrame, and the frame that referenced the body it
+        // replaces has already finished.
+        applyPending()
+        if (!isSurfaceReady) return
         val chain = swapChain ?: return
         if (!uiHelper.isReadyToRender) return
         val started = System.nanoTime()
         val mapper = retargeter ?: return
 
         val poseStart = System.nanoTime()
-        val pose = frameProducer.next()
+        // A paused viewport keeps the frame it stopped on; the loop still runs, so a resize, a camera
+        // preset or a body switch still land while the exercise is held.
+        val frame = if (paused) heldPose ?: frameProducer.next() else frameProducer.next()
+        heldPose = frame
         stageTimings.record(FrameStage.POSE_BUILD, System.nanoTime() - poseStart)
 
         // A steady frame asks for the mode it already draws and writes nothing; only a toggle lands.
@@ -854,10 +1050,10 @@ class CharacterSession(
         // The garment follows the same mode: opaque while the body is, blended or hidden under X-ray.
         appearanceStage?.applyXray(skinMode)
 
-        solveMuscles(pose)
+        solveMuscles(frame)
 
         val retargetStart = System.nanoTime()
-        mapper.boneMatrices(pose, unitsPerMetre, out = boneMatrices)
+        mapper.boneMatrices(frame, unitsPerMetre, out = boneMatrices)
         boneBuffer.clear()
         boneBuffer.put(boneMatrices)
         boneBuffer.rewind()

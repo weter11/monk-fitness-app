@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.TextureView
 import android.view.View
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -13,11 +14,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -28,10 +32,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,13 +57,11 @@ import com.monkfitness.app.render.rememberAnimationController
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-/** Everything one stage's session is built from; a keyed exercise switch produces a new value. */
+/** Everything one stage's session is built from once; later state arrives as [StageUpdate]s. */
 private class CharacterAttachSpec(
     val request: BackendRequest,
     val preset: CharacterPreset,
-    val poseSource: CharacterPoseSource,
-    val poseBuilder: PoseBuilder,
-    val alternating: Boolean
+    val pose: StagePose
 )
 
 /** What a claim built: a live session, or why there is none. */
@@ -89,6 +93,10 @@ fun CharacterStage(
     debugLayers: Boolean = false,
     /** Draws the viewport's own control strip; off only for a host that draws a full panel instead. */
     controls: Boolean = true,
+    /** True while this stage fills the screen; the HUD opens and the bars stay back. */
+    fullscreen: Boolean = false,
+    /** Draws the expand button in the stage's top corner; null hides it for a host that owns it. */
+    onToggleFullscreen: (() -> Unit)? = null,
     /**
      * Resolves the muscles this motion trains, by the section index the renderer addresses them with.
      * It is a caller's function because the mapping names muscles, and this package never does.
@@ -113,6 +121,8 @@ fun CharacterStage(
         environment = environment,
         debugLayers = debugLayers,
         controls = controls,
+        fullscreen = fullscreen,
+        onToggleFullscreen = onToggleFullscreen,
         highlightFor = highlightFor,
         onSession = onSession,
         onUnavailable = onUnavailable,
@@ -135,6 +145,8 @@ fun CharacterStage(
     environment: CharacterEnvironment = CharacterEnvironment.DEFAULT,
     debugLayers: Boolean = false,
     controls: Boolean = true,
+    fullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
     highlightFor: (List<MuscleInstanceId>) -> MuscleHighlightPlan = { MuscleHighlightPlan.NONE },
     onSession: (CharacterSession?) -> Unit = {},
     onUnavailable: (String) -> Unit = {},
@@ -159,10 +171,13 @@ fun CharacterStage(
     var activeAppearance by remember { mutableStateOf(appearance ?: AppearanceDefaults.forPreset(preset)) }
     var hairChosen by remember { mutableStateOf(appearance != null) }
     var activeEnvironment by remember { mutableStateOf(environment) }
-    val controlsState = remember { CharacterControlsState() }
+    var activeCamera by remember { mutableStateOf(CameraPreset.DEFAULT) }
+    var paused by remember { mutableStateOf(false) }
+    // The card folds its secondary controls away so the body is not covered; fullscreen opens them.
+    val controlsState = remember { CharacterControlsState(expanded = fullscreen) }
 
-    // A body is an asset pair, so a switch rebuilds the session. The haircut follows the new body
-    // unless the user picked one; the colour, garment and tone are the user's and never move with it.
+    // The body is replaced inside the live session, not by building a new one: the haircut follows the
+    // new body unless the user picked one, and the colour, garment and tone never move with it.
     fun choosePreset(next: CharacterPreset) {
         if (next == activePreset) return
         activeAppearance = AppearanceDefaults.afterPresetChange(activeAppearance, next, hairChosen)
@@ -178,48 +193,49 @@ fun CharacterStage(
         }
     }
     LaunchedEffect(environment) { activeEnvironment = environment }
+    LaunchedEffect(fullscreen) { controlsState.setExpanded(fullscreen) }
 
+    // Keyed on the backend request alone: the exercise, the body and the camera are state this one
+    // session draws, so none of them may build another one.
     val attachment = rememberCharacterAttachment(
-        poseSource = poseSource,
         request = backendRequest,
         preset = activePreset,
-        poseBuilder = poseConfig.builder,
-        alternating = poseConfig.alternating
+        pose = StagePose(poseConfig.builder, poseConfig.alternating, poseSource)
     )
 
     LaunchedEffect(attachment) {
         attachment.failure?.let(onUnavailable)
     }
-    // The session arrives after the effect below commits, so the morphology follows the session and
-    // not the first composition: keying on it alone would leave the initial build unapplied.
-    LaunchedEffect(attachment.session, activeMorphology) {
-        attachment.session?.setMorphology(activeMorphology)
-    }
-    LaunchedEffect(attachment.session, activeAppearance) {
-        attachment.session?.setAppearance(activeAppearance)
-    }
-    LaunchedEffect(attachment.session, activeEnvironment) {
-        attachment.session?.setEnvironment(activeEnvironment)
-    }
-    // One plan per session: the exercise's roles are resolved once the frame order is known, and a
-    // session is per exercise, so a switch arrives as a new session rather than as a new argument.
-    LaunchedEffect(attachment.session, highlightFor) {
-        val session = attachment.session ?: return@LaunchedEffect
-        session.setExerciseHighlight(highlightFor(session.muscleInstances))
-    }
-
     val session = attachment.session
+    // Every one of these is a queue write on the caller's thread; the frame thread applies them before
+    // it begins the frame. A rebuild here would be the crash this stage was rebuilt to remove.
+    LaunchedEffect(session, poseSource) {
+        session?.submitPose(StagePose(poseConfig.builder, poseConfig.alternating, poseSource))
+    }
+    LaunchedEffect(session, activeMorphology) { session?.submitMorphology(activeMorphology) }
+    // The body and the look it wears go in one request: a frame that took the body but not the look
+    // would draw the new preset wearing the old one's haircut and garment.
+    LaunchedEffect(session, activePreset, activeAppearance) {
+        session?.submit(StageUpdate(preset = activePreset, appearance = activeAppearance))
+    }
+    LaunchedEffect(session, activeEnvironment) { session?.submitEnvironment(activeEnvironment) }
+    LaunchedEffect(session, activeCamera) { session?.submitCamera(activeCamera) }
+    LaunchedEffect(session, paused) { session?.submitPaused(paused) }
+    // One resolver per exercise: the session re-runs it after every body load, because the sections a
+    // motion trains are addressed by the index of the atlas that was just rebuilt.
+    LaunchedEffect(session, highlightFor) { session?.submitHighlight(highlightFor) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(session, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> session?.start()
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> session?.pause()
+                Lifecycle.Event.ON_RESUME -> session?.resumeSurface()
+                // The chain goes with the pause: a backgrounded surface must not keep a frame in flight.
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> session?.pauseSurface()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) session?.start()
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) session?.resumeSurface()
         onSession(session)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
@@ -285,7 +301,10 @@ fun CharacterStage(
                     preset = activePreset,
                     appearance = activeAppearance,
                     environment = activeEnvironment,
+                    camera = activeCamera,
+                    paused = paused,
                     state = controlsState,
+                    fullscreen = fullscreen,
                     onPreset = ::choosePreset,
                     onHairStyle = { style ->
                         // Picking a style takes the haircut over from the body preset for good.
@@ -298,10 +317,24 @@ fun CharacterStage(
                     onSkin = { tone -> activeAppearance = activeAppearance.withSkin(tone) },
                     onApparel = { set -> activeAppearance = activeAppearance.withApparel(set) },
                     onEnvironment = { activeEnvironment = it },
+                    onCamera = { activeCamera = it },
+                    onTogglePause = { paused = !paused },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(6.dp)
+                )
+            }
+            onToggleFullscreen?.let { toggle ->
+                // The stage's own corner, in both layouts: the same 48 dp target whether it is a card
+                // or the whole screen, so the way back is where the way in was.
+                FullscreenToggle(
+                    fullscreen = fullscreen,
+                    onToggle = toggle,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(8.dp)
                 )
             }
         }
@@ -631,22 +664,19 @@ private const val DEBUG_REFRESH_MILLIS = 500L
 
 @Composable
 private fun rememberCharacterAttachment(
-    poseSource: CharacterPoseSource,
     request: BackendRequest,
     preset: CharacterPreset,
-    poseBuilder: PoseBuilder,
-    alternating: Boolean
+    pose: StagePose
 ): CharacterAttachment {
     val context = LocalContext.current.applicationContext
-    val spec = remember(request, preset, poseSource, poseBuilder, alternating) {
-        CharacterAttachSpec(request, preset, poseSource, poseBuilder, alternating)
-    }
+    // The *first* body and exercise only: this value is what the claim builds with, and it must not
+    // change underneath a live session. Everything after it is a queue write (see the call site), so a
+    // switch has nothing here to re-key.
+    val spec = remember(request) { CharacterAttachSpec(request, preset, pose) }
     var attachment by remember(spec) { mutableStateOf(CharacterAttachment.NONE) }
 
-    // The claim is made here, in a disposal-scoped effect, and not in a remember: on a keyed switch
-    // Compose disposes the outgoing stage's effect before this block runs, so the incoming claim can
-    // never meet a slot its own predecessor still holds. A claim made during composition ran before
-    // that dispose, was refused, and left the new exercise showing the 2D fallback for good.
+    // The claim is made here, in a disposal-scoped effect, and not in a remember: a claim made during
+    // composition runs before the outgoing stage's dispose, is refused, and is never retried.
     DisposableEffect(spec) {
         val claim = ActiveCharacter.claim { loadCharacter(context, spec) }
         val loaded = claim.session
@@ -668,6 +698,35 @@ private fun rememberCharacterAttachment(
     return attachment
 }
 
+/** The stage's own expand/collapse target: one 48 dp button, in both layouts, in the same corner. */
+@Composable
+private fun FullscreenToggle(
+    fullscreen: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val label = stringResource(
+        if (fullscreen) R.string.character_fullscreen_exit else R.string.character_fullscreen_enter
+    )
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(Color(0xB30B0F14))
+            .clickable(onClickLabel = label) { onToggle() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(
+                if (fullscreen) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen
+            ),
+            contentDescription = label,
+            tint = Color(0xFFE6EDF5),
+            modifier = Modifier.size(24.dp)
+        )
+    }
+}
+
 /** Builds the session this stage would draw with; runs inside the claim, so a failure frees nothing. */
 private fun loadCharacter(context: Context, spec: CharacterAttachSpec): CharacterLoad {
     return try {
@@ -681,10 +740,9 @@ private fun loadCharacter(context: Context, spec: CharacterAttachSpec): Characte
             request = spec.request,
             selection = selection,
             capabilities = capabilities,
-            preset = spec.preset,
-            poseSource = spec.poseSource,
-            poseBuilder = spec.poseBuilder,
-            alternating = spec.alternating
+            initialPreset = spec.preset,
+            initialPose = spec.pose,
+            definition = SkeletonDefinition.DEFAULT_ADULT
         )
         val failure = session.load()
         if (failure != null) {

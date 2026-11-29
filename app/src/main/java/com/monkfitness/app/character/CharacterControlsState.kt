@@ -19,4 +19,9 @@ class CharacterControlsState(expanded: Boolean = true) {
         expanded = !expanded
         return expanded
     }
+
+    /** Opens or folds the strip without asking it to flip, for a layout that owns the choice. */
+    fun setExpanded(open: Boolean) {
+        expanded = open
+    }
 }
