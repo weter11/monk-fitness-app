@@ -222,6 +222,14 @@ class CharacterSession(
         val body = loadRig(preset) ?: return error ?: "${preset.id} could not be loaded"
         active = body
         body.attach()
+        environmentStage?.rebind()
+        applyExposure()
+        Log.i(
+            TAG,
+            "session start backend=${engine.backend} preset=${preset.id} room=${environment.id} " +
+                "indirectIntensity=${environmentStage?.ambientLux ?: 0f} " +
+                "keyLux=${environmentStage?.keyLux ?: 0f} ev100=${environment.exposure.ev100}"
+        )
         return null
     }
 
@@ -291,6 +299,10 @@ class CharacterSession(
         current?.detach()
         active = target
         target.attach()
+        // The room outlives the body, but the scene the new one just joined has to be told its
+        // indirect light and lights again: a cached body comes back to a scene that never lost them,
+        // and a first load returns to one that already has them, so this is a re-assert, not a rebuild.
+        environmentStage?.rebind()
         reframe()
         Log.i(
             TAG,
@@ -366,11 +378,24 @@ class CharacterSession(
 
     /**
      * Moves the location to [next]. The stage was built at load and the switch guards the write, so a
-     * location change costs one call and a steady frame costs none.
+     * location change costs one call, one lens and a steady frame costs none.
      */
     private fun setEnvironmentNow(next: CharacterEnvironment) {
         environment = next
         environmentSwitch?.apply(next)
+        applyExposure()
+        Log.i(
+            TAG,
+            "environment room=${next.id} indirectIntensity=${environmentStage?.ambientLux ?: 0f} " +
+                "keyLux=${next.key.intensity} ev100=${next.exposure.ev100} " +
+                "parts=${environmentStage?.liveParts ?: 0} triangles=${environmentStage?.triangles ?: 0}"
+        )
+    }
+
+    /** The location owns the lens: its lux and its exposure are one decision, so they move together. */
+    private fun applyExposure() {
+        val exposure = environment.exposure
+        camera.setExposure(exposure.aperture, exposure.shutterSpeed, exposure.sensitivity)
     }
 
     /**
@@ -386,8 +411,17 @@ class CharacterSession(
             environmentSwitch = EnvironmentSwitch(stage, environment)
             stage.apply(environment)
             environmentError = failure
+            // A location that could not build is the one thing that leaves the viewport showing the
+            // clear colour, so the reason ships in the log rather than only in the debug overlay.
+            Log.i(
+                TAG,
+                "environment room=${environment.id} indirectIntensity=${stage.ambientLux} " +
+                    "keyLux=${environment.key.intensity} parts=${stage.liveParts} " +
+                    "triangles=${stage.triangles} error=${failure ?: "-"}"
+            )
         } catch (error: Throwable) {
             environmentError = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+            Log.w(TAG, "environment room=${environment.id} failed: $environmentError")
         }
     }
 
@@ -405,6 +439,9 @@ class CharacterSession(
         view.scene = scene
         view.camera = camera
         view.setPostProcessingEnabled(true)
+        // Before the first frame: the default lens is a sunny-16 daylight exposure, and a room lit by
+        // a 60–90 klux key through it lands anywhere but in the midtones.
+        applyExposure()
 
         // The surface size is not known until the first resize, which re-frames for the aspect it
         // actually got; composing for a square placeholder keeps the first frame composed too.

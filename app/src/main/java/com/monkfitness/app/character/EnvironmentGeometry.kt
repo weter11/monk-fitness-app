@@ -146,13 +146,13 @@ object EnvironmentGeometry {
      */
     private fun studioFloor(): EnvironmentPart = disc(
         name = "Floor", radius = 10f, rings = 10, segments = 64, y = 0f, normalY = 1f,
-        shadeNear = 0.205f, shadeFar = 0.135f, roughness = 0.62f
+        shadeNear = 0.44f, shadeFar = 0.29f, roughness = 0.55f
     )
 
     /** The cove's lid: without it the top of the cylinder is a hole onto the clear colour. */
     private fun studioCeiling(): EnvironmentPart = disc(
         name = "Ceiling", radius = 10f, rings = 6, segments = 48, y = 6f, normalY = -1f,
-        shadeNear = 0.150f, shadeFar = 0.172f, roughness = 0.95f
+        shadeNear = 0.40f, shadeFar = 0.34f, roughness = 0.95f
     )
 
     private fun disc(
@@ -222,7 +222,7 @@ object EnvironmentGeometry {
     private fun coveVertex(radius: Float, angle: Float, y: Float): EnvVertex {
         val x = cos(angle) * radius
         val z = sin(angle) * radius
-        val shade = lerp(0.30f, 0.185f, smoothstep(0f, 6f, y))
+        val shade = lerp(0.62f, 0.40f, smoothstep(0f, 6f, y))
         return EnvVertex(x, y, z, -cos(angle), 0f, -sin(angle), shade * 0.99f, shade, shade * 1.01f, angle * radius, y)
     }
 
@@ -231,7 +231,7 @@ object EnvironmentGeometry {
     private fun loft(environment: CharacterEnvironment): EnvironmentMesh {
         val half = 7.5f
         val height = 4.5f
-        val parts = ArrayList<EnvironmentPart>(7)
+        val parts = ArrayList<EnvironmentPart>(10)
         parts += loftFloor(half)
         parts += loftMat(half)
         parts += loftWalls(half, height)
@@ -240,6 +240,7 @@ object EnvironmentGeometry {
         parts += loftSkylight()
         parts += loftSoftbox(z = -3.6f, name = "SoftboxBack")
         parts += loftSoftbox(z = 3.6f, name = "SoftboxFront")
+        parts += loftWindow(half)
         return EnvironmentMesh(environment, parts)
     }
 
@@ -255,8 +256,8 @@ object EnvironmentGeometry {
         for (i in 0 until xs.size - 1) {
             for (j in 0 until zs.size - 1) {
                 if (insideMat(xs[i], xs[i + 1], zs[j], zs[j + 1])) continue
-                val tone = if (((xs[i] / step).toInt() + (zs[j] / step).toInt()) and 1 == 0) 0.178f else 0.152f
-                val shade = tone + 0.010f * (hash(xs[i].toInt(), zs[j].toInt()) - 0.5f)
+                val tone = if (((xs[i] / step).toInt() + (zs[j] / step).toInt()) and 1 == 0) 0.34f else 0.235f
+                val shade = tone + 0.020f * (hash(xs[i].toInt(), zs[j].toInt()) - 0.5f)
                 floorCell(builder, xs[i], xs[i + 1], zs[j], zs[j + 1], shade)
             }
         }
@@ -270,8 +271,8 @@ object EnvironmentGeometry {
         val builder = MeshBuilder()
         for (i in 0 until xs.size - 1) {
             for (j in 0 until zs.size - 1) {
-                val shade = 0.055f + 0.006f * (hash(xs[i].toInt(), zs[j].toInt()) - 0.5f)
-                floorCell(builder, xs[i], xs[i + 1], zs[j], zs[j + 1], shade, redScale = 1.10f, blueScale = 0.92f)
+                val shade = 0.115f + 0.010f * (hash(xs[i].toInt(), zs[j].toInt()) - 0.5f)
+                floorCell(builder, xs[i], xs[i + 1], zs[j], zs[j + 1], shade, redScale = 1.48f, blueScale = 0.80f)
             }
         }
         return builder.part("Mat", EnvironmentSurface.LIT, roughness = 0.95f)
@@ -305,8 +306,8 @@ object EnvironmentGeometry {
 
     private fun loftWalls(half: Float, height: Float): EnvironmentPart {
         val builder = MeshBuilder()
-        val bottom = FloatArray(3) { 0.232f }
-        val top = FloatArray(3) { 0.176f }
+        val bottom = FloatArray(3) { 0.46f }
+        val top = FloatArray(3) { 0.33f }
         fun wall(a: EnvVertex, b: EnvVertex, c: EnvVertex, d: EnvVertex) = builder.quad(a, b, c, d)
         // Each wall is one quad with a vertical gradient; the room is enclosed on all four sides so a
         // camera standing up to 6 m out still sees a wall behind the figure, never the void.
@@ -342,7 +343,7 @@ object EnvironmentGeometry {
         val height = 0.15f
         val depth = 0.03f
         val builder = MeshBuilder()
-        val colour = 0.085f
+        val colour = 0.16f
         fun panel(x0: Float, z0: Float, x1: Float, z1: Float, nx: Float, nz: Float) {
             // Front face plus the shelf on top; the side walls' boards meet in the corners.
             builder.quad(
@@ -367,7 +368,7 @@ object EnvironmentGeometry {
 
     private fun loftCeiling(half: Float, height: Float): EnvironmentPart {
         val builder = MeshBuilder()
-        val shade = 0.130f
+        val shade = 0.30f
         builder.quad(
             EnvVertex(-half, height, -half, 0f, -1f, 0f, shade, shade, shade * 1.03f, 0f, 0f),
             EnvVertex(half, height, -half, 0f, -1f, 0f, shade, shade, shade * 1.03f, 1f, 0f),
@@ -402,6 +403,54 @@ object EnvironmentGeometry {
         return builder.part(name, EnvironmentSurface.GLOW, roughness = 1f)
     }
 
+    /**
+     * The window on the wall the camera looks toward, with its mullions and sill.
+     *
+     * It is unlit, so it reads as daylight whatever the room is doing, and it is the one high-contrast
+     * edge behind the figure: a lit plaster wall at this distance is a single flat value, and a body
+     * in front of it has no silhouette to separate from.
+     */
+    private fun loftWindow(half: Float): List<EnvironmentPart> {
+        val paneX = -half + 0.02f
+        val y0 = 1.05f
+        val y1 = 3.35f
+        val z0 = -2.8f
+        val z1 = 2.8f
+        val pane = MeshBuilder()
+        // Warm at the floor, cool at the head: the pane is a gradient, not one full-bright rectangle.
+        pane.quad(
+            EnvVertex(paneX, y0, z0, 1f, 0f, 0f, 1.05f, 1.00f, 0.92f, 0f, 0f),
+            EnvVertex(paneX, y0, z1, 1f, 0f, 0f, 1.05f, 1.00f, 0.92f, 1f, 0f),
+            EnvVertex(paneX, y1, z1, 1f, 0f, 0f, 0.90f, 0.94f, 1.00f, 1f, 1f),
+            EnvVertex(paneX, y1, z0, 1f, 0f, 0f, 0.90f, 0.94f, 1.00f, 0f, 1f)
+        )
+        val frame = MeshBuilder()
+        val barX = paneX + 0.03f
+        val bar = floatArrayOf(0.18f, 0.17f, 0.16f)
+        fun vertical(z: Float) {
+            frame.quad(
+                EnvVertex(barX, y0, z - 0.04f, 1f, 0f, 0f, bar[0], bar[1], bar[2], 0f, y0),
+                EnvVertex(barX, y0, z + 0.04f, 1f, 0f, 0f, bar[0], bar[1], bar[2], 1f, y0),
+                EnvVertex(barX, y1, z + 0.04f, 1f, 0f, 0f, bar[0], bar[1], bar[2], 1f, y1),
+                EnvVertex(barX, y1, z - 0.04f, 1f, 0f, 0f, bar[0], bar[1], bar[2], 0f, y1)
+            )
+        }
+        vertical(z0 + 0.04f)
+        vertical(-0.94f)
+        vertical(0.94f)
+        vertical(z1 - 0.04f)
+        frame.quad(
+            EnvVertex(barX, 2.2f - 0.04f, z0, 1f, 0f, 0f, bar[0], bar[1], bar[2], 0f, 0f),
+            EnvVertex(barX, 2.2f - 0.04f, z1, 1f, 0f, 0f, bar[0], bar[1], bar[2], 1f, 0f),
+            EnvVertex(barX, 2.2f + 0.04f, z1, 1f, 0f, 0f, bar[0], bar[1], bar[2], 1f, 1f),
+            EnvVertex(barX, 2.2f + 0.04f, z0, 1f, 0f, 0f, bar[0], bar[1], bar[2], 0f, 1f)
+        )
+        return listOf(
+            pane.part("Window", EnvironmentSurface.GLOW, roughness = 1f),
+            frame.part("WindowFrame", EnvironmentSurface.LIT, roughness = 0.45f)
+        )
+    }
+
     // ---- Terrace: plank deck, stone curb, noise terrain and a gradient sky dome ----
 
     private fun terrace(environment: CharacterEnvironment): EnvironmentMesh {
@@ -423,8 +472,8 @@ object EnvironmentGeometry {
             val z0 = -half + plank * dz
             val z1 = z0 + dz
             // Per-plank tone is the deck's grain: deterministic, so a rebuild is byte-identical.
-            val tone = 0.255f * (0.80f + 0.34f * hash(plank, 7))
-            val colour = floatArrayOf(tone, tone * 0.74f, tone * 0.50f)
+            val tone = 0.40f * (0.82f + 0.30f * hash(plank, 7))
+            val colour = floatArrayOf(tone, tone * 0.74f, tone * 0.52f)
             for (segment in 0 until segments) {
                 val x0 = -half + 2 * half * segment / segments
                 val x1 = -half + 2 * half * (segment + 1) / segments
@@ -444,8 +493,8 @@ object EnvironmentGeometry {
         val outer = half + width
         val top = 0.12f
         val bottom = -0.45f
-        val shade = 0.145f
-        val warm = 0.155f
+        val shade = 0.30f
+        val warm = 0.34f
         val builder = MeshBuilder()
         fun topFace(x0: Float, z0: Float, x1: Float, z1: Float) {
             builder.quad(
@@ -521,7 +570,7 @@ object EnvironmentGeometry {
         val dz = (terrainHeight(x, z + e) - terrainHeight(x, z - e)) / (2 * e)
         val length = sqrt(dx * dx + 1f + dz * dz)
         val grass = fractalNoise(x * 0.045f, z * 0.045f)
-        val base = floatArrayOf(0.115f + grass * 0.075f, 0.150f + grass * 0.080f, 0.090f + grass * 0.040f)
+        val base = floatArrayOf(0.160f + grass * 0.100f, 0.210f + grass * 0.110f, 0.120f + grass * 0.060f)
         val haze = smoothstep(10f, OUTER_HAZE, radius) * 0.97f
         return EnvVertex(
             x, y, z,

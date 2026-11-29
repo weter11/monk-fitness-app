@@ -1,6 +1,7 @@
 package com.monkfitness.app.character
 
 import android.content.Context
+import android.util.Log
 import android.view.TextureView
 import android.view.View
 import androidx.compose.foundation.background
@@ -681,14 +682,15 @@ private fun rememberCharacterAttachment(
         val claim = ActiveCharacter.claim { loadCharacter(context, spec) }
         val loaded = claim.session
         if (loaded?.session == null) claim.release()
-        attachment = CharacterAttachment(
-            session = loaded?.session,
-            failure = when {
-                loaded?.session != null -> null
-                !claim.slotWasFree -> "another view already owns the character"
-                else -> loaded?.failure ?: "no Filament backend available"
-            }
-        )
+        val failure = when {
+            loaded?.session != null -> null
+            !claim.slotWasFree -> "another view already owns the character"
+            else -> loaded?.failure ?: "no Filament backend available"
+        }
+        // Shipping screens have no diagnostics panel: the reason a viewport fell back to 2D has to
+        // reach logcat, or the only evidence is a box that animates differently than expected.
+        failure?.let { Log.i("CharacterSession", "onUnavailable reason=$it pose=${spec.pose.builder.metadata.name}") }
+        attachment = CharacterAttachment(session = loaded?.session, failure = failure)
         onDispose {
             attachment = CharacterAttachment.NONE
             loaded?.session?.destroy()
