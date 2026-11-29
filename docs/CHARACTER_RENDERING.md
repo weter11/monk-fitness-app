@@ -52,7 +52,11 @@ PoseBuilder.build(PoseContext)                  unchanged
 `ExerciseVisualContent` in `ui/components/CommonComponents.kt` stays the application-level seam. It
 gains one parameter, `liveCharacter`, which defaults to `false`; `ExerciseHeroMedia` forwards it.
 Only two call sites pass `true`: the exercise detail hero and the expanded session demo. Exercise
-lists, thumbnails and the inline session preview keep the 2D renderer.
+lists, thumbnails and the inline session preview keep the 2D renderer. The validation pose viewer
+draws the same stage directly, from a `PoseConfig` it builds itself — its poses are not in
+`PoseRegistry`, and its builder ignores progress, so the figure stays the frozen stance the 2D viewer
+showed. It passes `controls = false`: the strip is the workout viewport's, and a 320 dp diagnostic
+surface has no room for it.
 
 The character consumes `SkeletonPose` before any 2D projection: there is no `ProjectedSkeleton`,
 `CameraFraming`, `ScreenSpaceCompensation` or `SkeletonStyle` on this path. The pose is produced by

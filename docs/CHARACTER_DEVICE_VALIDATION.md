@@ -348,7 +348,8 @@ Install:
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The debug APK contains a second launcher entry, **Character diagnostics**, and the activity
+The debug APK carries the diagnostics host but **no second launcher entry**: the app icon starts the
+normal app, and the host is reached only by explicit component —
 
 ```
 com.monkfitness.app/.character.CharacterDiagnosticsActivity

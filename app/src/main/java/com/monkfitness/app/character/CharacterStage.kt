@@ -45,6 +45,7 @@ import com.monkfitness.app.animation.MotionCurves
 import com.monkfitness.app.animation.PoseBuilder
 import com.monkfitness.app.animation.PoseContext
 import com.monkfitness.app.animation.SkeletonDefinition
+import com.monkfitness.app.poses.PoseConfig
 import com.monkfitness.app.poses.PoseRegistry
 import com.monkfitness.app.render.rememberAnimationController
 import kotlinx.coroutines.delay
@@ -102,7 +103,43 @@ fun CharacterStage(
         LaunchedEffect(animationId) { onUnavailable("no pose registered for $animationId") }
         return
     }
+    CharacterStage(
+        poseConfig = poseConfig,
+        modifier = modifier,
+        backendRequest = backendRequest,
+        preset = preset,
+        morphology = morphology,
+        appearance = appearance,
+        environment = environment,
+        debugLayers = debugLayers,
+        controls = controls,
+        highlightFor = highlightFor,
+        onSession = onSession,
+        onUnavailable = onUnavailable,
+        onMuscleSelected = onMuscleSelected
+    )
+}
 
+/**
+ * The same viewport for a pose that is not in [PoseRegistry] — a validation pose, for one. A builder
+ * that ignores progress draws the same frozen stance here that the 2D renderer drew.
+ */
+@Composable
+fun CharacterStage(
+    poseConfig: PoseConfig,
+    modifier: Modifier = Modifier,
+    backendRequest: BackendRequest = BackendPolicy.production,
+    preset: CharacterPreset = CharacterPreset.DEFAULT,
+    morphology: Morphology = Morphology.NEUTRAL,
+    appearance: Appearance? = null,
+    environment: CharacterEnvironment = CharacterEnvironment.DEFAULT,
+    debugLayers: Boolean = false,
+    controls: Boolean = true,
+    highlightFor: (List<MuscleInstanceId>) -> MuscleHighlightPlan = { MuscleHighlightPlan.NONE },
+    onSession: (CharacterSession?) -> Unit = {},
+    onUnavailable: (String) -> Unit = {},
+    onMuscleSelected: (MuscleInstanceId?) -> Unit = {}
+) {
     val controller = rememberAnimationController(
         metadata = poseConfig.builder.metadata,
         alternating = poseConfig.alternating
