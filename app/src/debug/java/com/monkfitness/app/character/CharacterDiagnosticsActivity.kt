@@ -160,6 +160,28 @@ private fun runSequence(session: CharacterSession, token: String?) {
     }
 }
 
+/**
+ * The preset swaps a device window is meant to survive, driven from inside the app: every step is a
+ * queued request on the session that is already drawing, so the surface, the engine and the bodies are
+ * the ones under test. An `am start` per swap would tear the surface down between them and hide the
+ * in-session path this exists to stress. The token is the swap count, clamped so a typo cannot queue a
+ * sequence that outlives the sample.
+ */
+private fun runPresetSequence(session: CharacterSession, token: String?) {
+    val count = token?.trim()?.toIntOrNull()?.coerceIn(1, PRESET_SEQUENCE_MAX) ?: PRESET_SEQUENCE_SWAPS
+    val handler = Handler(Looper.getMainLooper())
+    val order = CharacterPreset.entries
+    var index = order.indexOf(session.activePreset).coerceAtLeast(0)
+    for (step in 1..count) {
+        handler.postDelayed({
+            index = (index + 1) % order.size
+            val next = order[index]
+            session.submit(StageUpdate(preset = next))
+            Log.i(TAG, "presetSequence step=$step of=$count preset=${next.id} rig=${session.rigId}")
+        }, PRESET_SEQUENCE_STEP_MILLIS * step)
+    }
+}
+
 private val exercises = listOf(
     ExerciseOption("squat_standard", "Squat"),
     ExerciseOption("pushup_standard", "Push-up"),
@@ -204,6 +226,7 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             "morph" -> parseMorphology(instruction.instance) != null
             "layer" -> muscleLayer(instruction.instance) != null
             "sequence" -> true
+            "presetSequence" -> true
             "meshes", "tubes", "pause", "resume", "step", "overlay" -> true
             else -> false
         }
@@ -220,6 +243,7 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             "layer" -> muscleLayer(instruction.instance)
                 ?.let { target.layers.toggleLayer(CharacterLayerId.of(it)) }
             "sequence" -> runSequence(target, instruction.instance)
+            "presetSequence" -> runPresetSequence(target, instruction.instance)
             "meshes" -> target.layers.toggleMeshes()
             "tubes" -> target.layers.toggleTubes()
             "overlay" -> overlay = !overlay
@@ -391,5 +415,12 @@ private const val STEP_MILLIS = 120L
 
 /** Gap between the sequence's steps: wide enough that every phase lands in a telemetry sample. */
 private const val SEQUENCE_STEP_MILLIS = 1600L
+
+/** One body swap per step: long enough that the previous swap has been drawn, short enough to loop. */
+private const val PRESET_SEQUENCE_STEP_MILLIS = 400L
+
+private const val PRESET_SEQUENCE_SWAPS = 30
+
+private const val PRESET_SEQUENCE_MAX = 120
 
 private const val TAG = "CharacterDevice"
