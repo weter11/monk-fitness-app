@@ -29,7 +29,7 @@ import com.monkfitness.app.R
 import com.monkfitness.app.character.CharacterStage
 import com.monkfitness.app.data.model.Exercise
 import com.monkfitness.app.ui.components.ExerciseHeroMedia
-import com.monkfitness.app.ui.components.exerciseHeroViewport
+import com.monkfitness.app.ui.components.exerciseHeroHeight
 import com.monkfitness.app.ui.components.exerciseRepTargetText
 import com.monkfitness.app.viewmodel.MainViewModel
 
@@ -124,12 +124,15 @@ fun ExerciseScreen(
             if (HeroFullscreen.layoutOf(isFullscreen) == HeroStageLayout.OVERLAY) {
                 // The card keeps the height the viewport had, so leaving fullscreen lands on the same
                 // scroll position; the stage itself is drawn full bleed, never by both at once.
-                Box(
-                    Modifier
-                        .exerciseHeroViewport()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(exerciseHeroHeight(maxWidth))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    )
+                }
             } else {
                 ExerciseHeroMedia(
                     exercise = exercise,

@@ -130,27 +130,42 @@ fun ExerciseThumbnail(
 }
 
 /**
- * The hero viewport: 4:3, never shorter than 320 dp and never taller than 380 dp, so the body is drawn
- * at a size a phone can read rather than as the 225 dp strip it used to be.
+ * The hero's height for a [width]-wide container: 4:3 of it, floored at 320 dp so a phone can read the
+ * body and capped at 380 dp so a wide screen gets a card rather than a wall. Both bounds move the
+ * height alone — the card keeps its full width instead of narrowing to hold the ratio.
  */
-fun Modifier.exerciseHeroViewport(): Modifier = this
-    .fillMaxWidth()
-    .aspectRatio(4f / 3f)
-    .heightIn(min = 320.dp, max = 380.dp)
+fun exerciseHeroHeight(width: Dp): Dp = (width * 0.75f).coerceIn(320.dp, 380.dp)
 
 @Composable
 fun ExerciseHeroMedia(
     exercise: Exercise,
     modifier: Modifier = Modifier,
-    /** A caller that owns the height (a measured preview) pins it; null takes the hero viewport. */
+    /** A caller that owns the height (a measured preview) pins it; null measures the width it is given. */
     height: Dp? = null,
     liveCharacter: Boolean = false,
     /** The live stage this viewport draws, when the caller owns one; it replaces the 2D preview. */
     stage: (@Composable (Modifier) -> Unit)? = null
 ) {
+    if (height != null) {
+        HeroCard(exercise, modifier.fillMaxWidth().height(height), liveCharacter, stage)
+    } else {
+        // Measured rather than expressed in the modifier chain: `aspectRatio` before `heightIn` leaves
+        // both bounds inert, and `heightIn` before it narrows the card instead of capping the height.
+        BoxWithConstraints(modifier.fillMaxWidth()) {
+            HeroCard(exercise, Modifier.fillMaxWidth().height(exerciseHeroHeight(maxWidth)), liveCharacter, stage)
+        }
+    }
+}
+
+@Composable
+private fun HeroCard(
+    exercise: Exercise,
+    modifier: Modifier,
+    liveCharacter: Boolean,
+    stage: (@Composable (Modifier) -> Unit)?
+) {
     Box(
         modifier = modifier
-            .then(if (height != null) Modifier.fillMaxWidth().height(height) else Modifier.exerciseHeroViewport())
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
