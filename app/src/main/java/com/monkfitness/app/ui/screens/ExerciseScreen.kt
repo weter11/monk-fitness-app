@@ -1,8 +1,11 @@
 package com.monkfitness.app.ui.screens
 
 import androidx.compose.animation.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -13,16 +16,20 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import android.util.Log
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.monkfitness.app.R
+import com.monkfitness.app.character.CharacterStage
 import com.monkfitness.app.data.model.Exercise
 import com.monkfitness.app.ui.components.ExerciseHeroMedia
+import com.monkfitness.app.ui.components.exerciseHeroViewport
 import com.monkfitness.app.ui.components.exerciseRepTargetText
 import com.monkfitness.app.viewmodel.MainViewModel
 
@@ -71,6 +78,26 @@ fun ExerciseScreen(
     val isTimerRunning by viewModel.isTimerRunning.collectAsState()
     val difficultyAdjustment by viewModel.getExerciseDifficultyAdjustment(exercise.id).collectAsState(initial = 0)
 
+    // One stage, two layouts. The stage is composed once and moved between the card and the overlay by
+    // `movableContentOf`, so the engine, the surface, the camera and the rep survive the switch instead
+    // of being rebuilt behind a black frame.
+    var isFullscreen by rememberSaveable { mutableStateOf(false) }
+    val onToggleFullscreen = remember { { isFullscreen = !isFullscreen } }
+    val heroStage = remember {
+        movableContentOf<Exercise, Modifier, Boolean> { shown, stageModifier, full ->
+            CharacterStage(
+                animationId = shown.animationId,
+                modifier = stageModifier,
+                fullscreen = HeroFullscreen.showsFullBar(full),
+                onToggleFullscreen = onToggleFullscreen
+            )
+        }
+    }
+    // System back closes the overlay instead of popping to the list under it.
+    BackHandler(enabled = HeroFullscreen.consumesBack(isFullscreen)) { isFullscreen = false }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -94,12 +121,23 @@ fun ExerciseScreen(
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            ExerciseHeroMedia(
-                exercise = exercise,
-                modifier = Modifier.fillMaxWidth(),
-                height = 225.dp,
-                liveCharacter = true
-            )
+            if (HeroFullscreen.layoutOf(isFullscreen) == HeroStageLayout.OVERLAY) {
+                // The card keeps the height the viewport had, so leaving fullscreen lands on the same
+                // scroll position; the stage itself is drawn full bleed, never by both at once.
+                Box(
+                    Modifier
+                        .exerciseHeroViewport()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                )
+            } else {
+                ExerciseHeroMedia(
+                    exercise = exercise,
+                    modifier = Modifier.fillMaxWidth(),
+                    liveCharacter = true,
+                    stage = { stageModifier -> heroStage(exercise, stageModifier, false) }
+                )
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -175,6 +213,14 @@ fun ExerciseScreen(
             }
 
             Spacer(modifier = Modifier.height(32.dp))
+        }
+    }
+
+        if (isFullscreen) {
+            // Full-bleed, over the screen and its bars: the same stage, in the same composition.
+            Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+                heroStage(exercise, Modifier.fillMaxSize(), true)
+            }
         }
     }
 }

@@ -129,27 +129,42 @@ fun ExerciseThumbnail(
     }
 }
 
+/**
+ * The hero viewport: 4:3, never shorter than 320 dp and never taller than 380 dp, so the body is drawn
+ * at a size a phone can read rather than as the 225 dp strip it used to be.
+ */
+fun Modifier.exerciseHeroViewport(): Modifier = this
+    .fillMaxWidth()
+    .aspectRatio(4f / 3f)
+    .heightIn(min = 320.dp, max = 380.dp)
+
 @Composable
 fun ExerciseHeroMedia(
     exercise: Exercise,
     modifier: Modifier = Modifier,
-    height: Dp = 180.dp,
-    liveCharacter: Boolean = false
+    /** A caller that owns the height (a measured preview) pins it; null takes the hero viewport. */
+    height: Dp? = null,
+    liveCharacter: Boolean = false,
+    /** The live stage this viewport draws, when the caller owns one; it replaces the 2D preview. */
+    stage: (@Composable (Modifier) -> Unit)? = null
 ) {
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .height(height)
+            .then(if (height != null) Modifier.fillMaxWidth().height(height) else Modifier.exerciseHeroViewport())
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
     ) {
-        ExerciseVisualContent(
-            exercise = exercise,
-            modifier = Modifier.fillMaxSize(),
-            imagePadding = 16.dp,
-            liveCharacter = liveCharacter
-        )
+        if (stage != null) {
+            stage(Modifier.fillMaxSize())
+        } else {
+            ExerciseVisualContent(
+                exercise = exercise,
+                modifier = Modifier.fillMaxSize(),
+                imagePadding = 16.dp,
+                liveCharacter = liveCharacter
+            )
+        }
     }
 }
 
