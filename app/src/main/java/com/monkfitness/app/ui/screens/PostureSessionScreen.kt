@@ -1,6 +1,8 @@
 package com.monkfitness.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,18 +23,24 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.monkfitness.app.R
+import com.monkfitness.app.character.CharacterFeature
+import com.monkfitness.app.character.CharacterStage
 import com.monkfitness.app.data.model.Exercise
 import com.monkfitness.app.ui.components.HeroGeometry
 import com.monkfitness.app.ui.components.MediaHero
@@ -51,7 +59,8 @@ import com.monkfitness.app.viewmodel.MainViewModel
  *
  * The hero is the same [MediaHero] the workout session uses, under the same layout contract: it fills
  * the content width and carries no text, the selected exercise is named in the block directly below
- * it, and the routine's own list stays below that and selects which exercise the hero animates.
+ * it, and the routine's own list stays below that and selects which exercise the hero animates. The
+ * selected exercise is the screen's active one, so it is the viewport that owns the live character.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,6 +73,23 @@ fun PostureSessionScreen(
     var selectedId by remember(exercises) { mutableStateOf(exercises.firstOrNull()?.id) }
     val selected = exercises.firstOrNull { it.id == selectedId }
 
+    // One stage, two layouts: the card and the overlay compose the same movable content, so the engine,
+    // the surface and the rep survive the switch instead of being rebuilt behind a black frame.
+    var heroFullscreen by rememberSaveable { mutableStateOf(false) }
+    val heroStage = remember {
+        movableContentOf<Exercise, Modifier, Boolean> { shown, stageModifier, full ->
+            CharacterStage(
+                animationId = shown.animationId,
+                modifier = stageModifier,
+                fullscreen = HeroFullscreen.showsFullBar(full),
+                onToggleFullscreen = { heroFullscreen = !heroFullscreen }
+            )
+        }
+    }
+    val presentsHero = CharacterFeature.presentsLiveCharacter(liveCharacter = true, unavailable = false)
+    BackHandler(enabled = HeroFullscreen.consumesBack(heroFullscreen)) { heroFullscreen = false }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -114,7 +140,15 @@ fun PostureSessionScreen(
                         contentHeight = contentHeight,
                         // The list and the button are the screen's other half; the hero never takes
                         // more than its own share of the content, whatever the rig would like.
-                        room = contentHeight * HeroGeometry.MAX_CONTENT_FRACTION
+                        room = contentHeight * HeroGeometry.MAX_CONTENT_FRACTION,
+                        liveCharacter = !heroFullscreen,
+                        stage = if (presentsHero && !heroFullscreen) {
+                            ({ stageModifier -> selected?.let { heroStage(it, stageModifier, false) } })
+                        } else {
+                            null
+                        },
+                        fullscreen = heroFullscreen,
+                        onToggleFullscreen = { heroFullscreen = true }
                     )
                     Spacer(modifier = Modifier.height(8.dp))
 
@@ -170,6 +204,16 @@ fun PostureSessionScreen(
                             }
                         )
                     }
+                }
+            }
+        }
+    }
+
+        if (heroFullscreen) {
+            // The same composition, full bleed: only one layout ever composes the stage.
+            selected?.let { shown ->
+                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+                    heroStage(shown, Modifier.fillMaxSize(), true)
                 }
             }
         }
