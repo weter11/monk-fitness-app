@@ -244,6 +244,9 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             preset = preset,
             morphology = morphology,
             debugLayers = overlay,
+            // The diagnostics host's own panel is the superset of the strip, so the two trade places:
+            // hiding the readout leaves the controls on screen rather than nothing at all.
+            controls = !overlay,
             highlightFor = { instances -> ExerciseMuscleMap.planFor(exercise.animationId, instances) },
             onSession = { session = it },
             onUnavailable = { reason -> status = "unavailable: $reason" }

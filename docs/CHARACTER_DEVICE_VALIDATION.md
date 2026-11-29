@@ -1705,3 +1705,30 @@ with the framer's 0.12 m envelope, only a planted hand below the floor and never
 writes nothing, a steady frame writes nothing, one write per switch, a refused location asked for once).
 The light parameters, the `IndirectLight`, the unlit glow permutation and shadow reception are compiled
 and measured as geometry, never drawn.
+
+## 14. Stage 6 PR 4 — the viewport's own controls and the dressed default
+
+Not yet run on the handset. What this build is meant to answer, and how to read it:
+
+| Check | Reading |
+| --- | --- |
+| The controls are on screen without the debug host | opening any exercise with `-Pmonk.filamentCharacter=true` shows the strip over the lower edge of the hero, expanded: `male`/`female`, `studio`/`loft`/`terrace`, the four haircuts and four shades, the five tones, `none`/`compression_set`, `skin`/`muscles`, and a header naming the current look. A screen with only the figure on it is the defect this PR exists for |
+| The first frame is dressed | on first launch the figure has a haircut, sportswear and an authored tone, standing in the loft: tiled floor, mat, walls, ceiling and a warm top light. Record the tone and whether the garment's seams read at preview scale |
+| The haircut follows the body | tapping `female` swaps the body **and** the haircut to the ponytail while the shade, garment and tone stay; tapping a haircut first pins that haircut across a body switch |
+| Muscles stay legible under the default garment | `muscles` turns the skin translucent and the sportswear with it at the skin's own 0.30 alpha. Count how many of the 66 sections read through the cloth and name any the garment still hides; the first frame after the tap is the one to look at, before the solve has had a second to settle |
+| X-ray is reversible | `skin` restores the opaque body and the opaque garment, the header returns to the look it started in, and `frames` keeps advancing across both taps |
+| A steady frame writes nothing | with the strip open and untouched, the readout's `writes` and `env … writes` stay put while `frames` advances. The strip observes the layer switch through `observeSelection` and does not poll the frame; a counter that creeps means a chip is being re-applied from the render path |
+| Renderables stay inside the crash boundary | the opening look costs 4 live skinned renderables and the X-ray switch 6 (§8.4.1). A native crash or a frozen `frames` on the switch is the §8.9 blocker returning, not a wardrobe bug — repeat the switch three times before calling it clean |
+| The strip folds | one tap on the header hides the three rows and keeps the summary line; the figure is not re-framed, no session is rebuilt, and `frames` does not dip |
+
+**What the JVM covers instead.** `AppearanceDefaultsTest` reads both shipped appearance assets and
+requires each preset's default haircut, garment and eyes to exist in the asset that preset dresses, that
+the two bodies wear different haircuts while sharing shade, garment and tone, that a body switch re-homes
+the haircut and keeps the user's shade/garment/tone, that a chosen haircut survives a body switch, that a
+session starting on its own look asks the wardrobe for nothing, and that the default garment blends rather
+than hides under X-ray. `CharacterControlsStateTest` pins the strip open until it is closed and per
+viewport. `LayerToggleTest` gains the `muscles` switch: both partitions and the meshes on in one call, 66
+sections drawn at the reference stance, the opaque body back on the way out, and no republish across 120
+steady calls. `EnvironmentSwitchTest` requires the opening location's own geometry to carry a
+downward-facing ceiling above 2.4 m. None of it is a screenshot: whether the strip is legible over a live
+figure, and whether the sportswear blends enough to see a section behind it, are the rows above.

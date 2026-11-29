@@ -81,11 +81,13 @@ fun CharacterStage(
     /** The body archetype to load; a different preset is a different asset pair, so a new session. */
     preset: CharacterPreset = CharacterPreset.DEFAULT,
     morphology: Morphology = Morphology.NEUTRAL,
-    /** The haircut, garment set and skin tone to draw; a change is one guarded apply. */
-    appearance: Appearance = Appearance.DEFAULT,
+    /** The haircut, garment set and skin tone to draw; null draws the preset's complete look. */
+    appearance: Appearance? = null,
     /** The training location to draw; a change moves the lights and one set of parts, no rebuild. */
     environment: CharacterEnvironment = CharacterEnvironment.DEFAULT,
     debugLayers: Boolean = false,
+    /** Draws the viewport's own control strip; off only for a host that draws a full panel instead. */
+    controls: Boolean = true,
     /**
      * Resolves the muscles this motion trains, by the section index the renderer addresses them with.
      * It is a caller's function because the mapping names muscles, and this package never does.
@@ -113,14 +115,31 @@ fun CharacterStage(
         }
     }
 
-    // The debug overlay drives both; a caller that passes a new value takes them back.
+    // The strip and the debug overlay drive these; a caller that passes a new value takes them back.
     var activePreset by remember { mutableStateOf(preset) }
     var activeMorphology by remember { mutableStateOf(morphology) }
-    var activeAppearance by remember { mutableStateOf(appearance) }
+    // A session starts dressed for the body it draws; a caller-named look is the user's own from then on.
+    var activeAppearance by remember { mutableStateOf(appearance ?: AppearanceDefaults.forPreset(preset)) }
+    var hairChosen by remember { mutableStateOf(appearance != null) }
     var activeEnvironment by remember { mutableStateOf(environment) }
-    LaunchedEffect(preset) { activePreset = preset }
+    val controlsState = remember { CharacterControlsState() }
+
+    // A body is an asset pair, so a switch rebuilds the session. The haircut follows the new body
+    // unless the user picked one; the colour, garment and tone are the user's and never move with it.
+    fun choosePreset(next: CharacterPreset) {
+        if (next == activePreset) return
+        activeAppearance = AppearanceDefaults.afterPresetChange(activeAppearance, next, hairChosen)
+        activePreset = next
+    }
+
+    LaunchedEffect(preset) { choosePreset(preset) }
     LaunchedEffect(morphology) { activeMorphology = morphology }
-    LaunchedEffect(appearance) { activeAppearance = appearance }
+    LaunchedEffect(appearance) {
+        appearance?.let {
+            activeAppearance = it
+            hairChosen = true
+        }
+    }
     LaunchedEffect(environment) { activeEnvironment = environment }
 
     val attachment = rememberCharacterAttachment(
@@ -209,13 +228,43 @@ fun CharacterStage(
                     morphology = activeMorphology,
                     appearance = activeAppearance,
                     environment = activeEnvironment,
-                    onPreset = { activePreset = it },
+                    onPreset = ::choosePreset,
                     onMorphology = { activeMorphology = it },
-                    onAppearance = { activeAppearance = it },
+                    onAppearance = {
+                        if (it.hairStyle != activeAppearance.hairStyle) hairChosen = true
+                        activeAppearance = it
+                    },
                     onEnvironment = { activeEnvironment = it },
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .statusBarsPadding()
+                )
+            }
+            if (controls) {
+                // Mounted with the viewport and not with the debug flag: a device build has to be
+                // able to dress the figure and move the room without the diagnostics host.
+                CharacterControlStrip(
+                    session = session,
+                    preset = activePreset,
+                    appearance = activeAppearance,
+                    environment = activeEnvironment,
+                    state = controlsState,
+                    onPreset = ::choosePreset,
+                    onHairStyle = { style ->
+                        // Picking a style takes the haircut over from the body preset for good.
+                        hairChosen = true
+                        activeAppearance = activeAppearance.withHair(style)
+                    },
+                    onHairColor = { color ->
+                        activeAppearance = activeAppearance.withHair(activeAppearance.hairStyle, color)
+                    },
+                    onSkin = { tone -> activeAppearance = activeAppearance.withSkin(tone) },
+                    onApparel = { set -> activeAppearance = activeAppearance.withApparel(set) },
+                    onEnvironment = { activeEnvironment = it },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(6.dp)
                 )
             }
         }

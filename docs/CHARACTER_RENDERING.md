@@ -448,7 +448,9 @@ preset level.
 - **Renderables.** Body 1, muscle partitions 2, eyes 1, and at most one haircut and one garment — 6
   live skinned renderables at the extreme, against the 14–16 that crashed the Adreno 735 in §8.9 of
   the device log. The two haircuts and the garment that are not worn are **not in the scene**, so the
-  default look (bare head, no garment) adds exactly one renderable.
+  opening look (§8.4.2) — one haircut and the garment beside the eyes and the body — costs 4 with the
+  muscle layers off and reaches the same 6 with both partitions on. Dressing the default therefore
+  moves no ceiling: it spends budget the idle scene was holding, not new budget.
 - **Palette.** Every part reads one `SkinningBuffer` that `CharacterSession` fills once per frame with
   the matrix buffer it already computed for the body — hair and cloth are the same skin, so the
   wardrobe costs one extra upload per frame, not one per part. Nothing is re-retargeted.
@@ -467,6 +469,38 @@ streams. A provider that ships no sheen lobe falls back to a plain lit hair mate
 without a clear coat falls back to the glossiest plain cornea — both named in the readout's `wardrobe:`
 line rather than left as a silent downgrade. The device checklist in
 `docs/CHARACTER_DEVICE_VALIDATION.md` carries the rows that settle it.
+
+### 8.4.2 The opening look, and the strip that changes it
+
+The first frame is dressed. `AppearanceDefaults.forPreset` gives a session a haircut cut for its own
+body (`SHORT_CROP` on `male_athletic`, `HIGH_PONYTAIL` on `female_athletic`), `BRUNETTE`,
+`COMPRESSION_SET` and the `OLIVE` tone, and the location opens in `loft` (§8.5). The empty look is one
+tap away — `none` and `native` are ordinary chip values, because inspecting the asset under the
+wardrobe is what the chips exist for — but it is no longer what a user sees first. A bare head, no
+garment and the body's own flat tone read on a phone as an untextured grey mannequin, and a figure on
+the renderer's clear colour reads as having no room at all; both were the shipped start state.
+
+**The haircut follows the body until the user picks one.** `AppearanceDefaults.afterPresetChange`
+re-homes the style on a body switch and leaves the shade, garment and tone alone; a hair chip marks the
+style as the user's, after which a body switch keeps it. That is a pure function, so "a chosen haircut
+survives a body switch" and "a body switch keeps the user's shade and garment" are unit tests rather
+than device observations.
+
+**The controls live in the viewport, not in the debug host.** `character/CharacterControls.kt` draws a
+three-row strip over the lower edge of every live 3D stage: body and room, haircut and shade, tone,
+garment, and the `skin` / `muscles` X-ray switch, with the current look named in the header and a
+header tap that folds the rows away. It is mounted by `CharacterStage` itself (`controls = true` by
+default), so the exercise hero, the expanded demo and the diagnostics host all get it — the strip is
+not behind the debug overlay's flag, which is where the previous chips lived and why a device build
+showed none of them. The diagnostics host swaps the strip for its own richer panel while that panel is
+open, so one of the two is always on screen. The state the strip edits is the stage's: the chips and
+the overlay cannot disagree.
+
+**One switch for the X-ray layer.** `CharacterLayerController.setMusclesVisible` turns both partitions'
+sculpted meshes on (66 sections) and off again in one call, because a view that makes the body
+translucent without showing its mesh draws nothing while looking broken. Under X-ray the default
+garment blends at the skin's own 0.30 alpha per §8.4's rule, so the sportswear the opening look puts on
+never hides the layer the mode was turned on to inspect.
 
 
 ## 8.5 The training locations: generated, not shipped
@@ -488,6 +522,13 @@ live skinned renderable count the Adreno 735 cares about (§8.4.1, six) is uncha
 `POSITION`, `UV0`, `UV1` and `COLOR`, plus `TANGENTS` on the lit surfaces — the attribute set an unlit
 or lit glTF ubershader declares — and every part's required set is compared with the set it supplies
 before the renderable is built, so a permutation that wants something else is refused by name.
+
+**A session opens in `loft`.** `CharacterEnvironment.DEFAULT` is the enclosed location, not the neutral
+cyc: four walls, a ceiling, a tiled floor with a mat cut out of it and a warm key from the skylight give
+the first frame a room the eye can locate, where `studio`'s seamless cove and the renderer's clear
+colour both read as a figure with nothing around it. `EnvironmentSwitchTest` holds that by requiring the
+default's own geometry to carry a downward-facing ceiling above the 2.4 m the figure moves in, so a
+default that quietly became "no backdrop" fails the suite instead of the screenshot.
 
 **The floor is exactly `y = 0`, and it has to be.** The corpus is authored against that plane, and the
 whole point of a floor in the preview is that the figure stands on it. `EnvironmentGeometryTest`
