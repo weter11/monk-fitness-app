@@ -1857,8 +1857,6 @@ one generated renderable beside the skinned body. The bisect, one build per row 
 | room parts, every part collapsed to its first triangle (10 triangles total) | **crash** |
 | unlit material for every part | **crash** |
 | `alphaMode` 0 (opaque) instead of 1 (masked) | **crash** |
-| `baseColorUV`/`metallicRoughnessUV` at −1, so no sampler is read | **crash** |
-| `TANGENTS` stream dropped when the material does not require it | **crash** |
 | `receiveShadows(false)` on every part | **crash** |
 | key light with `castShadows(false)`, so no shadow map exists at all | **crash** |
 | explicit `ShadowOptions` (2048 map, 2 cascades, 14 m far) instead of the defaults | **crash** |
@@ -1867,6 +1865,12 @@ one generated renderable beside the skinned body. The bisect, one build per row 
 | Vulkan **and** OpenGL backend | **crash on both** |
 | one-band SH instead of three-band | **crash** |
 | `parts=0`: everything above minus the scene membership | **no crash**, pid stable |
+
+Five further probes (`baseColorUV` −1, `TANGENTS` dropped, and three variants of the same idea) are
+**not** in the table because their builds failed to compile — `./gradlew … | tail` returns the pipe's
+status, so the script installed and launched the previous APK and every "result" was that build's. They
+were not re-run: the twelve configurations above already exclude the material, the attribute set and the
+buffer binding, which is all those would have tested.
 
 So the fault is not the material, the attribute set, the buffer binding, culling, the shadow flags, the
 IBL or the backend — it is the presence of an app-generated renderable in a scene that also draws the
