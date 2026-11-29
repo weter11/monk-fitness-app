@@ -90,6 +90,16 @@ data class CharacterDiagnostics(
     val appearanceLive: Int = 0,
     /** Frames whose palette reached the wardrobe's skinning buffer. */
     val appearanceBones: Long = 0,
+    /** The training location this session draws, by id. */
+    val environment: String = CharacterEnvironment.DEFAULT.id,
+    /** Generated parts of that location in the scene; rigid, never skinned. */
+    val environmentLive: Int = 0,
+    val environmentTriangles: Int = 0,
+    val environmentVertices: Int = 0,
+    /** Location transitions the switch actually wrote; a steady frame must leave it still. */
+    val environmentWrites: Int = 0,
+    /** Why a location could not be generated, or null when all three were built. */
+    val environmentError: String? = null,
     /** Per-stage p50/p95 over the same window as [frameTimeP95Ms]; empty until a frame ran. */
     val frameStages: List<FrameStageReading> = emptyList()
 )

@@ -7,8 +7,6 @@ import android.view.TextureView
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
-import com.google.android.filament.IndirectLight
-import com.google.android.filament.LightManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
@@ -72,7 +70,6 @@ class CharacterSession(
     private var assetLoader: AssetLoader? = null
     private var asset: FilamentAsset? = null
     private var materialProvider: UbershaderProvider? = null
-    private var indirectLight: IndirectLight? = null
 
     private var skinnedRenderables: IntArray = IntArray(0)
     private var morphTargetsByRenderable: Map<Int, Int> = emptyMap()
@@ -106,6 +103,10 @@ class CharacterSession(
     private var appearanceSwitch: AppearanceSwitch? = null
     private var appearance: Appearance = Appearance.DEFAULT
     private var appearanceError: String? = null
+    private var environmentStage: EnvironmentStage? = null
+    private var environmentSwitch: EnvironmentSwitch? = null
+    private var environment: CharacterEnvironment = CharacterEnvironment.DEFAULT
+    private var environmentError: String? = null
     /** The body's own joint names, in palette order: the contract hair and cloth are skinned to. */
     private var bodyJointNames: List<String> = emptyList()
     private var skinMode: SkinMode = SkinMode.OPAQUE
@@ -252,6 +253,7 @@ class CharacterSession(
             applyMorphology(morphology)
             prepareSkinSurface()
             prepareAppearance()
+            prepareEnvironment(provider)
             prepareAnatomy(instance)
             null
         } catch (error: Throwable) {
@@ -317,6 +319,38 @@ class CharacterSession(
 
     /** The appearance this session draws; a caller that has not set one reads the default. */
     val appearanceSettings: Appearance get() = appearance
+
+    /**
+     * Moves the session to [next]. The stage was built at load and the switch guards the write, so a
+     * location change costs one call and a steady frame costs none.
+     */
+    fun setEnvironment(next: CharacterEnvironment) {
+        environment = next
+        environmentSwitch?.apply(next)
+    }
+
+    /** The location this session draws; a caller that has not set one reads the default. */
+    val environmentSettings: CharacterEnvironment get() = environment
+
+    /**
+     * Generates the three locations and uploads them once. A refusal is reported and the body still
+     * draws: the environment is a backdrop, never a reason to fail the character.
+     */
+    private fun prepareEnvironment(provider: UbershaderProvider) {
+        try {
+            // The scene setup already built the lights; this only adds the geometry to that stage.
+            val stage = environmentStage ?: EnvironmentStage(engine, scene, renderer).also {
+                environmentStage = it
+                environmentError = it.prepareLights()
+            }
+            val failure = stage.prepareGeometry(provider)
+            environmentSwitch = EnvironmentSwitch(stage)
+            stage.apply(environment)
+            environmentError = failure
+        } catch (error: Throwable) {
+            environmentError = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+        }
+    }
 
     /**
      * Loads the preset's appearance asset — the eyes, the haircuts and the garment — and applies the
@@ -538,21 +572,11 @@ class CharacterSession(
     }
 
     private fun configureScene() {
-        val sunEntity = EntityManager.get().create()
-        LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(1.0f, 0.96f, 0.90f)
-            .intensity(110_000f)
-            .direction(-0.45f, -1.0f, -0.35f)
-            .castShadows(true)
-            .build(engine, sunEntity)
-        scene.addEntity(sunEntity)
-
-        // A constant sky term; PBR metals read as black without any indirect light.
-        indirectLight = IndirectLight.Builder()
-            .irradiance(1, floatArrayOf(0.05f, 0.06f, 0.08f))
-            .intensity(30_000f)
-            .build(engine)
-        scene.indirectLight = indirectLight
+        // The location owns the key/fill/rim lights and the ambient term: even before any asset
+        // exists, the body's PBR pass needs all four, so they are built with the scene.
+        val stage = EnvironmentStage(engine, scene, renderer)
+        environmentStage = stage
+        environmentError = stage.prepareLights()
 
         view.setShadowType(View.ShadowType.PCF)
         view.setAntiAliasing(View.AntiAliasing.FXAA)
@@ -561,12 +585,6 @@ class CharacterSession(
         view.scene = scene
         view.camera = camera
         view.setPostProcessingEnabled(true)
-
-        renderer.setClearOptions(Renderer.ClearOptions().apply {
-            clearColor = doubleArrayOf(0.05, 0.06, 0.08, 1.0)
-            clear = true
-            discard = false
-        })
 
         // The surface size is not known until the first resize, which re-frames for the aspect it
         // actually got; composing for a square placeholder keeps the first frame composed too.
@@ -686,6 +704,11 @@ class CharacterSession(
         appearanceSwitch = null
         appearanceStage?.destroy()
         appearanceStage = null
+        // Before the provider that owns its material instances, and before the engine: every buffer
+        // and light this stage built is its own.
+        environmentSwitch = null
+        environmentStage?.destroy()
+        environmentStage = null
         // Before the asset and the provider that own this layer's material: the tube instance was made
         // by the provider and, on the fallback path, copied an instance the asset is about to free.
         tubeMesh?.destroy()
@@ -704,8 +727,6 @@ class CharacterSession(
         materialProvider?.destroy()
         materialProvider = null
         asset = null
-        indirectLight?.let { engine.destroyIndirectLight(it) }
-        indirectLight = null
         engine.destroyRenderer(renderer)
         // The view is bound to the scene, so it is torn down before the scene it points at.
         engine.destroyView(view)
@@ -778,6 +799,13 @@ class CharacterSession(
             appearanceWrites = appearanceSwitch?.let { it.hairWrites + it.apparelWrites + it.skinWrites } ?: 0,
             appearanceLive = appearanceStage?.liveParts ?: 0,
             appearanceBones = appearanceStage?.boneUploads ?: 0,
+            environment = environment.id,
+            environmentLive = environmentStage?.liveParts ?: 0,
+            environmentTriangles = environmentStage?.triangles ?: 0,
+            environmentVertices = environmentStage?.vertices ?: 0,
+            environmentWrites = environmentSwitch?.writes ?: 0,
+            environmentError = listOfNotNull(environmentError, environmentStage?.failure)
+                .distinct().joinToString("; ").ifEmpty { null },
             frameStages = stageTimings.readings()
         )
         lastDiagnostics = diagnostics

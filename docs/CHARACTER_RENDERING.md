@@ -469,6 +469,82 @@ line rather than left as a silent downgrade. The device checklist in
 `docs/CHARACTER_DEVICE_VALIDATION.md` carries the rows that settle it.
 
 
+## 8.5 The training locations: generated, not shipped
+
+A location is a `CharacterEnvironment` preset — `STUDIO`, `TRAINING_LOFT`, `OUTDOOR_TERRACE` — and it
+owns no asset. `EnvironmentGeometry` generates its parts in pure Kotlin from constants and
+deterministic lattice noise, and `EnvironmentStage` uploads them once at load. The APK gains **0 bytes**
+of geometry and **0 textures** for all three locations together.
+
+| Location | Parts | Vertices | Triangles | What it is |
+| --- | --- | --- | --- | --- |
+| `studio` | 3 | 4,176 | 2,032 | A 10 m floor disc with a radial vignette, closed by a 6 m cove cylinder and a lid |
+| `loft` | 8 | 3,664 | 1,832 | 15 × 15 m tiled floor with the 3 × 2 m mat cut out of it, four walls, baseboards, ceiling, a skylight strip and two softboxes |
+| `terrace` | 4 | 11,368 | 5,636 | 14 × 14 m plank deck, stone curb, a 96 × 12 noise terrain ring from 7.4 m to 34 m, and a 45 m sky sphere |
+
+19,208 vertices and 9,500 triangles in total, against the 6,768 triangles one appearance asset ships
+per preset. Every part is **rigid static geometry**: no skin, no morph target, no bone upload, so the
+live skinned renderable count the Adreno 735 cares about (§8.4.1, six) is unchanged. The parts ask for
+`POSITION`, `UV0`, `UV1` and `COLOR`, plus `TANGENTS` on the lit surfaces — the attribute set an unlit
+or lit glTF ubershader declares — and every part's required set is compared with the set it supplies
+before the renderable is built, so a permutation that wants something else is refused by name.
+
+**The floor is exactly `y = 0`, and it has to be.** The corpus is authored against that plane, and the
+whole point of a floor in the preview is that the figure stands on it. `EnvironmentGeometryTest`
+asserts the walkable part's minimum *and* maximum `y` are `0f` with zero tolerance, that the part
+reaches past the figure in both horizontal axes, and that no other part has a vertex inside the volume
+the body sweeps (|x| ≤ 1.0 m, |z| ≤ 1.5 m, 0.02 < y ≤ 2.4 m).
+
+**Winding is decided by the surface, not by the caller.** `MeshBuilder.quad` computes the triangle's
+geometric normal and reverses the cycle when it disagrees with the vertex normal it was given, so a
+wall, a plank or a sky panel can never be emitted inside-out by listing its corners the other way
+round. The test then re-derives the face normal of every triangle in all three locations and requires
+it to agree with the vertex normals and the triangle to have a non-zero area — the pole rings of the
+sky sphere are triangle fans for exactly that reason, because a ring of quads at a pole collapses two
+corners onto the same point and emits a zero-area face no winding test can read.
+
+**The room is sized by the camera, not by taste.** The 3D framer stands up to `5.97 m` from the
+subject on a side view (`|z|`), so a 7 m wall would sit between the camera and the figure. The
+interiors are `studio` 10 m radius, `loft` 7.5 m half extents and 4.5 m ceiling, `terrace` 7 m half
+extents; `EnvironmentClearanceTest` walks every registered exercise at four aspects and requires the
+framer's eye to stay inside every room with 0.05 m to spare.
+
+**Haze is baked, because the shader has none.** Filament's fog is a material build flag and the gltfio
+ubershader does not enable it, so `fractalNoise` heights and a haze blend into `COLOR` are what make
+the terrace's hills fade into the sky's horizon. The far ring of the terrain is the environment's own
+`horizonRed/Green/Blue` (within 0.07 per channel, asserted), and the sky sphere starts from the same
+three numbers and fades to the preset's zenith colour, so the two cannot drift apart.
+
+**Mood is four writes and one scene swap.** Each preset carries a key, a fill, a rim (colour, lux and
+the direction the light travels) and a harmonic ambient term:
+
+| Location | Key | Fill | Rim | Ambient |
+| --- | --- | --- | --- | --- |
+| `studio` | 90,000 lx neutral, from the camera side | 35,000 lx cool, right | 45,000 lx white, behind | neutral grey, 34,000 |
+| `loft` | 85,000 lx warm, from the skylight | 30,000 lx cool, left | 35,000 lx warm, behind | warm dark, 26,000 |
+| `terrace` | 140,000 lx low warm sun | 40,000 lx sky blue | 30,000 lx warm, behind | sky bounce, 42,000 |
+
+Only the key casts shadows (as the single sun did before); the floor and terrace receive them, the
+walls and panels do not. Moving to a location writes nine light parameters, assigns one `IndirectLight`
+and one clear colour, and adds/removes one set of parts. `EnvironmentSwitch` is the guard that makes a
+frame that asks for the location already drawn cost **nothing**: `environmentWrites` in the readout
+counts the transitions that actually wrote, exactly as `writes` does for the wardrobe, and the unit test
+applies the same environment for 120 frames and requires one write.
+
+**What is not proven here.** There is no GPU in the build environment: the light parameters, the
+`IndirectLight` assignment, the unlit glow permutation and the shadow reception are compiled and their
+geometry measured, but never drawn. Whether the loft's skylight reads as a light source, whether the
+character's shadow reads at 1024² over a 15 m room, and whether a low terrace sun separates skin from
+background are the rows of §13 in `docs/CHARACTER_DEVICE_VALIDATION.md`.
+
+**One measured exception to "no floor clipping".** The corpus itself drives `thoracic_rotations_reps`'
+planted hand 86 mm below `y = 0` (fingertips at −0.0865 m, knuckles −0.047, palm −0.024) for part of
+its cycle; the feet never go below −9.8 mm. `poses/` is frozen for this work, so the environment cannot
+fix the pose. `EnvironmentClearanceTest` therefore allows a below-floor joint only when it is part of a
+hand, its wrist is within 0.10 m of the plane, and it is no deeper than −0.09 m — and it fails on any
+other joint, on any new exercise, and on any deeper reach. Everything else clears the floor outright.
+
+
 ## 9. Performance policy
 
 Measured on device, through the diagnostics overlay: successful frames, frame count, smoothed FPS,
@@ -480,7 +556,8 @@ no device in the build environment.
 
 1. **APK size.** Filament JNI adds ~6.0 MB of arm64 native code and the generated GLBs 10.2 MB — three
    bodies (the two presets plus the `humanoid_v2` baseline the rig tests read), four muscle layers and
-   the two appearance assets at 0.47 MB each. Disabled by default but still
+   the two appearance assets at 0.47 MB each. The three training locations add nothing: their 9,500
+   triangles are generated at load (§8.5). Disabled by default but still
    packaged. A dynamic feature module or flavor split is the next packaging step; dropping the baseline
    from the packaged set would recover 2.1 MB and is safe for the runtime, which only opens
    `CharacterFeature.ASSET_PATH`.
@@ -496,7 +573,12 @@ no device in the build environment.
 6. **Asset calibration.** `unitsPerMetre` is derived from `SkeletonDefinition`
    (`restPelvisHeight / 0.95`), the same registration the rig was generated at. A production rig must
    keep its bind pose equal to the engine's X1 bind; the all-bone rest invariant is the guard.
-7. **Toolchain.** Filament 1.76+ requires `compileSdk 37`; the app is on 34 / AGP 8.5, so the
+7. **Environment shadows.** The key light casts one 1024² shadow map over the whole room. On a 15 m
+   loft the character's shadow is coarse; whether that reads as contact or as acne is a device check,
+   and the floors are the only receivers.
+8. **The corpus floor is not clean.** `thoracic_rotations_reps` plants a hand 86 mm below `y = 0`
+   (§8.5). The floor plane shows it; a pose fix is out of scope here.
+9. **Toolchain.** Filament 1.76+ requires `compileSdk 37`; the app is on 34 / AGP 8.5, so the
    dependency is pinned to 1.75.1. Upgrading is a separate change.
 
 ## 11. Camera framing
@@ -537,4 +619,6 @@ the measured numbers do.
    one Vulkan device; then decide whether `AUTO` stays GLES-first.
 2. Static thumbnails as described in §7, measured against the 2D fallback.
 3. Production rig and three body families with corrected morph masks; mesh-level joint inspection.
-4. Only then: animation state (idle ↔ set ↔ rest, cross-fade), quality tiers and packaging split.
+4. Device runs for the three locations: shadow quality at 1024², the extreme camera aspect inside the
+   loft's walls, and whether the loft's skylight and the terrace's low sun read as the model intends.
+5. Only then: animation state (idle ↔ set ↔ rest, cross-fade), quality tiers and packaging split.

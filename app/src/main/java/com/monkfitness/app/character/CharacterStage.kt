@@ -83,6 +83,8 @@ fun CharacterStage(
     morphology: Morphology = Morphology.NEUTRAL,
     /** The haircut, garment set and skin tone to draw; a change is one guarded apply. */
     appearance: Appearance = Appearance.DEFAULT,
+    /** The training location to draw; a change moves the lights and one set of parts, no rebuild. */
+    environment: CharacterEnvironment = CharacterEnvironment.DEFAULT,
     debugLayers: Boolean = false,
     /**
      * Resolves the muscles this motion trains, by the section index the renderer addresses them with.
@@ -115,9 +117,11 @@ fun CharacterStage(
     var activePreset by remember { mutableStateOf(preset) }
     var activeMorphology by remember { mutableStateOf(morphology) }
     var activeAppearance by remember { mutableStateOf(appearance) }
+    var activeEnvironment by remember { mutableStateOf(environment) }
     LaunchedEffect(preset) { activePreset = preset }
     LaunchedEffect(morphology) { activeMorphology = morphology }
     LaunchedEffect(appearance) { activeAppearance = appearance }
+    LaunchedEffect(environment) { activeEnvironment = environment }
 
     val attachment = rememberCharacterAttachment(
         poseSource = poseSource,
@@ -137,6 +141,9 @@ fun CharacterStage(
     }
     LaunchedEffect(attachment.session, activeAppearance) {
         attachment.session?.setAppearance(activeAppearance)
+    }
+    LaunchedEffect(attachment.session, activeEnvironment) {
+        attachment.session?.setEnvironment(activeEnvironment)
     }
     // One plan per session: the exercise's roles are resolved once the frame order is known, and a
     // session is per exercise, so a switch arrives as a new session rather than as a new argument.
@@ -201,9 +208,11 @@ fun CharacterStage(
                     preset = activePreset,
                     morphology = activeMorphology,
                     appearance = activeAppearance,
+                    environment = activeEnvironment,
                     onPreset = { activePreset = it },
                     onMorphology = { activeMorphology = it },
                     onAppearance = { activeAppearance = it },
+                    onEnvironment = { activeEnvironment = it },
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .statusBarsPadding()
@@ -223,9 +232,11 @@ private fun MuscleDebugOverlay(
     preset: CharacterPreset,
     morphology: Morphology,
     appearance: Appearance,
+    environment: CharacterEnvironment,
     onPreset: (CharacterPreset) -> Unit,
     onMorphology: (Morphology) -> Unit,
     onAppearance: (Appearance) -> Unit,
+    onEnvironment: (CharacterEnvironment) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val controller = session.layers
@@ -270,6 +281,16 @@ private fun MuscleDebugOverlay(
                             fontSize = 11.sp
                         )
                     }
+                )
+            }
+        }
+        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // The location is not an asset: a tap moves the lights and one set of parts, no rebuild.
+            CharacterEnvironment.entries.forEach { candidate ->
+                FilterChip(
+                    selected = candidate == environment,
+                    onClick = { if (candidate != environment) onEnvironment(candidate) },
+                    label = { Text(candidate.id, fontSize = 10.sp) }
                 )
             }
         }
@@ -451,6 +472,13 @@ private fun MorphologyControl(
 private fun describeMuscles(session: CharacterSession, diagnostics: CharacterDiagnostics): String = buildString {
     // First line, so a device screenshot names the preset and the weights it is reading.
     append(diagnostics.preset).append(" · ").append(diagnostics.morphology)
+    append('\n')
+    // The location is independent of the anatomy solve, so it prints before the solve can truncate.
+    append("env ").append(diagnostics.environment).append(" · ")
+    append(diagnostics.environmentLive).append(" parts · ")
+    append(diagnostics.environmentTriangles).append(" triangles · ")
+    append(diagnostics.environmentWrites).append(" writes")
+    diagnostics.environmentError?.let { append("\nlocation: ").append(it) }
     append('\n')
     if (diagnostics.muscleHeads == 0) {
         append("anatomy solve not built")

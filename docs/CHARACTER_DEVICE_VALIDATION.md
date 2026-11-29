@@ -1676,3 +1676,32 @@ Three specific risks are **not** closed by any test and are what the rows above 
 build, morphing through a hand-built `MorphTargetBuffer` is written against the glTF delta convention
 the body's own asset uses but has never been drawn, and the garment's blend pass has never been sorted
 against the muscle renderables on a real driver.
+
+## 13. Stage 6 PR 3 — procedural locations and the environment switcher
+
+Not yet run on the handset. What the build in this PR is meant to answer, and how to read it:
+
+| Check | Reading |
+| --- | --- |
+| A location is a switch, not a rebuild | tapping `studio` / `loft` / `terrace` keeps `frames` advancing under one PID, the telemetry line's `env=` flips, and the readout's `env` line changes triangle count (2,032 → 1,832 → 5,636) without a load |
+| The mood moves with the location | the specular on skin and hair moves between the three: a flat high-key body in `studio`, a soft top light and a darker enclosed background in `loft`, a low warm sun with a cool sky bounce in `terrace`. A location that changes only the background is a light write that did not land |
+| Steady state | `env … N writes` stops at one per switch while the screen sits still; `frames` advances 57–60/s and no per-frame allocation shows as a `p95` step. A `writes` count that creeps means the switch is being applied from the frame path |
+| The floor is a floor | feet stand on the tiles in `loft` and on the deck in `terrace`; the `studio` cove has no horizon seam at any exercise; no exercise floats above the plane by a visible gap |
+| The room never occludes | at every exercise and aspect the figure is fully visible with no wall, curb or hill between it and the camera — the side views are the ones to check, because those put the camera ~6 m out |
+| One measured clip to look at | `thoracic_rotations_reps` plants a hand 86 mm below `y = 0` (a corpus pose, §8.5). Record whether it reads at the preview's scale; it is the only joint of the 66 exercises that goes below the plane by more than 12 mm |
+| Shadow | the character casts a readable contact shadow on the floor: the key light is the only caster and the floors the only receivers. Name any acne band or missing shadow rather than calling it clean |
+| Renderables stay inside the crash boundary | the location adds 2–8 **rigid** parts and no skinned renderable; the six-renderable budget of §8.4.1 is unchanged. A native crash or a frozen `frames` on a location switch is the §8.4 blocker returning, not a location bug |
+| Session teardown | switching location ×10 with both muscle layers and the wardrobe on: one PID, renders alternate, `dumpsys activity exit-info` gains no `APP CRASH(NATIVE)` timestamp |
+
+**What could not be measured here.** There is no device and no GPU in this environment, so no row above
+is a measurement. The build is covered on the JVM by `EnvironmentGeometryTest` (per location: buffers
+whose indices address their vertices, unit normals, every triangle non-degenerate and facing its
+normals, the walkable part at exactly `y = 0` and past the figure, no vertex inside the body's sweep,
+byte-identical rebuilds, the loft's tiles and mat meeting without overlap, the terrace's far hills at
+the horizon colour, the sky enclosing the scene, and a 30,000-triangle backdrop budget),
+`EnvironmentClearanceTest` (all 66 exercises × 32 phases × every location: joints inside every room
+with the framer's 0.12 m envelope, only a planted hand below the floor and never past the corpus's own
+86 mm, and the framer's eye inside every room at four aspects) and `EnvironmentSwitchTest` (the default
+writes nothing, a steady frame writes nothing, one write per switch, a refused location asked for once).
+The light parameters, the `IndirectLight`, the unlit glow permutation and shadow reception are compiled
+and measured as geometry, never drawn.
