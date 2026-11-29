@@ -78,6 +78,9 @@ internal class MuscleLayerStage(
     /** True once the buffers are freed, so a second teardown cannot touch native handles twice. */
     private var destroyed = false
 
+    /** Whether this rig's partitions are in the scene; a cached body's layers stay out of it. */
+    private var attached = true
+
     /** Sections the loaded partitions publish between them; the readout's `mesh total`. */
     var renderableCount: Int = 0
         private set
@@ -254,6 +257,22 @@ internal class MuscleLayerStage(
         setHighlights(MuscleHighlightPlan.NONE)
     }
 
+    /**
+     * Takes the partitions out of the scene without touching their buffers, masks or palette: a
+     * cached body must not draw beside the live one, and must draw the same sections when it returns.
+     */
+    fun detach() {
+        if (destroyed || !attached) return
+        for (layer in layers) if (layer.entities.isNotEmpty()) scene.removeEntities(layer.entities)
+        attached = false
+    }
+
+    fun attach() {
+        if (destroyed || attached) return
+        for (layer in layers) if (layer.entities.isNotEmpty()) scene.addEntities(layer.entities)
+        attached = true
+    }
+
     /** Skips a partition's draw when every one of its sections is hidden. */
     private fun applyMask(index: Int) {
         val layer = layers[index]
@@ -279,7 +298,7 @@ internal class MuscleLayerStage(
         highlightApplied = false
         for (index in layers.indices) {
             val layer = layers[index]
-            if (layer.entities.isNotEmpty()) scene.removeEntities(layer.entities)
+            if (layer.entities.isNotEmpty() && attached) scene.removeEntities(layer.entities)
             for (entity in layer.entities) if (entity != 0) engine.destroy(entity)
             layer.entities = IntArray(0)
             layer.material?.let { engine.destroyMaterialInstance(it) }

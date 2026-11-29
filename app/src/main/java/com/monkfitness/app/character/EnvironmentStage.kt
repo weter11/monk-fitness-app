@@ -330,24 +330,6 @@ internal class EnvironmentStage(
         renderer.setClearOptions(options)
     }
 
-    /**
-     * Frees the location's geometry and the instances it was made from, keeping the lights.
-     *
-     * A body swap rebuilds the provider, and every part of the room holds an instance of it; the lights
-     * have no materials and belong to the session, so they stay and the new provider's room is built
-     * into the same three lights.
-     */
-    fun releaseForRigSwap() {
-        if (destroyed) return
-        // The scene holds the ambient term by reference; freeing it while the scene still points at it
-        // leaves the render thread reading freed memory on the next frame, not an exception.
-        scene.indirectLight = null
-        releaseBuilt()
-        releaseGeometry()
-        geometryReady = false
-        failure = null
-    }
-
     fun destroy() {
         if (destroyed) return
         destroyed = true

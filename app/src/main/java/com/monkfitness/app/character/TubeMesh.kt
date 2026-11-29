@@ -59,6 +59,9 @@ internal class TubeMesh(
     private var destroyed = false
     private var visible = false
 
+    /** Whether the drawable is in the scene; a cached body's tube layer stays out of it. */
+    private var attached = true
+
     /** The entity the layer owns for its whole life; each shape replaces its components, not its id. */
     private var entity: Int = 0
 
@@ -166,6 +169,22 @@ internal class TubeMesh(
     }
 
     /**
+     * Takes the drawable out of the scene, keeping its buffers and its layer mask: a cached body's
+     * tubes must not draw beside the live one.
+     */
+    fun detach() {
+        if (destroyed || !attached) return
+        if (primitive != null) scene.remove(entity)
+        attached = false
+    }
+
+    fun attach() {
+        if (destroyed || attached) return
+        if (primitive != null) scene.addEntity(entity)
+        attached = true
+    }
+
+    /**
      * Builds the primitive the layer keeps for its life: every buffer sized to the mesh's whole
      * capacity — one quota per head of the definition — and the renderable handed the index run this
      * frame wrote. Since that run is now a constant, the primitive is built once and only ever
@@ -241,7 +260,7 @@ internal class TubeMesh(
             .build(engine, entity)
         // A scene entity without a transform reads an unset component on every frame.
         engine.transformManager.create(entity)
-        scene.addEntity(entity)
+        if (attached) scene.addEntity(entity)
         renderableManager.setLayerMask(entity, LAYER_BIT, if (visible) LAYER_BIT else 0)
 
         return Primitive(vertexBuffer, indexBuffer, streamsByAttribute, streams, count, indexCount)
@@ -271,7 +290,7 @@ internal class TubeMesh(
     private fun releasePrimitive() {
         val current = primitive ?: return
         primitive = null
-        scene.remove(entity)
+        if (attached) scene.remove(entity)
         // The id outlives the shape, so only its components go: freeing the entity here would leave
         // the next build writing a renderable onto an id the pool has already reissued.
         if (renderableManager.hasComponent(entity)) renderableManager.destroy(entity)
