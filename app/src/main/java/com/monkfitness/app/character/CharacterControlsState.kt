@@ -20,8 +20,12 @@ class CharacterControlsState(expanded: Boolean = true) {
         return expanded
     }
 
-    /** Opens or folds the strip without asking it to flip, for a layout that owns the choice. */
-    fun setExpanded(open: Boolean) {
-        expanded = open
+    /**
+     * Fullscreen has the height for the whole strip, so entering it opens the strip. Leaving it keeps
+     * whatever the user chose: exiting must not fold away a strip they opened on the card, and must not
+     * re-open one they folded in the overlay.
+     */
+    fun onFullscreenChange(fullscreen: Boolean) {
+        if (fullscreen) expanded = true
     }
 }

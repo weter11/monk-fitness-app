@@ -193,7 +193,7 @@ fun CharacterStage(
         }
     }
     LaunchedEffect(environment) { activeEnvironment = environment }
-    LaunchedEffect(fullscreen) { controlsState.setExpanded(fullscreen) }
+    LaunchedEffect(fullscreen) { controlsState.onFullscreenChange(fullscreen) }
 
     // Keyed on the backend request alone: the exercise, the body and the camera are state this one
     // session draws, so none of them may build another one.
