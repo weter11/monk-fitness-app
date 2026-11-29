@@ -1,6 +1,7 @@
 package com.monkfitness.app.character
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -11,25 +12,28 @@ import java.io.File
  * Twenty `Male`/`Female` toggles with exercise switches in between, at the seam that can be run
  * without a native library.
  *
- * The crash this covers was a *lifecycle* defect, not a rendering one: every toggle built a new
- * `Engine`, destroyed the outgoing one and then bound the incoming one's first swap chain, and the
- * second toggle in a row freed a rig the previous swap had already freed. Filament cannot be loaded on
- * a host JVM, so what is asserted here is the two production objects that decide that lifecycle —
- * [RigGenerations], which refuses a second free, and [StageCommandQueue], which is the only way state
- * reaches the frame thread — driven in the exact order [CharacterSession] drives them, with a resource
- * ledger standing in for the asset, the stages and the provider.
+ * The defect this covers is a *lifecycle* one, not a rendering one. Every toggle used to free the
+ * outgoing body — destroying the material provider it drew from — and load the incoming one in the
+ * same frame; a repeated toggle then died in `SkinMaterialSurface.destroy` on an instance whose
+ * provider was already gone, and a frame that outlived a surface teardown crashed in
+ * `Renderer.beginFrame` on the chain that teardown had freed. The invariant now: a preset is loaded
+ * once, a toggle only moves entities between the scene and the cache, and a body is destroyed exactly
+ * once, when the session closes. Filament cannot be loaded on a host JVM, so [RigGenerations] and
+ * [StageCommandQueue] are driven in the exact order [CharacterSession] drives them, with a scene
+ * ledger standing in for the assets, the stages and the scene.
  */
 class StageRigSwitchStressTest {
 
     /** The four frees one body owns, in the order the session performs them. */
-    private val teardown = listOf("scene.removeEntities", "destroyStages", "destroyAsset", "destroyProvider")
+    private val teardown = listOf("scene.removeEntities", "destroyStages", "destroyAsset", "destroyLoader")
 
     private class Rig(val generation: Int, val preset: CharacterPreset) {
         val released = ArrayList<String>()
+        var attached = false
         var freed = false
     }
 
-    /** The session's swap policy, over the production ledger, with a resource log a test can read. */
+    /** The session's swap policy, over the production ledger, with a scene log a test can read. */
     private class RigHost {
         val ledger = RigGenerations()
         var engineBuilds = 0
@@ -37,40 +41,58 @@ class StageRigSwitchStressTest {
         var rigsBuilt = 0
         var live: Rig? = null
         val built = ArrayList<Rig>()
+        val cache = LinkedHashMap<String, Rig>()
         val events = ArrayList<String>()
 
         init {
             // One engine, one renderer, one scene, one view, one camera: the session's constructor.
             engineBuilds++
             sceneBuilds++
-            assertTrue(ledger.retire(ledger.current).not())
+            assertFalse("a generation that was never issued cannot be retired", ledger.retire(ledger.current))
         }
 
+        /** Builds a preset the first time it is asked for, then only moves scene membership. */
         fun swap(next: CharacterPreset) {
-            if (live?.preset == next && ledger.hasLive) return
-            dispose()
-            val generation = ledger.begin()
-            val rig = Rig(generation, next)
-            rigsBuilt++
-            built += rig
-            live = rig
-            events += "load#$generation ${next.id}"
+            val target = cache[next.id] ?: Rig(ledger.begin(), next).also {
+                rigsBuilt++
+                built += it
+                cache[next.id] = it
+                events += "load#${it.generation} ${next.id}"
+            }
+            if (target === live) return
+            live?.let { outgoing ->
+                assertTrue("a body leaves the scene before it stops being live", outgoing.attached)
+                outgoing.attached = false
+                events += "detach#${outgoing.generation}"
+            }
+            target.attached = true
+            live = target
+            events += "attach#${target.generation}"
         }
 
-        fun dispose() {
-            val rig = live ?: return
-            assertTrue("a live rig must be retirable exactly once", ledger.retire(rig.generation))
-            for (step in listOf("scene.removeEntities", "destroyStages", "destroyAsset", "destroyProvider")) {
+        fun close() {
+            live?.let {
+                it.attached = false
+                events += "detach#${it.generation}"
+            }
+            live = null
+            for (rig in built) free(rig)
+        }
+
+        private fun free(rig: Rig) {
+            if (rig.freed) return
+            assertTrue("a loaded body is retirable exactly once", ledger.retire(rig.generation))
+            assertFalse("a freed body is out of the scene", rig.attached)
+            for (step in listOf("scene.removeEntities", "destroyStages", "destroyAsset", "destroyLoader")) {
                 rig.released += step
                 events += "free#${rig.generation} $step"
             }
             rig.freed = true
-            live = null
         }
     }
 
     @Test
-    fun twentyTogglesKeepOneEngineAndFreeEveryBodyExactlyOnce() {
+    fun twentyTogglesKeepOneEngineAndTwoCachedBodies() {
         val host = RigHost()
         host.swap(CharacterPreset.MALE_ATHLETIC)
 
@@ -95,61 +117,80 @@ class StageRigSwitchStressTest {
             assertEquals("a stage outlives the exercise", preset, host.live?.preset)
         }
 
-        assertEquals("twenty toggles, twenty-one bodies", 21, host.rigsBuilt)
+        assertEquals("twenty-one toggles are served by two bodies", 2, host.rigsBuilt)
         assertEquals("the engine is built once for the stage's whole life", 1, host.engineBuilds)
         assertEquals("the scene is built once for the stage's whole life", 1, host.sceneBuilds)
-
-        val freed = host.built.filter { it.freed }
-        assertEquals("every body but the live one has been freed", 20, freed.size)
-        assertEquals(
-            "each body is freed exactly once",
-            freed.size, freed.map { it.generation }.distinct().size
+        assertEquals("nothing is freed while the session draws", 0, host.built.count { it.freed })
+        assertTrue(
+            "every body the run drew is still live and cached",
+            host.built.all { it.generation in host.ledger.liveIds }
         )
-        for (rig in freed) {
-            assertEquals("a body is freed in one order, and only that order", teardown, rig.released)
-        }
-        assertEquals(
-            "the ledger holds every retired generation exactly once",
-            20, host.ledger.retiredIds.size
-        )
-        assertEquals(
-            "and no generation was retired twice",
-            host.ledger.retiredIds.size, host.ledger.retiredIds.distinct().size
-        )
-        assertNotNull("one body is still live at the end", host.live)
+        assertEquals("two generations are live at once, not one", 2, host.ledger.liveIds.size)
+        assertNotNull("one body is attached at the end", host.live)
         assertEquals("and it is the last one asked for", preset, host.live?.preset)
     }
 
     @Test
-    fun theOutgoingBodyIsFullyFreedBeforeTheIncomingOneIsLoaded() {
+    fun aSwapDetachesOneBodyAndAttachesTheOtherWithoutFreeingEither() {
+        val host = RigHost()
+        host.swap(CharacterPreset.MALE_ATHLETIC)
+        host.events.clear()
+
+        host.swap(CharacterPreset.FEMALE_ATHLETIC)
+
+        val detach = host.events.indexOfFirst { it.startsWith("detach#") }
+        val attach = host.events.indexOfFirst { it.startsWith("attach#") }
+        assertTrue("the outgoing body leaves the scene ($host.events)", detach >= 0)
+        assertTrue("the incoming body enters it after the outgoing one left", detach < attach)
+        assertEquals(
+            "a swap frees nothing: the outgoing body is a cache entry, not a leak",
+            0,
+            host.events.count { it.startsWith("free#") }
+        )
+        assertEquals("two bodies, two generations, both live", 2, host.ledger.liveIds.size)
+    }
+
+    @Test
+    fun closingTheSessionFreesEveryCachedBodyExactlyOnce() {
         val host = RigHost()
         host.swap(CharacterPreset.MALE_ATHLETIC)
         host.swap(CharacterPreset.FEMALE_ATHLETIC)
+        host.swap(CharacterPreset.MALE_ATHLETIC)
+        assertEquals("a cached body is never loaded twice", 2, host.rigsBuilt)
 
-        val free = host.events.indexOfLast { it.startsWith("free#1") }
-        val load = host.events.indexOfFirst { it.startsWith("load#2") }
-        assertTrue("the old body's frees are recorded", free >= 0 && load >= 0)
-        assertTrue(
-            "the outgoing rig must leave the scene and be destroyed before the next one is loaded; " +
-                "loading first is what left two bodies alive at once",
-            free < load
+        host.close()
+
+        assertEquals("both cached bodies are freed at session close", 2, host.built.count { it.freed })
+        for (rig in host.built) {
+            assertEquals("a body is freed in one order, and only that order", teardown, rig.released)
+        }
+        assertEquals(2, host.ledger.retiredIds.size)
+        assertEquals(
+            "and no generation was retired twice",
+            host.ledger.retiredIds.size,
+            host.ledger.retiredIds.distinct().size
         )
+        assertTrue("nothing is live once the session is closed", host.ledger.liveIds.isEmpty())
     }
 
     @Test
     fun aSecondFreeOfTheSameGenerationIsRefusedNotExecuted() {
         val host = RigHost()
         host.swap(CharacterPreset.FEMALE_ATHLETIC)
-        val first = host.live!!.generation
+        val rig = host.live!!
 
-        host.dispose()
-        assertEquals("the body is gone", 0, host.built.count { !it.freed && it.generation == first })
-        assertTrue("a repeat free is refused", host.ledger.retire(first).not())
-        // The session reaches its teardown from a swap *and* from a disposal; the second one must be
-        // the no-op that this refusal makes it.
-        host.dispose()
-        host.dispose()
-        assertEquals("nothing was freed twice", 1, host.built.count { it.freed && it.generation == first })
+        host.close()
+        assertTrue("the body is gone", rig.freed)
+        assertFalse("a repeat free is refused", host.ledger.retire(rig.generation))
+        // The session reaches its teardown once, from destroy(); a second call must be the no-op that
+        // this refusal makes it.
+        host.close()
+        host.close()
+        assertEquals(
+            "the body's four frees were recorded once, however often the teardown was asked for",
+            4,
+            host.events.count { it.startsWith("free#${rig.generation} ") }
+        )
     }
 
     @Test
@@ -157,10 +198,16 @@ class StageRigSwitchStressTest {
         val host = RigHost()
         host.swap(CharacterPreset.MALE_ATHLETIC)
         val before = host.built.size
+        val attaches = host.events.count { it.startsWith("attach#") }
 
         host.swap(CharacterPreset.MALE_ATHLETIC)
 
         assertEquals("a preset that is already live is not a switch", before, host.built.size)
+        assertEquals(
+            "and the scene is not written again",
+            attaches,
+            host.events.count { it.startsWith("attach#") }
+        )
         assertEquals("and nothing was freed", 0, host.built.count { it.freed })
     }
 
@@ -189,11 +236,37 @@ class StageRigSwitchStressTest {
     }
 
     @Test
+    fun theSwapPathNeverFreesABody() {
+        val session = File("src/main/java/com/monkfitness/app/character/CharacterSession.kt")
+        assertTrue("CharacterSession must be at the module root's path", session.isFile)
+        val text = session.readText()
+        assertFalse(
+            "a body swap must not dispose the outgoing body: that teardown is what crashed the second " +
+                "toggle on both backends",
+            text.contains("disposeRig")
+        )
+
+        val show = text.indexOf("private fun showRig(")
+        val next = text.indexOf("private fun ", show + 1)
+        assertTrue("the swap must exist as one function", show >= 0 && next > show)
+        val swap = text.substring(show, next)
+        assertFalse("and it must free nothing", swap.contains(".release()"))
+        assertTrue("it detaches the body it replaces", swap.contains("current?.detach()"))
+        assertTrue("and attaches the one it cached or built", swap.contains("target.attach()"))
+        assertTrue(
+            "the drain comes before the scene write: Vulkan's endFrame only submits, so a frame that " +
+                "still walks the outgoing body's entities is in flight when the swap runs",
+            swap.indexOf("engine.flushAndWait()") in 0 until swap.indexOf("current?.detach()")
+        )
+    }
+
+    @Test
     fun everyRequestIsAppliedBeforeTheFrameIsBegun() {
         val session = File("src/main/java/com/monkfitness/app/character/CharacterSession.kt")
         val text = session.readText()
         val drain = text.indexOf("applyPending()")
         val begin = text.indexOf("renderer.beginFrame(")
+        val upload = text.indexOf("body.uploadMuscleLayer(layers.selection)")
         assertTrue("the frame must drain its requests", drain >= 0)
         assertTrue("the frame must begin", begin >= 0)
         assertTrue(
@@ -201,14 +274,34 @@ class StageRigSwitchStressTest {
                 "frame drawn from an asset the driver is already reading",
             drain < begin
         )
-        assertEquals(
-            "and the swap chain is released only after the callback has stopped and the driver drained",
-            1, Regex("engine\\.flushAndWait\\(\\)\\s*\\n\\s*engine\\.destroySwapChain").findAll(text).count()
+        // The chain is taken at the point of use, after the work that takes milliseconds: a surface
+        // torn down in that window must leave this frame drawing nothing rather than into a freed chain.
+        val take = text.indexOf("val chain = swapChain", upload)
+        assertTrue("the frame must take the chain", take >= 0)
+        assertTrue("after the frame's own work, not before it", take > upload)
+        assertTrue("and before the frame it draws", take < begin)
+    }
+
+    @Test
+    fun aSurfaceTeardownClearsTheChainBeforeItFreesIt() {
+        val session = File("src/main/java/com/monkfitness/app/character/CharacterSession.kt")
+        val text = session.readText()
+        val release = text.indexOf("private fun releaseSwapChain()")
+        assertTrue("the chain must be freed in one place", release >= 0)
+        val take = text.indexOf("swapChain = null", release)
+        val destroy = text.indexOf("engine.destroySwapChain(chain)", release)
+        assertTrue("the field must be cleared", take > release)
+        assertTrue(
+            "the field must be cleared before the handle is freed, never after",
+            destroy > take
         )
         assertEquals(
-            "a body swap must drain the driver before it frees the outgoing rig: Vulkan's endFrame only " +
-                "submits, so the frame that still references those handles is in flight when the swap runs",
-            1, Regex("engine\\.flushAndWait\\(\\)\\s*\\n\\s*disposeRig\\(\\)").findAll(text).count()
+            "and the local taken from the field is what is freed, not the field read again",
+            1, Regex("engine\\.destroySwapChain\\(chain\\)").findAll(text).count()
+        )
+        assertEquals(
+            "no other site may destroy a chain",
+            1, Regex("destroySwapChain\\(").findAll(text).count()
         )
     }
 
