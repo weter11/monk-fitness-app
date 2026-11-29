@@ -81,4 +81,28 @@ class HeroFullscreenTest {
             text.contains("HeroFullscreen.layoutOf(isFullscreen) == HeroStageLayout.OVERLAY")
         )
     }
+
+    @Test
+    fun aRefusedStageLeavesTheTwoDMotionRatherThanABlankSlot() {
+        val text = File("src/main/java/com/monkfitness/app/ui/screens/ExerciseScreen.kt").readText()
+
+        assertTrue(
+            "the stage's own failure has to reach the screen: without `onUnavailable` the hero slot " +
+                "keeps the empty surface the claim could not fill",
+            Regex("onUnavailable\\s*=\\s*\\{\\s*characterUnavailable\\.value\\s*=\\s*true\\s*\\}")
+                .containsMatchIn(text)
+        )
+        assertTrue(
+            "the slot must be chosen by the same rule that gates the live stage",
+            text.contains("stage = if (presentsCharacter)")
+        )
+        assertTrue(
+            "the card must hand its slot back to ExerciseHeroMedia's own 2D branch when the stage is gone",
+            text.contains("liveCharacter = presentsCharacter")
+        )
+        assertEquals(
+            "the overlay draws the 2D motion itself, because it has no ExerciseHeroMedia to fall back through",
+            1, Regex("ExerciseMotionFallback\\(").findAll(text).count()
+        )
+    }
 }
