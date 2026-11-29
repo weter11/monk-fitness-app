@@ -26,8 +26,9 @@ android {
         versionCode = ((System.currentTimeMillis() - 1735689600000L) / 60000).toInt()
         versionName = "1.0"
 
-        // Off unless a developer or device-validation build asks for the Filament character.
-        val filamentCharacter = (project.findProperty("monk.filamentCharacter") as String?)?.toBoolean() ?: false
+        // On by default: the shipped APK carries the Filament character. `-Pmonk.filamentCharacter=false`
+        // is the opt-out that builds the 2D renderer.
+        val filamentCharacter = (project.findProperty("monk.filamentCharacter") as String?)?.toBoolean() ?: true
         buildConfigField("boolean", "FILAMENT_CHARACTER_ENABLED", filamentCharacter.toString())
 
         ndk {

@@ -1,7 +1,7 @@
 # Filament character presentation — Stage 2
 
-Status: production integration behind a disabled-by-default flag, plus device-validation tooling.
-No final character art, no complete humanoid framework, no change to workout/session/program logic.
+Status: production integration, enabled by default. No final character art, no complete humanoid
+framework, no change to workout/session/program logic.
 
 Baseline: `main` at `566865e` (the base of PR #384, whose head `fd549bd` carried the Stage-1 spike).
 
@@ -61,16 +61,17 @@ presentations cannot drift apart and the 3D path owns no clock of its own.
 
 ## 3. Feature flag
 
-`BuildConfig.FILAMENT_CHARACTER_ENABLED` is a Boolean build-config field, `false` unless the build
-passes the Gradle property:
+`BuildConfig.FILAMENT_CHARACTER_ENABLED` is a Boolean build-config field, `true` in the checked-in
+configuration (`gradle.properties` sets `monk.filamentCharacter=true`), so a plain `assembleDebug`
+and every CI APK ship the character. The opt-out builds the 2D renderer, which is the legacy control
+run:
 
 ```bash
-./gradlew :app:assembleDebug -Pmonk.filamentCharacter=true
+./gradlew :app:assembleDebug -Pmonk.filamentCharacter=false
 ```
 
-The flag gates only the presentation choice. With it off (every checked-in configuration and CI),
-`ExerciseVisualContent` takes the original branch and no Filament class is loaded, no engine is
-created and no asset is read. `CharacterFeatureTest` asserts the default.
+The flag gates only the presentation choice. With it off, `ExerciseVisualContent` takes the original
+branch and no Filament class is loaded, no engine is created and no asset is read.
 
 Shipping the native libraries and the 2.0 MB test asset in `:app` does change APK size (see §9);
 splitting them into a dynamic feature or product flavor is a later, separate change.

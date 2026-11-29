@@ -22,10 +22,21 @@ jobs:
       run: chmod +x gradlew
 
     - name: Build with Gradle
-      run: ./gradlew :app:assembleDebug
+      run: ./gradlew :app:assembleDebug -Pmonk.filamentCharacter=true
 
     - name: Run unit tests
       run: ./gradlew :app:testDebugUnitTest
+
+    - name: Verify the APK ships the 3D character
+      run: |
+        # The downloaded CI APK must boot into the Filament character, not the 2D renderer, so the
+        # build config and every asset the character loads are checked on the artifact itself.
+        grep -q 'FILAMENT_CHARACTER_ENABLED = true' \
+          app/build/generated/source/buildConfig/debug/com/monkfitness/app/BuildConfig.java
+        packaged=$(unzip -l app/build/outputs/apk/debug/app-debug.apk \
+          | grep -c 'assets/characters/.*\.glb$')
+        echo "character assets packaged: $packaged"
+        test "$packaged" -ge 9
 
     - name: Verify the generated character rig is reproducible
       run: |

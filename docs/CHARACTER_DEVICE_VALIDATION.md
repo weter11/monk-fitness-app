@@ -333,14 +333,14 @@ automated or device gate remains open.
 From the repository root, with the platform toolchain on `PATH` (see `AGENTS.md`):
 
 ```bash
-./gradlew :app:assembleDebug -Pmonk.filamentCharacter=true
+./gradlew :app:assembleDebug
 ```
 
 Output: `app/build/outputs/apk/debug/app-debug.apk`.
 
-The flag build is the only one that shows the character. Without
-`-Pmonk.filamentCharacter=true` the same APK is the unchanged 2D application, which is the
-production default and the control for "nothing else moved".
+A plain build shows the character: `monk.filamentCharacter` defaults to `true` in
+`gradle.properties`. `-Pmonk.filamentCharacter=false` builds the unchanged 2D application, which is
+the control for "nothing else moved".
 
 Install:
 
@@ -449,7 +449,8 @@ Executed in the build environment (see PR body for the exact commands and output
 - `:app:assembleDebug` with the flag off (CI-equivalent) and on (device APK).
 - JVM: pose retargeting on the real GLB, rest invariant, joint mapping, backend attempt/fallback
   policy, single-owner slot, thumbnail cache key, engine/renderer boundary.
-- Build: a default build generates `FILAMENT_CHARACTER_ENABLED = false`; no test asserts it, because a
+- Build: a default build generates `FILAMENT_CHARACTER_ENABLED = true` — it generated `false` when
+  this run was recorded, and the default has since been flipped. No test asserts it, because a
   unit test that fails on an intentional flag build is a trap.
 
 Not covered by an automated test: the Compose/Android glue itself (`CharacterStage`, `AndroidView`,

@@ -4,8 +4,8 @@ import com.monkfitness.app.BuildConfig
 import com.monkfitness.app.anatomy.MuscleLayer
 
 /**
- * Build-time switch for the Filament character. Off in every checked-in configuration; a developer
- * or device-validation build turns it on with `-Pmonk.filamentCharacter=true`.
+ * Build-time switch for the Filament character. On in every checked-in configuration;
+ * `-Pmonk.filamentCharacter=false` builds the 2D renderer, which the legacy control run needs.
  */
 object CharacterFeature {
 
