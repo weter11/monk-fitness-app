@@ -101,7 +101,7 @@ class CharacterSession(
     private var skinMaterial: SkinMaterialSurface? = null
     private var appearanceStage: AppearanceStage? = null
     private var appearanceSwitch: AppearanceSwitch? = null
-    private var appearance: Appearance = Appearance.DEFAULT
+    private var appearance: Appearance = AppearanceDefaults.forPreset(preset)
     private var appearanceError: String? = null
     private var environmentStage: EnvironmentStage? = null
     private var environmentSwitch: EnvironmentSwitch? = null
@@ -344,7 +344,7 @@ class CharacterSession(
                 environmentError = it.prepareLights()
             }
             val failure = stage.prepareGeometry(provider)
-            environmentSwitch = EnvironmentSwitch(stage)
+            environmentSwitch = EnvironmentSwitch(stage, environment)
             stage.apply(environment)
             environmentError = failure
         } catch (error: Throwable) {
@@ -374,7 +374,7 @@ class CharacterSession(
                 override fun applyHair(style: HairStyle, color: HairColor): Boolean = stage.applyHair(style, color)
                 override fun applyApparel(set: ApparelSet): Boolean = stage.applyApparel(set)
                 override fun applySkin(tone: SkinTone): Boolean = skinMaterial?.applyTone(tone) ?: false
-            })
+            }, appearance)
             appearanceSwitch = switch
             switch.apply(appearance)
         } catch (error: Throwable) {

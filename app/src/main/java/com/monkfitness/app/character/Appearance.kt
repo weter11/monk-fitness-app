@@ -118,7 +118,10 @@ class Appearance(
     override fun toString(): String = "Appearance($id)"
 
     companion object {
-        /** Bare head, no garment, the body's own tone: the look a session starts in. */
-        val DEFAULT = Appearance()
+        /**
+         * The look a session starts in: dressed, preset-matched and complete, so the figure is not an
+         * untextured silhouette on first launch. [Appearance] without arguments stays the bare look.
+         */
+        val DEFAULT: Appearance = AppearanceDefaults.forPreset(CharacterPreset.DEFAULT)
     }
 }

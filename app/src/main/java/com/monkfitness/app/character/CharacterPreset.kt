@@ -12,6 +12,8 @@ import com.monkfitness.app.anatomy.MuscleLayer
  */
 enum class CharacterPreset(
     val id: String,
+    /** The short label the viewport's body chips draw; the [id] is the token the readout prints. */
+    val label: String,
     val bodyAssetPath: String,
     private val superficialAssetPath: String,
     private val deepAssetPath: String,
@@ -20,6 +22,7 @@ enum class CharacterPreset(
 ) {
     MALE_ATHLETIC(
         id = "male_athletic",
+        label = "male",
         bodyAssetPath = "characters/humanoid_athletic.glb",
         superficialAssetPath = "characters/muscles_sup.glb",
         deepAssetPath = "characters/muscles_deep.glb",
@@ -27,6 +30,7 @@ enum class CharacterPreset(
     ),
     FEMALE_ATHLETIC(
         id = "female_athletic",
+        label = "female",
         bodyAssetPath = "characters/humanoid_female_athletic.glb",
         superficialAssetPath = "characters/muscles_sup_female.glb",
         deepAssetPath = "characters/muscles_deep_female.glb",

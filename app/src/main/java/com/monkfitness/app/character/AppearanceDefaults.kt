@@ -1,0 +1,43 @@
+package com.monkfitness.app.character
+
+/**
+ * The look a session starts in, and the rule that keeps a haircut on the body it was cut for.
+ *
+ * The empty look is an inspection state, not a first impression: a bare head, no garment and the
+ * asset's own flat tone read on a phone as an untextured grey mannequin, so a session starts dressed.
+ * Every `NONE` / `NATIVE` value stays one tap away in the viewport's control strip, because dressing
+ * the figure must not cost the ability to look at the asset underneath it.
+ *
+ * Nothing here touches a stage: the look is a value, and the constants exist so the default is one
+ * answer in one place rather than three call sites that can drift apart.
+ */
+object AppearanceDefaults {
+
+    /** A dark brown reads as hair at arm's length on both skins, and every preset asset draws it. */
+    val HAIR_COLOR: HairColor = HairColor.BRUNETTE
+
+    /**
+     * Mid-band, so both the base colour and the roughness read without a light rig's help: the
+     * near-white and the near-black presets both lose their shading on a small preview.
+     */
+    val SKIN_TONE: SkinTone = SkinTone.OLIVE
+
+    val APPAREL: ApparelSet = ApparelSet.COMPRESSION_SET
+
+    /** The haircut cut for [preset]: a short crop on the male skin, a high ponytail on the female one. */
+    fun hairFor(preset: CharacterPreset): HairStyle = when (preset) {
+        CharacterPreset.MALE_ATHLETIC -> HairStyle.SHORT_CROP
+        CharacterPreset.FEMALE_ATHLETIC -> HairStyle.HIGH_PONYTAIL
+    }
+
+    /** The complete look [preset] wears when nothing has been chosen: hair, tone and sportswear. */
+    fun forPreset(preset: CharacterPreset): Appearance =
+        Appearance(hairFor(preset), HAIR_COLOR, APPAREL, SKIN_TONE)
+
+    /**
+     * The look a body switch produces: the new body's own haircut unless the user picked one, and
+     * every other axis untouched, so changing bodies never undoes a colour, a garment or a tone.
+     */
+    fun afterPresetChange(current: Appearance, preset: CharacterPreset, hairChosen: Boolean): Appearance =
+        if (hairChosen) current else current.withHair(hairFor(preset))
+}
