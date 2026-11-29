@@ -1759,10 +1759,11 @@ Run on the handset on 2026-11-29 (moto edge 50 ultra, Adreno 735, debug APK sha2
 | --- | --- | --- | --- | --- |
 | Vulkan (`AUTO`) | 30 `presetSequence` + 35 `am start` = 64 `show preset=` lines | 19423 start to force-stop | 9 before, 9 after; the newest record is the run's own `FORCE STOP` | 209 008 → 210 860 / 67 142 → 62 912 |
 | OpenGL (`--es backend OPENGL`, fresh process) | 15 `am start` | 20 661 start to force-stop | none added | 106 852 → 111 336 / 70 760 |
+| Vulkan, muscle layer drawn (`--es action meshes`, `mesh=66/66 solved=true`) | 20 `presetSequence` | 26 705 throughout | none added | 209 124, flat across the run |
 
 Every `show preset=` line reads `cached=2`, and each process logged exactly two `load preset=` lines
-(`rig=1` male at `frames=0`, `rig=2` female on its first request) — so 79 body switches were served by
-four loads, two per process. `frames` ran 59 fps throughout, PSS oscillated 380–450 MB with no trend
+(`rig=1` male at `frames=0`, `rig=2` female on its first request) — so 99 body switches were served by
+six loads, two per process. `frames` ran 59 fps throughout, PSS oscillated 380–460 MB with no trend
 across the run (+37 MB mid-run, back below the baseline after ten more swaps), and no `SIGSEGV`,
 `use-after-free` or `F DEBUG` line appeared. The tick and fullscreen rows above were **not** re-run in
 this window; they were validated by the previous increment.
