@@ -1748,16 +1748,21 @@ Not yet run on the handset. What this build is meant to answer, and how to read 
 | The card is not cramped | the viewport keeps the card's full width — 4:3 of it where that fits, never shorter than 320 dp and never taller than 380 dp (320 dp on a 411 dp-wide phone), so the height rather than the width gives way; on a standing exercise the figure reads as a body, not as a strip, and no hand or foot touches the frame edge in a standing, seated or floor exercise |
 | Pause holds, it does not drop | the `pause` chip freezes the pose while a resize, a camera preset and a body switch still land; `play` resumes from where it held |
 | A backgrounded surface frees its chain | home then return: no crash, `frames` resumes on the same PID, and the readout does not report a stale `hasSurface` |
+| Thirty in-session swaps | `am start --activity-single-top -n com.monkfitness.app/.character.CharacterDiagnosticsActivity --es action presetSequence --es instance 30`: one `presetSequence step=n of=30 preset=… rig=…` line per step in `logcat -s CharacterDevice`, the `rig=` pair alternates between **two** ids and never grows (two cached bodies, so the body is not reloaded), `frames` keeps advancing, the PID never changes, and `dumpsys activity exit-info com.monkfitness.app` gains no `APP CRASH(NATIVE)` timestamp |
+| Fifteen `am start` swaps | `--activity-single-top --es action preset --es instance female_athletic` and `…male_athletic` ×15, issued back to back: same PID, no exit-info entry, and `dumpsys meminfo com.monkfitness.app` reads the same total before and after (no growing per-swap native heap) |
 
 **What the JVM covers instead.** `StageCommandQueueTest` drives the hand-off the controls use (a drain
 empties the queue, the newest value of a field wins, one call is never seen half-applied, twenty
 toggles reach twenty frames in order, four threads storming it lose nothing). `StageRigSwitchStressTest`
 drives the production `RigGenerations` ledger and the queue in the session's order over twenty
-`male`/`female` toggles with state switches in between: one engine, one scene, twenty-one bodies, each
-retired exactly once, freed in the scene→stages→asset→provider order, the outgoing body freed before
-the next is loaded, a repeat free refused, and a preset that is already live not rebuilt.
+`male`/`female` toggles with state switches in between: one engine, one scene and **two** bodies for
+twenty-one toggles, a swap that detaches one and attaches the other and frees neither, every cached
+body freed exactly once at session close in the scene→stages→asset→loader order, a repeat free refused,
+a preset that is already live not rebuilt — and, by reading `CharacterSession.kt`, that the swap path
+never disposes a body, that the chain is taken *after* the frame's own work and immediately before
+`renderer.beginFrame`, and that the field is cleared before `destroySwapChain`.
 `HeroFullscreenTest` asserts the two layouts are mutually exclusive, that system back belongs to the
 overlay, that the full bar belongs to the overlay, and — by reading `ExerciseScreen.kt` — that both
 layouts invoke **one** `movableContentOf` slot. `ExerciseCameraFramingInvariantTest` measures the 4:3
-framing. None of it is a screenshot: whether a reparented `TextureView` blinks, and whether the second
-toggle survives on the Adreno 735, are the rows above.
+framing. None of it is a screenshot: whether a reparented `TextureView` blinks, and whether thirty
+swaps survive on the Adreno 735, are the rows above.

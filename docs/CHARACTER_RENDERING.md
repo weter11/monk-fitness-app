@@ -92,10 +92,18 @@ splitting them into a dynamic feature or product flavor is a later, separate cha
   `renderer.beginFrame()`. The previous design keyed the session on `(preset, exerciseId)`, so each
   switch built a second `Engine` and destroyed the outgoing one while the incoming one bound its first
   swap chain; the Adreno 735 reported that as a native crash on the second toggle.
-- **A rig is a generation.** `RigGenerations` issues an id per loaded body and refuses to retire
-  anything that is not the live one, so the teardown path (a swap *and* a disposal both reach it) can
-  never free an asset twice. `CharacterSession.disposeRig()` frees in one order: leave the scene, the
-  stages that own instances, the asset, and the provider that owns the materials last.
+- **A body is built once and kept.** Every preset a viewport has drawn stays loaded for the session's
+  life. A `Male`/`Female` toggle takes the outgoing body's entities out of the scene and puts the
+  incoming body's in — `Scene.addEntities`/`removeEntities` for the glTF, plus each stage's own
+  `attach`/`detach` for the wardrobe, the tube layer and the muscle partitions — so a swap reads no
+  asset, rebuilds no provider and frees nothing. The material provider, the room's geometry and the
+  lights are the session's, not a body's. A body is freed only by `destroy()`, which is what removes
+  the repeated-toggle crash in `SkinMaterialSurface.destroy`: that instance was being freed while its
+  provider had already gone with the previous swap.
+- **A rig is a generation.** `RigGenerations` issues an id per loaded body and refuses to retire an id
+  that was never issued or was already retired; several ids are live at once now, which is the point.
+  `RigBody.release()` frees in one order: leave the scene, the stages that own instances, the asset,
+  then the loader — and the provider last, from the session, because the room holds instances of it too.
 - **Nothing mutates Filament from a callback.** `LaunchedEffect`s, chips and lifecycle observers only
   publish requests; the frame thread applies them. A steady frame writes nothing.
 - `ActiveCharacter` / `CharacterSlot` is a process-wide single-owner guard. A second view that asks
@@ -103,8 +111,10 @@ splitting them into a dynamic feature or product flavor is a later, separate cha
   cannot release a slot another view now holds.
 - The frame loop is a `Choreographer` callback started on `ON_RESUME` and stopped on
   `ON_PAUSE`/`ON_STOP`. Both a pause and `UiHelper.onDetachedFromSurface` stop the callback, mark the
-  surface not-ready, `flushAndWait()` and only then destroy the chain: a `beginFrame` on a dead chain
-  is a crash, not a dropped frame.
+  surface not-ready, clear the field (**before** the destroy, so the field never names a freed handle),
+  `flushAndWait()` and only then destroy the chain. The frame itself re-reads the chain immediately
+  before `renderer.beginFrame`: the work between the top of the frame and that call takes milliseconds,
+  and a surface torn down in that window used to reach `beginFrame` with a freed `SwapChain`.
 - Engine and asset are created once per viewport, destroyed in `onDispose`. Activity recreation
   (rotation, backend change, the diagnostics "Recreate activity" button) is therefore a full engine
   shutdown and recreation, which is one of the validation cases.
