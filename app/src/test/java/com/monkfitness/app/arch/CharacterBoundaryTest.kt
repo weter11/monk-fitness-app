@@ -118,4 +118,34 @@ class CharacterBoundaryTest {
         }
         assertTrue(offenders.joinToString("\n"), offenders.isEmpty())
     }
+
+    /**
+     * The locations are a backdrop, not a second skin. The crash boundary measured on the Adreno 735 is
+     * the number of live skinned renderables, so a location adds rigid parts only — and it is written
+     * on a selection, never from a frame, because a per-frame entry point is how a backdrop starts
+     * costing the frame it was supposed to sit behind.
+     */
+    @Test
+    fun theEnvironmentStageAddsNoSkinnedRenderableAndNoPerFrameEntryPoint() {
+        val stage = File(characterRoot, "EnvironmentStage.kt")
+        val forbidden = mapOf(
+            "skinning(" to "a location is rigid geometry; the skinned budget must not move",
+            "SkinningBuffer" to "a location has no palette",
+            "MorphTargetBuffer" to "a location has no morph targets",
+            "setMorphWeights" to "a location has no morph targets",
+            "setBonesAsMatrices" to "a location has no bones",
+            "fun render(" to "the stage is written on selection, never per frame",
+            "fun update(" to "the stage is written on selection, never per frame"
+        )
+        val offenders = stage.readLines().withIndex().flatMap { (index, line) ->
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
+                return@flatMap emptyList()
+            }
+            val hit = forbidden.entries.firstOrNull { line.contains(it.key) }
+            if (hit == null) emptyList()
+            else listOf("${stage.name}:${index + 1}: names ${hit.key} — ${hit.value}")
+        }
+        assertTrue(offenders.joinToString("\n"), offenders.isEmpty())
+    }
 }
