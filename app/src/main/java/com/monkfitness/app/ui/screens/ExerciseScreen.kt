@@ -26,9 +26,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.monkfitness.app.R
+import com.monkfitness.app.character.CharacterFeature
 import com.monkfitness.app.character.CharacterStage
 import com.monkfitness.app.data.model.Exercise
 import com.monkfitness.app.ui.components.ExerciseHeroMedia
+import com.monkfitness.app.ui.components.ExerciseMotionFallback
 import com.monkfitness.app.ui.components.exerciseHeroHeight
 import com.monkfitness.app.ui.components.exerciseRepTargetText
 import com.monkfitness.app.viewmodel.MainViewModel
@@ -82,6 +84,10 @@ fun ExerciseScreen(
     // `movableContentOf`, so the engine, the surface, the camera and the rep survive the switch instead
     // of being rebuilt behind a black frame.
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
+    // A claim that failed keeps this viewport on the 2D motion for the rest of the visit: the stage's
+    // slot would otherwise be the empty surface it could not fill. Held as the state object itself so a
+    // remembered slot below can never write to a composition that has been replaced.
+    val characterUnavailable = rememberSaveable { mutableStateOf(false) }
     val onToggleFullscreen = remember { { isFullscreen = !isFullscreen } }
     val heroStage = remember {
         movableContentOf<Exercise, Modifier, Boolean> { shown, stageModifier, full ->
@@ -89,10 +95,15 @@ fun ExerciseScreen(
                 animationId = shown.animationId,
                 modifier = stageModifier,
                 fullscreen = HeroFullscreen.showsFullBar(full),
-                onToggleFullscreen = onToggleFullscreen
+                onToggleFullscreen = onToggleFullscreen,
+                onUnavailable = { characterUnavailable.value = true }
             )
         }
     }
+    val presentsCharacter = CharacterFeature.presentsLiveCharacter(
+        liveCharacter = true,
+        unavailable = characterUnavailable.value
+    )
     // System back closes the overlay instead of popping to the list under it.
     BackHandler(enabled = HeroFullscreen.consumesBack(isFullscreen)) { isFullscreen = false }
 
@@ -137,8 +148,12 @@ fun ExerciseScreen(
                 ExerciseHeroMedia(
                     exercise = exercise,
                     modifier = Modifier.fillMaxWidth(),
-                    liveCharacter = true,
-                    stage = { stageModifier -> heroStage(exercise, stageModifier, false) }
+                    liveCharacter = presentsCharacter,
+                    stage = if (presentsCharacter) {
+                        ({ stageModifier -> heroStage(exercise, stageModifier, false) })
+                    } else {
+                        null
+                    }
                 )
             }
 
@@ -222,7 +237,11 @@ fun ExerciseScreen(
         if (isFullscreen) {
             // Full-bleed, over the screen and its bars: the same stage, in the same composition.
             Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
-                heroStage(exercise, Modifier.fillMaxSize(), true)
+                if (presentsCharacter) {
+                    heroStage(exercise, Modifier.fillMaxSize(), true)
+                } else {
+                    ExerciseMotionFallback(exercise, Modifier.fillMaxSize())
+                }
             }
         }
     }

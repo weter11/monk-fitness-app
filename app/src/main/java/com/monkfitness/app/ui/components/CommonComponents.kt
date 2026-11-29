@@ -183,6 +183,17 @@ private fun HeroCard(
     }
 }
 
+/** The 2D motion a viewport draws when the live character cannot start, so its slot is never blank. */
+@Composable
+fun ExerciseMotionFallback(exercise: Exercise, modifier: Modifier = Modifier) {
+    ExerciseVisualContent(
+        exercise = exercise,
+        modifier = modifier,
+        imagePadding = 16.dp,
+        liveCharacter = false
+    )
+}
+
 @Composable
 fun exerciseSummaryText(exercise: Exercise): String {
     return if (exercise.isTimerBased) {
