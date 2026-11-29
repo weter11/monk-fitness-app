@@ -39,6 +39,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.monkfitness.app.ui.navigation.ColdStart
 import com.monkfitness.app.ui.screens.*
 import com.monkfitness.app.domain.program.ProgramMode
 import com.monkfitness.app.validation.ValidationPoseScreen
@@ -111,7 +112,7 @@ class MainActivity : AppCompatActivity() {
 }
 
 sealed class Screen(val route: String, val titleRes: Int, val icon: ImageVector) {
-    object Home : Screen("home", R.string.home, Icons.Default.Home)
+    object Home : Screen(ColdStart.HOME, R.string.home, Icons.Default.Home)
     object Programs : Screen(MainViewModel.ROUTE_MY_PROGRAMS, R.string.programs_title, Icons.Default.List)
     object Nutrition : Screen("nutrition", R.string.nutrition, Icons.Default.Favorite)
     object Progress : Screen("progress", R.string.progress, Icons.Default.Star)
@@ -213,18 +214,18 @@ fun MainApp(viewModel: MainViewModel) {
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = if (isOnboardingCompleted) Screen.Home.route else "onboarding",
+            startDestination = ColdStart.route(isOnboardingCompleted),
             // The padding already keeps every destination clear of the bars; consuming it here is what
             // stops a destination's own Scaffold from insetting for the same bars a second time.
             modifier = Modifier
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
         ) {
-            composable("onboarding") {
+            composable(ColdStart.ONBOARDING) {
                 OnboardingScreen(onFinish = {
                     viewModel.setOnboardingCompleted()
                     navController.navigate(Screen.Home.route) {
-                        popUpTo("onboarding") { inclusive = true }
+                        popUpTo(ColdStart.ONBOARDING) { inclusive = true }
                     }
                 })
             }

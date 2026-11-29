@@ -56,7 +56,7 @@ class EnvironmentSwitchTest {
     @Test
     fun eachChipIsOneTransitionAndTheFramesBetweenCostNothing() {
         val recorder = Recorder()
-        val switch = EnvironmentSwitch(recorder)
+        val switch = EnvironmentSwitch(recorder, CharacterEnvironment.STUDIO)
 
         assertTrue(switch.apply(CharacterEnvironment.TRAINING_LOFT))
         repeat(30) { switch.apply(CharacterEnvironment.TRAINING_LOFT) }
@@ -76,12 +76,30 @@ class EnvironmentSwitchTest {
         val recorder = Recorder(accepts = { it == CharacterEnvironment.DEFAULT })
         val switch = EnvironmentSwitch(recorder)
 
-        assertFalse(switch.apply(CharacterEnvironment.TRAINING_LOFT))
-        repeat(120) { switch.apply(CharacterEnvironment.TRAINING_LOFT) }
+        assertFalse(switch.apply(CharacterEnvironment.OUTDOOR_TERRACE))
+        repeat(120) { switch.apply(CharacterEnvironment.OUTDOOR_TERRACE) }
 
         assertEquals("a refused location must not be retried every frame", 1, recorder.attempts)
         assertEquals("the transition still happened", 1, switch.transitions)
         assertEquals(0, switch.writes)
-        assertTrue("the refusal is named for the readout", switch.refused.contains("loft"))
+        assertTrue("the refusal is named for the readout", switch.refused.contains("terrace"))
+    }
+
+    @Test
+    fun theFirstLocationIsAnEnclosedRoomAndNotTheClearColour() {
+        // A backdrop the eye cannot locate is the same as no backdrop: the default has to put a
+        // ceiling over the figure, because a body against the renderer's clear colour reads as grey.
+        val mesh = EnvironmentGeometry.build(CharacterEnvironment.DEFAULT)
+        val lid = mesh.parts.firstOrNull { part ->
+            part.minY >= 4f && (0 until part.normals.size step 3).all { part.normals[it + 1] < 0f }
+        }
+        assertTrue(
+            "the default location has no ceiling: ${mesh.parts.map { it.name }}",
+            lid != null
+        )
+        assertTrue(
+            "the default location's ceiling is above the corridor the figure moves in",
+            lid!!.minY > 2.4f
+        )
     }
 }

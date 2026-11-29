@@ -201,6 +201,58 @@ class LayerToggleTest {
     }
 
     @Test
+    fun theXraySwitchShowsBothPartitionsAndTheirMeshes() {
+        val controller = CharacterLayerController()
+        controller.setMusclesVisible(true)
+
+        assertTrue("the sculpted layer draws", controller.selection.showsMeshes)
+        assertTrue("the superficial partition is on", controller.showsLayer(MuscleLayer.SUPERFICIAL))
+        assertTrue("the deep partition is on", controller.showsLayer(MuscleLayer.DEEP))
+        assertTrue("the per-frame solve follows the switch", controller.selection.showsAnyLayer)
+        assertEquals("the body turns translucent for the layer behind it", SkinMode.XRAY, controller.selection.skinMode())
+
+        val frame = solvedFrame()
+        val partition = MuscleSectionPartition.of(frame)
+        assertEquals(
+            "one tap must draw all 66 sections, not the 46 of one partition",
+            partition.size,
+            (0 until partition.size).count { controller.selection.showsSection(partition, it, frame) }
+        )
+    }
+
+    @Test
+    fun theXraySwitchOffRestoresTheOpaqueBodyAndKeepsTheBodyLayer() {
+        val controller = CharacterLayerController()
+        controller.setMusclesVisible(true)
+        val shown = controller.revision
+
+        controller.setMusclesVisible(false)
+
+        assertFalse(controller.selection.showsAnyLayer)
+        assertFalse(controller.selection.showsMeshes)
+        assertFalse(controller.showsLayer(MuscleLayer.SUPERFICIAL))
+        assertFalse(controller.showsLayer(MuscleLayer.DEEP))
+        assertEquals("no layer draws, so the skin is opaque again", SkinMode.OPAQUE, controller.selection.skinMode())
+        assertTrue("the body is never the thing that hides", controller.layer(CharacterLayerId.BODY)?.visible == true)
+
+        val settled = controller.revision
+        controller.setMusclesVisible(false)
+        assertEquals("asking for the state already set must not republish", settled, controller.revision)
+        assertTrue(settled > shown)
+    }
+
+    @Test
+    fun aSteadyXraySelectionIsNotRepublished() {
+        val controller = CharacterLayerController()
+        controller.setMusclesVisible(true)
+        val settled = controller.revision
+
+        repeat(120) { controller.setMusclesVisible(true) }
+
+        assertEquals("120 frames of the same X-ray state must write nothing", settled, controller.revision)
+    }
+
+    @Test
     fun theReferenceStanceSolvesEveryHeadSoTheWholeLayerDraws() {
         // The ruling on the placeholder geometry: the tuned corridors and capsules leave no head
         // refused at the bind stance, so a debug build shows every section of both partitions.

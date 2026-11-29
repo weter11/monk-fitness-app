@@ -1,0 +1,149 @@
+package com.monkfitness.app.character
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * The look a session opens with, measured against the assets it is drawn from.
+ *
+ * The defect this pins: the shipped start state was `NONE` / `NONE` / `NATIVE`, so the 3D viewport
+ * opened on an untextured grey figure with nothing on screen to dress it. A default is only complete
+ * if the preset's own appearance asset can draw it — a haircut that names a mesh the GLB does not ship
+ * is refused by the stage and leaves the head bare again, silently.
+ */
+class AppearanceDefaultsTest {
+
+    /** Counts what reached the wardrobe, so "the start state costs nothing" is a number. */
+    private class Recorder : AppearanceTarget {
+        var attempts = 0
+            private set
+
+        override fun applyHair(style: HairStyle, color: HairColor): Boolean {
+            attempts++
+            return true
+        }
+
+        override fun applyApparel(set: ApparelSet): Boolean {
+            attempts++
+            return true
+        }
+
+        override fun applySkin(tone: SkinTone): Boolean {
+            attempts++
+            return true
+        }
+    }
+
+    private fun asset(preset: CharacterPreset): AppearanceAsset =
+        AppearanceAsset.read(File("src/main/assets/${preset.appearanceAssetPath}").readBytes())
+
+    @Test
+    fun everyPresetStartsInAFullLookItsOwnAssetCanDraw() {
+        for (preset in CharacterPreset.entries) {
+            val look = AppearanceDefaults.forPreset(preset)
+            assertNotEquals("${preset.id} must not open bare-headed", HairStyle.NONE, look.hairStyle)
+            assertNotEquals("${preset.id} must not open undressed", ApparelSet.NONE, look.apparel)
+            assertTrue("${preset.id} must open on an authored tone", look.skinTone.authored)
+
+            val worn = asset(preset)
+            assertNotNull(
+                "${preset.id} cannot draw its default haircut ${look.hairStyle.id}",
+                worn.part(look.hairStyle.meshName)
+            )
+            assertNotNull(
+                "${preset.id} cannot draw its default garment ${look.apparel.id}",
+                worn.part(look.apparel.meshName)
+            )
+            assertNotNull("${preset.id} lost its eyes", worn.part("Eyes"))
+        }
+    }
+
+    @Test
+    fun eachBodyWearsItsOwnHaircutAndTheWardrobeIsShared() {
+        val male = AppearanceDefaults.forPreset(CharacterPreset.MALE_ATHLETIC)
+        val female = AppearanceDefaults.forPreset(CharacterPreset.FEMALE_ATHLETIC)
+
+        assertNotEquals(
+            "a preset-matched haircut that is the same on both bodies is not preset-matched",
+            male.hairStyle,
+            female.hairStyle
+        )
+        assertEquals(HairStyle.SHORT_CROP, male.hairStyle)
+        assertEquals(HairStyle.HIGH_PONYTAIL, female.hairStyle)
+        assertEquals("the shade is the wardrobe's, not the body's", male.hairColor, female.hairColor)
+        assertEquals(male.apparel, female.apparel)
+        assertEquals(male.skinTone, female.skinTone)
+        assertEquals("the default body wears its own default look", Appearance.DEFAULT, male)
+    }
+
+    @Test
+    fun aBodySwitchRehomesTheHaircutAndKeepsEverythingTheUserChose() {
+        val chosen = Appearance(HairStyle.NONE, HairColor.AUBURN, ApparelSet.NONE, SkinTone.DEEP)
+
+        val moved = AppearanceDefaults.afterPresetChange(
+            chosen,
+            CharacterPreset.FEMALE_ATHLETIC,
+            hairChosen = false
+        )
+
+        assertEquals("the new body brings its own haircut", HairStyle.HIGH_PONYTAIL, moved.hairStyle)
+        assertEquals("the shade is the user's", HairColor.AUBURN, moved.hairColor)
+        assertEquals("a garment the user took off stays off", ApparelSet.NONE, moved.apparel)
+        assertEquals("the tone is the user's", SkinTone.DEEP, moved.skinTone)
+    }
+
+    @Test
+    fun aHaircutTheUserPickedSurvivesABodySwitch() {
+        val chosen = Appearance(HairStyle.BOB_CUT, HairColor.BLONDE, ApparelSet.COMPRESSION_SET, SkinTone.FAIR)
+
+        for (preset in CharacterPreset.entries) {
+            assertEquals(
+                "a chosen haircut must not be re-homed onto ${preset.id}",
+                chosen,
+                AppearanceDefaults.afterPresetChange(chosen, preset, hairChosen = true)
+            )
+        }
+    }
+
+    @Test
+    fun aSessionThatStartsWithItsOwnLookWritesNothing() {
+        // A rebuilt session re-applies the look it already draws; the guard is what makes that free.
+        for (preset in CharacterPreset.entries) {
+            val recorder = Recorder()
+            val look = AppearanceDefaults.forPreset(preset)
+            val switch = AppearanceSwitch(recorder, look)
+
+            repeat(120) { assertFalse("frame $it rewrote the start state", switch.apply(look)) }
+
+            assertEquals("${preset.id} asked the wardrobe for a look it already had", 0, recorder.attempts)
+            assertEquals(0, switch.transitions)
+        }
+    }
+
+    @Test
+    fun theDefaultGarmentBlendsUnderXrayInsteadOfHidingTheLayer() {
+        for (preset in CharacterPreset.entries) {
+            val look = AppearanceDefaults.forPreset(preset)
+            assertEquals(
+                "an opaque body wears the default garment opaque",
+                ApparelDraw.OPAQUE,
+                apparelDraw(look.apparel, SkinMode.OPAQUE, translucent = true)
+            )
+            assertEquals(
+                "the default garment has to blend under X-ray, or it hides the muscles it was worn over",
+                ApparelDraw.XRAY,
+                apparelDraw(look.apparel, SkinMode.XRAY, translucent = true)
+            )
+            assertEquals(
+                "a body that cannot blend hides the garment rather than blocking all 66 muscles",
+                ApparelDraw.HIDDEN,
+                apparelDraw(look.apparel, SkinMode.XRAY, translucent = false)
+            )
+        }
+    }
+}

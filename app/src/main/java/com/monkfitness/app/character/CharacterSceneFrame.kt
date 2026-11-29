@@ -464,6 +464,25 @@ class CharacterLayerController(
         return on
     }
 
+    /**
+     * The viewport's X-ray switch: one tap shows both partitions' sculpted meshes, one tap puts the
+     * opaque body back. It is one entry point rather than three because a view that shows a layer
+     * without its mesh draws nothing while still turning the body translucent.
+     */
+    fun setMusclesVisible(on: Boolean) {
+        if (on) {
+            for (layer in MuscleLayer.entries) {
+                if (layer !in current.layers) toggleLayer(CharacterLayerId.of(layer))
+            }
+            toggleMeshes(true)
+        } else {
+            toggleMeshes(false)
+            for (layer in MuscleLayer.entries) {
+                if (layer in current.layers) toggleLayer(CharacterLayerId.of(layer))
+            }
+        }
+    }
+
     /** Hides or shows one instance without touching its layer; hiding the selected one drops the highlight. */
     fun setInstanceVisible(instance: MuscleInstanceId, visible: Boolean) {
         val next = current.withInstance(instance, visible)

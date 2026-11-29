@@ -4,8 +4,8 @@ import com.monkfitness.app.BuildConfig
 import com.monkfitness.app.anatomy.MuscleLayer
 
 /**
- * Build-time switch for the Filament character. Off in every checked-in configuration; a developer
- * or device-validation build turns it on with `-Pmonk.filamentCharacter=true`.
+ * Build-time switch for the Filament character. On in every checked-in configuration;
+ * `-Pmonk.filamentCharacter=false` builds the 2D renderer, which the legacy control run needs.
  */
 object CharacterFeature {
 
@@ -21,6 +21,17 @@ object CharacterFeature {
     fun muscleAssetLabel(layer: MuscleLayer): String = layer.name.lowercase(java.util.Locale.US)
 
     val isEnabled: Boolean get() = BuildConfig.FILAMENT_CHARACTER_ENABLED
+
+    /**
+     * Whether a viewport draws the live character instead of the 2D renderer: only the active view
+     * asks for it, the engine has to be compiled in, and a load that failed has to fall back rather
+     * than leave the slot it could not fill blank.
+     */
+    fun presentsLiveCharacter(
+        liveCharacter: Boolean,
+        unavailable: Boolean,
+        enabled: Boolean = isEnabled
+    ): Boolean = liveCharacter && enabled && !unavailable
 }
 
 /** Exactly one live animated character may exist per process; every other view renders 2D. */

@@ -14,9 +14,13 @@ internal interface EnvironmentTarget {
  * geometry is adopted anyway — the answer will not change, and re-asking every frame would turn a
  * static refusal into a per-frame cost — and is reported through [refused].
  */
-internal class EnvironmentSwitch(private val target: EnvironmentTarget) {
+internal class EnvironmentSwitch(
+    private val target: EnvironmentTarget,
+    /** The location already drawn when the switch is built; a rebuilt session passes its own. */
+    initial: CharacterEnvironment = CharacterEnvironment.DEFAULT
+) {
 
-    var environment: CharacterEnvironment = CharacterEnvironment.DEFAULT
+    var environment: CharacterEnvironment = initial
         private set
 
     /** Applies that changed at least one thing; a steady frame leaves it still. */

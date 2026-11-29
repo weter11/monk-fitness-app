@@ -83,7 +83,7 @@ private fun ExerciseVisualContent(
     if (skeletonAnimation != null) {
         // Only the active exercise view may own the live character; lists keep the 2D renderer.
         var characterUnavailable by remember(exercise.id) { mutableStateOf(false) }
-        if (liveCharacter && CharacterFeature.isEnabled && !characterUnavailable) {
+        if (CharacterFeature.presentsLiveCharacter(liveCharacter, characterUnavailable)) {
             CharacterStage(
                 animationId = exercise.animationId,
                 modifier = modifier.padding(imagePadding),

@@ -16,17 +16,36 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.monkfitness.app.R
 import com.monkfitness.app.animation.*
+import com.monkfitness.app.character.CharacterFeature
+import com.monkfitness.app.character.CharacterStage
+import com.monkfitness.app.poses.PoseConfig
 import com.monkfitness.app.render.SkeletonRenderer
 
 /**
  * The launch path for a validation pose: only the shared rendering pipeline, no workouts, execution,
- * timers or statistics. The pose is a frozen snapshot — no animation loop, no interpolation.
+ * timers or statistics. A validation builder ignores progress, so the figure is a frozen stance
+ * whichever renderer draws it.
  */
 @Composable
 fun ValidationPoseViewer(
     pose: ValidationPose,
     modifier: Modifier = Modifier
 ) {
+    // The engine draws this pose as well. A validation builder ignores progress, so the stage shows
+    // the same frozen stance the 2D renderer did, and a load that fails still falls back to it.
+    var unavailable by remember(pose.id) { mutableStateOf(false) }
+    if (CharacterFeature.isEnabled && !unavailable) {
+        CharacterStage(
+            poseConfig = PoseConfig(pose.builder, pose.alternating),
+            modifier = modifier.fillMaxSize(),
+            // A 320 dp diagnostic viewport has no room for the wardrobe strip, and this screen is an
+            // instrument: the body is what it exists to show.
+            controls = false,
+            onUnavailable = { unavailable = true }
+        )
+        return
+    }
+
     val metadata = pose.builder.metadata
     val definition = SkeletonDefinition.DEFAULT_ADULT
 

@@ -88,8 +88,11 @@ enum class CharacterEnvironment(
     override fun toString(): String = id
 
     companion object {
-        /** The location a session starts in: neutral, and the cheapest to draw. */
-        val DEFAULT: CharacterEnvironment = STUDIO
+        /**
+         * The location a session starts in. Enclosed, so the first frame shows a floor, walls and a
+         * warm key on the figure instead of a body floating in the clear colour.
+         */
+        val DEFAULT: CharacterEnvironment = TRAINING_LOFT
 
         fun of(id: String): CharacterEnvironment? = entries.firstOrNull { it.id == id }
     }

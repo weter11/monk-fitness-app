@@ -9,6 +9,10 @@ import org.junit.Test
  * The appearance guard: a change writes only the parts that moved, and a frame that asks for what is
  * already drawn writes nothing at all. That is the whole cost model of the wardrobe — the chips fire
  * on every tap, and a rebuilt session re-applies the look it already has.
+ *
+ * The axis tests start from the bare look on purpose: they are about which axis a change touches, and
+ * the shipped default is dressed, so a default start would hide the garment and tone behind "already
+ * worn". `theFirstApplyOfTheDefaultWritesNothing` is the one that reads the real start state.
  */
 class AppearanceSwitchTest {
 
@@ -46,6 +50,10 @@ class AppearanceSwitchTest {
         }
     }
 
+    /** A switch on the bare look, so each axis has somewhere to move to. */
+    private fun bareSwitch(recorder: AppearanceTarget): AppearanceSwitch =
+        AppearanceSwitch(recorder, Appearance())
+
     @Test
     fun theFirstApplyOfTheDefaultWritesNothing() {
         val recorder = Recorder()
@@ -61,7 +69,7 @@ class AppearanceSwitchTest {
     @Test
     fun aSteadyFrameWritesNothing() {
         val recorder = Recorder()
-        val switch = AppearanceSwitch(recorder)
+        val switch = bareSwitch(recorder)
         val look = Appearance(HairStyle.BOB_CUT, HairColor.AUBURN, ApparelSet.COMPRESSION_SET, SkinTone.OLIVE)
 
         assertTrue(switch.apply(look))
@@ -76,7 +84,7 @@ class AppearanceSwitchTest {
     @Test
     fun aColourChangeWritesTheHairAndNothingElse() {
         val recorder = Recorder()
-        val switch = AppearanceSwitch(recorder)
+        val switch = bareSwitch(recorder)
         switch.apply(Appearance(HairStyle.SHORT_CROP, HairColor.BRUNETTE, ApparelSet.COMPRESSION_SET, SkinTone.TAN))
 
         assertTrue(switch.apply(Appearance(HairStyle.SHORT_CROP, HairColor.BLONDE, ApparelSet.COMPRESSION_SET, SkinTone.TAN)))
@@ -89,7 +97,7 @@ class AppearanceSwitchTest {
     @Test
     fun aGarmentChangeWritesTheGarmentAndNothingElse() {
         val recorder = Recorder()
-        val switch = AppearanceSwitch(recorder)
+        val switch = bareSwitch(recorder)
         switch.apply(Appearance(HairStyle.HIGH_PONYTAIL, HairColor.BLACK, ApparelSet.NONE, SkinTone.FAIR))
 
         assertTrue(switch.apply(Appearance(HairStyle.HIGH_PONYTAIL, HairColor.BLACK, ApparelSet.COMPRESSION_SET, SkinTone.FAIR)))
@@ -103,7 +111,7 @@ class AppearanceSwitchTest {
     @Test
     fun aToneChangeWritesTheToneAndNothingElse() {
         val recorder = Recorder()
-        val switch = AppearanceSwitch(recorder)
+        val switch = bareSwitch(recorder)
         switch.apply(Appearance(apparel = ApparelSet.COMPRESSION_SET))
 
         assertTrue(switch.apply(Appearance(apparel = ApparelSet.COMPRESSION_SET).withSkin(SkinTone.DEEP)))
@@ -117,7 +125,7 @@ class AppearanceSwitchTest {
     @Test
     fun aRefusedPartIsAskedForOnceAndCostsNoTransition() {
         val recorder = Recorder(acceptsHair = { it == HairStyle.NONE })
-        val switch = AppearanceSwitch(recorder)
+        val switch = bareSwitch(recorder)
 
         assertFalse("a haircut the asset cannot draw is not a change", switch.apply(Appearance(HairStyle.BOB_CUT)))
         repeat(120) { switch.apply(Appearance(HairStyle.BOB_CUT)) }
@@ -131,7 +139,7 @@ class AppearanceSwitchTest {
     @Test
     fun aRefusedPartDoesNotStopTheOthers() {
         val recorder = Recorder(acceptsApparel = { it == ApparelSet.NONE })
-        val switch = AppearanceSwitch(recorder)
+        val switch = bareSwitch(recorder)
 
         assertTrue(
             "the hair still lands when the garment is refused",
@@ -145,14 +153,14 @@ class AppearanceSwitchTest {
     @Test
     fun aToggleOutAndBackIsTwoTransitionsAndTheFramesBetweenCostNothing() {
         val switch = AppearanceSwitch(Recorder())
-        val worn = Appearance(apparel = ApparelSet.COMPRESSION_SET)
+        val bare = Appearance.DEFAULT.withApparel(ApparelSet.NONE)
 
-        assertTrue(switch.apply(worn))
-        repeat(60) { switch.apply(worn) }
+        assertTrue("taking the default garment off is a change", switch.apply(bare))
+        repeat(60) { switch.apply(bare) }
         assertTrue(switch.apply(Appearance.DEFAULT))
         repeat(60) { switch.apply(Appearance.DEFAULT) }
 
         assertEquals(2, switch.transitions)
-        assertEquals("on writes once, off writes once", 2, switch.apparelWrites)
+        assertEquals("off writes once, on writes once", 2, switch.apparelWrites)
     }
 }

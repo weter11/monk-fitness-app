@@ -20,9 +20,13 @@ internal interface AppearanceTarget {
  * adopted anyway — the mesh is not there, and re-asking every frame would be a per-frame cost for a
  * static answer — and is reported through [refused] for the readout.
  */
-internal class AppearanceSwitch(private val target: AppearanceTarget) {
+internal class AppearanceSwitch(
+    private val target: AppearanceTarget,
+    /** The look already drawn when the switch is built; a rebuilt session passes its own look. */
+    initial: Appearance = Appearance.DEFAULT
+) {
 
-    var appearance: Appearance = Appearance.DEFAULT
+    var appearance: Appearance = initial
         private set
 
     /** Applies that changed at least one part; a steady frame leaves it still. */
