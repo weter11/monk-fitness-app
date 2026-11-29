@@ -1737,7 +1737,9 @@ figure, and whether the sportswear blends enough to see a section behind it, are
 
 ## 15. Stage 1 — one stage, a bigger viewport, and fullscreen
 
-Not yet run on the handset. What this build is meant to answer, and how to read it:
+Run on the handset on 2026-11-29 (moto edge 50 ultra, Adreno 735, debug APK sha256
+`c3ee99cfe97d4129f34b0e46d0739f1af2586d178b41c07c94148fae8edd1533`, built with
+`-Pmonk.filamentCharacter=true`) — see the result block after the table. What each row means:
 
 | Check | Reading |
 | --- | --- |
@@ -1750,6 +1752,20 @@ Not yet run on the handset. What this build is meant to answer, and how to read 
 | A backgrounded surface frees its chain | home then return: no crash, `frames` resumes on the same PID, and the readout does not report a stale `hasSurface` |
 | Thirty in-session swaps | `am start --activity-single-top -n com.monkfitness.app/.character.CharacterDiagnosticsActivity --es action presetSequence --es instance 30`: one `presetSequence step=n of=30 preset=… rig=…` line per step in `logcat -s CharacterDevice`, the `rig=` pair alternates between **two** ids and never grows (two cached bodies, so the body is not reloaded), `frames` keeps advancing, the PID never changes, and `dumpsys activity exit-info com.monkfitness.app` gains no `APP CRASH(NATIVE)` timestamp |
 | Fifteen `am start` swaps | `--activity-single-top --es action preset --es instance female_athletic` and `…male_athletic` ×15, issued back to back: same PID, no exit-info entry, and `dumpsys meminfo com.monkfitness.app` reads the same total before and after (no growing per-swap native heap) |
+
+**Result, 2026-11-29.** The two sequences above, on the APK named at the top of this section:
+
+| Backend | Body switches | PID | `APP CRASH(NATIVE)` in exit-info | Graphics / native heap (KB) |
+| --- | --- | --- | --- | --- |
+| Vulkan (`AUTO`) | 30 `presetSequence` + 35 `am start` = 64 `show preset=` lines | 19423 start to force-stop | 9 before, 9 after; the newest record is the run's own `FORCE STOP` | 209 008 → 210 860 / 67 142 → 62 912 |
+| OpenGL (`--es backend OPENGL`, fresh process) | 15 `am start` | 20 661 start to force-stop | none added | 106 852 → 111 336 / 70 760 |
+
+Every `show preset=` line reads `cached=2`, and each process logged exactly two `load preset=` lines
+(`rig=1` male at `frames=0`, `rig=2` female on its first request) — so 79 body switches were served by
+four loads, two per process. `frames` ran 59 fps throughout, PSS oscillated 380–450 MB with no trend
+across the run (+37 MB mid-run, back below the baseline after ten more swaps), and no `SIGSEGV`,
+`use-after-free` or `F DEBUG` line appeared. The tick and fullscreen rows above were **not** re-run in
+this window; they were validated by the previous increment.
 
 **What the JVM covers instead.** `StageCommandQueueTest` drives the hand-off the controls use (a drain
 empties the queue, the newest value of a field wins, one call is never seen half-applied, twenty
