@@ -1263,6 +1263,8 @@
     <string name="character_debug_highlight_manual">вручну</string>
     <string name="character_debug_preset_male">чоловічий</string>
     <string name="character_debug_preset_female">жіночий</string>
+    <string name="character_fullscreen_enter">Повний екран</string>
+    <string name="character_fullscreen_exit">Вийти з повноекранного режиму</string>
     <string name="character_debug_morph_mass">маса</string>
     <string name="character_debug_morph_fat">жир</string>
     <string name="character_debug_morph_build">тілобудова</string>

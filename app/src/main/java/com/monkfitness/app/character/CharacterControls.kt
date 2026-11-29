@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,13 +27,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * The controls the live viewport carries by default: the body, the haircut and its colour, the tone,
- * the garment, the room, and the X-ray muscle layer — one strip over the lower edge of the frame.
+ * The live viewport's controls: one state pill over the lower edge of the frame, and the secondary
+ * controls — body, camera, layers, look and room — folded behind it.
  *
- * It is deliberately not the debug overlay: no readout, no per-head table, no sliders — three rows of
- * chips a thumb can reach while the exercise animates, and a header that folds the strip away. The
- * labels are the presets' own ids, the same vocabulary the readout prints, so what the screen offers
- * and what the telemetry says the session draws cannot drift into two names for one thing.
+ * The card's viewport is the exercise, so nothing but the pill, one layer switch and the expand
+ * button sits over it until the user asks for more. The fullscreen viewport has the height to keep the
+ * whole bar open, and does. Labels are the presets' own ids, the vocabulary the telemetry line prints,
+ * so the screen and the readout cannot drift into two names for one thing.
  */
 @Composable
 internal fun CharacterControlStrip(
@@ -40,25 +41,29 @@ internal fun CharacterControlStrip(
     preset: CharacterPreset,
     appearance: Appearance,
     environment: CharacterEnvironment,
+    camera: CameraPreset,
+    paused: Boolean,
     state: CharacterControlsState,
+    fullscreen: Boolean,
     onPreset: (CharacterPreset) -> Unit,
     onHairStyle: (HairStyle) -> Unit,
     onHairColor: (HairColor) -> Unit,
     onSkin: (SkinTone) -> Unit,
     onApparel: (ApparelSet) -> Unit,
     onEnvironment: (CharacterEnvironment) -> Unit,
+    onCamera: (CameraPreset) -> Unit,
+    onTogglePause: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(state.expanded) }
     val layers = session.layers
     var showsMuscles by remember(session) { mutableStateOf(layers.selection.showsAnyLayer) }
     DisposableEffect(session) {
         onDispose(layers.observeSelection { showsMuscles = layers.selection.showsAnyLayer })
     }
-    // Tokens, not copy: the header repeats the ids the readout prints, so nothing here needs a
-    // translation that could disagree with the telemetry line beside it.
-    val summary = "${if (expanded) "\u25BE" else "\u25B8"} ${preset.label} · ${appearance.hairStyle.id}" +
-        " · ${appearance.apparel.id} · ${appearance.skinTone.id} · ${environment.id}"
+    // A fullscreen viewport has room for the whole bar; the card shows it only when asked for.
+    val open = fullscreen || state.expanded
+    val summary = "${if (open) "\u25BE" else "\u25B8"} ${preset.label} · ${camera.id}" +
+        " · ${appearance.hairStyle.id} · ${appearance.apparel.id} · ${environment.id}"
 
     Column(
         modifier = modifier
@@ -67,33 +72,50 @@ internal fun CharacterControlStrip(
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = state.toggle() },
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = summary,
                 color = Color(0xFFB4C8DC),
                 fontSize = 10.sp,
                 maxLines = 1,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 32.dp)
+                    .clickable(enabled = !fullscreen) { state.toggle() }
+                    .padding(vertical = 8.dp)
             )
+            // The one control worth one tap from the card: hide the body and show the muscles, or back.
+            // Offered only when the build has a layer to reveal, because the switch alone would just
+            // make the body translucent over nothing.
+            if (CharacterFeature.isEnabled) {
+                StripChip(if (showsMuscles) "muscles" else "skin", selected = showsMuscles) {
+                    layers.setMusclesVisible(!showsMuscles)
+                }
+            }
+            StripChip(if (paused) "play" else "pause", selected = paused, onClick = onTogglePause)
         }
-        if (!expanded) return@Column
+        if (!open) return@Column
 
         ChipRow {
             CharacterPreset.entries.forEach { candidate ->
                 StripChip(candidate.label, candidate == preset) { onPreset(candidate) }
             }
-            CharacterEnvironment.entries.forEach { candidate ->
-                StripChip(candidate.id, candidate == environment) { onEnvironment(candidate) }
+            CameraPreset.entries.forEach { candidate ->
+                StripChip(candidate.id, candidate == camera) { onCamera(candidate) }
             }
         }
         ChipRow {
+            CharacterEnvironment.entries.forEach { candidate ->
+                StripChip(candidate.id, candidate == environment) { onEnvironment(candidate) }
+            }
             HairStyle.entries.forEach { style ->
                 StripChip(style.id, style == appearance.hairStyle) { onHairStyle(style) }
             }
+        }
+        ChipRow {
             HairColor.entries.forEach { colour ->
                 StripChip(
                     label = colour.id,
@@ -105,19 +127,11 @@ internal fun CharacterControlStrip(
                     )
                 ) { onHairColor(colour) }
             }
-        }
-        ChipRow {
             SkinTone.entries.forEach { tone ->
                 StripChip(tone.id, tone == appearance.skinTone) { onSkin(tone) }
             }
             ApparelSet.entries.forEach { set ->
                 StripChip(set.id, set == appearance.apparel) { onApparel(set) }
-            }
-            // A build without the muscle layers draws none, so the switch would only make the body
-            // translucent over nothing; it is offered exactly when there is a layer to reveal.
-            if (CharacterFeature.isEnabled) {
-                StripChip("skin", !showsMuscles) { layers.setMusclesVisible(false) }
-                StripChip("muscles", showsMuscles) { layers.setMusclesVisible(true) }
             }
         }
     }

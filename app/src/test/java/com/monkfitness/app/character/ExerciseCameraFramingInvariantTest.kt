@@ -342,6 +342,43 @@ class ExerciseCameraFramingInvariantTest {
         )
     }
 
+    /**
+     * The 4:3 hero viewport's composition: the athlete fills roughly three quarters of the frame and
+     * touches no edge, standing, bent over, kneeling or on the floor.
+     *
+     * The card grew from a 225 dp strip to a 4:3 box 320–380 dp tall, so the fit is re-derived for the
+     * new aspect rather than inherited: the fill is the envelope's own margin, and a framing that
+     * inherited the old distance would read as a figure in the middle of an empty frame.
+     */
+    @Test
+    fun theFourByThreeHeroDrawsTheAthleteAtThreeQuartersOfTheFrame() {
+        val measured = LinkedHashMap<String, Float>()
+        for (id in HERO_CORPUS) {
+            val config = config(id)
+            val view = framer.frame(config.builder, config.alternating, HERO_ASPECT)
+            val bounds = boundsThrough(id, HERO_ASPECT, view)
+            val fill = bounds.maxOf { abs(it) }
+            measured[id] = fill
+            assertTrue(
+                "$id: the athlete's joints sit at $fill of the 4:3 frame, which reads as a figure in " +
+                    "the middle of an empty box",
+                fill > MINIMUM_FILL
+            )
+            assertTrue("$id: the athlete touches the edge ($fill)", fill <= CONTAINMENT)
+        }
+        // The joint lattice is inside the body the fit is measured on, so the composed silhouette is
+        // the envelope's fill rather than the joints'; that margin is the number the viewport was
+        // enlarged for.
+        val envelopeFill = 1f / ExerciseCameraFramer3D.Settings().paddingFactor
+        assertTrue(
+            "the measured body (joints grown by the 0.12 m envelope) must fill 75-80% of the limiting " +
+                "axis of the 4:3 hero; it fills $envelopeFill",
+            envelopeFill in HERO_ENVELOPE_FILL
+        )
+        // The measured ledger, so a device run and this gate quote the same numbers.
+        println("hero joints @ 4:3 = $measured; envelope = $envelopeFill")
+    }
+
     private fun config(id: String) = PoseRegistry.getPoseConfig(id) ?: error("no pose registered for $id")
 
     private fun assertBits(label: String, expected: Float, actual: Float) {
@@ -377,5 +414,20 @@ class ExerciseCameraFramingInvariantTest {
 
         /** The poses whose rep travels far enough that a per-phase fit would visibly move. */
         val MOVING_CORPUS = listOf("squat_standard", "pushup_standard", "row_standard", "birddog_reps")
+
+        /** The hero card's aspect, and the framing composition the 4:3 box was sized for. */
+        const val HERO_ASPECT = 4f / 3f
+
+        /** The body-and-envelope fill the 4:3 hero is composed for. */
+        val HERO_ENVELOPE_FILL = 0.75f..0.80f
+
+        /**
+         * Standing, hinged, kneeling, on one hand and on the floor: one per support family, so a
+         * composition that only suits an upright figure fails here.
+         */
+        val HERO_CORPUS = listOf(
+            "squat_standard", "row_standard", "ninety_ninety_hips", "birddog_reps",
+            "pushup_standard", "plank_standard", "glute_bridge_standard", "superman_prone"
+        )
     }
 }

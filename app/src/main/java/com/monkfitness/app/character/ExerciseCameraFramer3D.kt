@@ -71,9 +71,22 @@ class ExerciseCameraFramer3D(
     data class Settings(
         val samples: Int = 32,
         val bodyEnvelopeMetres: Float = 0.12f,
-        val paddingFactor: Float = 1.13f,
+        /**
+         * How far past the exact fitting distance the camera is pulled back. `1.26` leaves the
+         * subject at `0.79` of the limiting axis: the 4:3 hero viewport reads as a body filling the
+         * frame, where `1.13` (the previous value) left a fifth of the height as margin on a surface
+         * that is only 320–380 dp tall. Containment is unaffected — the fit is solved per point, so a
+         * wider margin is a smaller subject and never a clipped one.
+         */
+        val paddingFactor: Float = 1.26f,
         val fovVerticalDegrees: Float = 45f,
-        val minimumDistanceMetres: Float = 0.5f
+        val minimumDistanceMetres: Float = 0.5f,
+        /**
+         * Where the aim point sits inside the measured envelope's vertical extent, `0.5` being its
+         * centre. Left centred on purpose: any lift trades foot clearance for headroom, and the
+         * corpus plants hands 86.5 mm below the floor plane, so the margin has to stay symmetric.
+         */
+        val verticalTargetFraction: Float = 0.5f
     )
 
     /** The sweep's own pipeline, built per measurement; the renderer's is never touched. */
@@ -86,11 +99,16 @@ class ExerciseCameraFramer3D(
 
     /**
      * The view [builder] is shot with on a surface of [aspect] (`width / height`): the authored
-     * viewpoint, aimed at the centre of the motion's projected extents, far enough out that the
-     * envelope's nearest and farthest points alike stay inside the frustum, then pulled back by
-     * [Settings.paddingFactor].
+     * viewpoint rotated by [camera]'s preset, aimed at the centre of the motion's projected extents,
+     * far enough out that the envelope's nearest and farthest points alike stay inside the frustum,
+     * then pulled back by [Settings.paddingFactor].
      */
-    fun frame(builder: PoseBuilder, alternating: Boolean, aspect: Float): CameraView3D {
+    fun frame(
+        builder: PoseBuilder,
+        alternating: Boolean,
+        aspect: Float,
+        camera: CameraPreset = CameraPreset.DEFAULT
+    ): CameraView3D {
         val safeAspect = if (aspect.isFinite() && aspect > 0f) aspect else 1f
 
         val declaration = builder.metadata.camera
@@ -98,7 +116,7 @@ class ExerciseCameraFramer3D(
         // definition, which would shoot the figure dead-on at eye level — so the runtime's own
         // default 3/4 view stands in for it.
         val unset = declaration.defaultYaw == 0f && declaration.defaultPitch == 0f
-        val yaw = if (unset) CameraDefinition.DEFAULT.defaultYaw else declaration.defaultYaw
+        val yaw = camera.yawRadians(CameraPreset.authoredYaw(declaration))
         val pitch = if (unset) CameraDefinition.DEFAULT.defaultPitch else declaration.defaultPitch
 
         // The basis `animation.Camera.project` implies: `right` is its screen x, `up` its screen y,
@@ -163,9 +181,10 @@ class ExerciseCameraFramer3D(
         }
 
         val distance = max(needed * settings.paddingFactor, settings.minimumDistanceMetres)
-        val targetX = right.x * midR + up.x * midU + towards.x * midD
-        val targetY = right.y * midR + up.y * midU + towards.y * midD
-        val targetZ = right.z * midR + up.z * midU + towards.z * midD
+        val targetU = minU + (maxU - minU) * settings.verticalTargetFraction
+        val targetX = right.x * midR + up.x * targetU + towards.x * midD
+        val targetY = right.y * midR + up.y * targetU + towards.y * midD
+        val targetZ = right.z * midR + up.z * targetU + towards.z * midD
 
         return CameraView3D(
             eyeX = targetX - towards.x * distance,
@@ -182,8 +201,14 @@ class ExerciseCameraFramer3D(
     }
 
     /** [frame] for a surface of [width] x [height] pixels. */
-    fun frame(builder: PoseBuilder, alternating: Boolean, width: Int, height: Int): CameraView3D =
-        frame(builder, alternating, if (height > 0) width.toFloat() / height else 1f)
+    fun frame(
+        builder: PoseBuilder,
+        alternating: Boolean,
+        width: Int,
+        height: Int,
+        camera: CameraPreset = CameraPreset.DEFAULT
+    ): CameraView3D =
+        frame(builder, alternating, if (height > 0) width.toFloat() / height else 1f, camera)
 
     /**
      * Plays [builder]'s whole motion, recording every joint in asset metres. The pipeline is

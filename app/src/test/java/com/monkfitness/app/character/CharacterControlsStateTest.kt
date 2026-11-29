@@ -33,4 +33,34 @@ class CharacterControlsStateTest {
         assertFalse(active.expanded)
         assertTrue("a second viewport opens with its own strip in reach", preview.expanded)
     }
+
+    @Test
+    fun enteringFullscreenOpensTheStripAndLeavingItKeepsTheUsersChoice() {
+        val card = CharacterControlsState(expanded = false)
+        card.onFullscreenChange(false)
+        assertFalse("a strip the user folded on the card stays folded", card.expanded)
+
+        card.toggle()
+        assertTrue("the user may open the folded card strip", card.expanded)
+
+        card.onFullscreenChange(true)
+        assertTrue("fullscreen has the height, so entering it opens the strip", card.expanded)
+
+        card.onFullscreenChange(false)
+        assertTrue("leaving fullscreen must not fold a strip the user opened", card.expanded)
+    }
+
+    @Test
+    fun aStripFoldedInTheOverlayStaysFoldedOnTheCard() {
+        val card = CharacterControlsState(expanded = false)
+        card.onFullscreenChange(true)
+        card.toggle()
+        assertFalse("the user may fold the strip in the overlay", card.expanded)
+
+        card.onFullscreenChange(false)
+        assertFalse("leaving fullscreen must not re-open a strip the user folded", card.expanded)
+
+        card.onFullscreenChange(true)
+        assertTrue("a second entry still opens it", card.expanded)
+    }
 }

@@ -1734,3 +1734,52 @@ sections drawn at the reference stance, the opaque body back on the way out, and
 steady calls. `EnvironmentSwitchTest` requires the opening location's own geometry to carry a
 downward-facing ceiling above 2.4 m. None of it is a screenshot: whether the strip is legible over a live
 figure, and whether the sportswear blends enough to see a section behind it, are the rows above.
+
+## 15. Stage 1 — one stage, a bigger viewport, and fullscreen
+
+Run on the handset on 2026-11-29 (moto edge 50 ultra, Adreno 735, debug APK sha256
+`c3ee99cfe97d4129f34b0e46d0739f1af2586d178b41c07c94148fae8edd1533`, built with
+`-Pmonk.filamentCharacter=true`) — see the result block after the table. What each row means:
+
+| Check | Reading |
+| --- | --- |
+| Twenty gender toggles | `male`/`female` ×20 in the expanded strip: the figure swaps every time, `frames` never freezes, the PID does not change and `dumpsys activity exit-info com.monkfitness.app` gains no `APP CRASH(NATIVE)` timestamp. A crash on the **second** toggle is the defect this change exists for; repeat the sequence at least twice, because the old failure was not deterministic on the first |
+| One engine, one scene | the readout's `frames` keeps advancing across a body switch with no restart to zero, and the backend line never re-prints `attempts` — an engine rebuilt inside a switch is the defect returning under a different name |
+| Exercise switches do not reload the body | stepping between two exercises (both with the live stage) keeps the same camera distance for the same aspect and the same `frames` counter; only the pose changes |
+| Fullscreen is the same surface | the expand button (top-right, 48 dp) opens a full-bleed viewport with the whole control bar, and the camera orbit, the rep phase and the body survive the move. A black frame, a re-framed camera or a re-solved atlas is a rebuilt stage, not a moved one. Exit with the same button **and** with system back: both return to the card with the scroll position kept |
+| The card is not cramped | the viewport keeps the card's full width — 4:3 of it where that fits, never shorter than 320 dp and never taller than 380 dp (320 dp on a 411 dp-wide phone), so the height rather than the width gives way; on a standing exercise the figure reads as a body, not as a strip, and no hand or foot touches the frame edge in a standing, seated or floor exercise |
+| Pause holds, it does not drop | the `pause` chip freezes the pose while a resize, a camera preset and a body switch still land; `play` resumes from where it held |
+| A backgrounded surface frees its chain | home then return: no crash, `frames` resumes on the same PID, and the readout does not report a stale `hasSurface` |
+| Thirty in-session swaps | `am start --activity-single-top -n com.monkfitness.app/.character.CharacterDiagnosticsActivity --es action presetSequence --es instance 30`: one `presetSequence step=n of=30 preset=… rig=…` line per step in `logcat -s CharacterDevice`, the `rig=` pair alternates between **two** ids and never grows (two cached bodies, so the body is not reloaded), `frames` keeps advancing, the PID never changes, and `dumpsys activity exit-info com.monkfitness.app` gains no `APP CRASH(NATIVE)` timestamp |
+| Fifteen `am start` swaps | `--activity-single-top --es action preset --es instance female_athletic` and `…male_athletic` ×15, issued back to back: same PID, no exit-info entry, and `dumpsys meminfo com.monkfitness.app` reads the same total before and after (no growing per-swap native heap) |
+
+**Result, 2026-11-29.** The two sequences above, on the APK named at the top of this section:
+
+| Backend | Body switches | PID | `APP CRASH(NATIVE)` in exit-info | Graphics / native heap (KB) |
+| --- | --- | --- | --- | --- |
+| Vulkan (`AUTO`) | 30 `presetSequence` + 35 `am start` = 64 `show preset=` lines | 19423 start to force-stop | 9 before, 9 after; the newest record is the run's own `FORCE STOP` | 209 008 → 210 860 / 67 142 → 62 912 |
+| OpenGL (`--es backend OPENGL`, fresh process) | 15 `am start` | 20 661 start to force-stop | none added | 106 852 → 111 336 / 70 760 |
+| Vulkan, muscle layer drawn (`--es action meshes`, `mesh=66/66 solved=true`) | 20 `presetSequence` | 26 705 throughout | none added | 209 124, flat across the run |
+
+Every `show preset=` line reads `cached=2`, and each process logged exactly two `load preset=` lines
+(`rig=1` male at `frames=0`, `rig=2` female on its first request) — so 99 body switches were served by
+six loads, two per process. `frames` ran 59 fps throughout, PSS oscillated 380–460 MB with no trend
+across the run (+37 MB mid-run, back below the baseline after ten more swaps), and no `SIGSEGV`,
+`use-after-free` or `F DEBUG` line appeared. The tick and fullscreen rows above were **not** re-run in
+this window; they were validated by the previous increment.
+
+**What the JVM covers instead.** `StageCommandQueueTest` drives the hand-off the controls use (a drain
+empties the queue, the newest value of a field wins, one call is never seen half-applied, twenty
+toggles reach twenty frames in order, four threads storming it lose nothing). `StageRigSwitchStressTest`
+drives the production `RigGenerations` ledger and the queue in the session's order over twenty
+`male`/`female` toggles with state switches in between: one engine, one scene and **two** bodies for
+twenty-one toggles, a swap that detaches one and attaches the other and frees neither, every cached
+body freed exactly once at session close in the scene→stages→asset→loader order, a repeat free refused,
+a preset that is already live not rebuilt — and, by reading `CharacterSession.kt`, that the swap path
+never disposes a body, that the chain is taken *after* the frame's own work and immediately before
+`renderer.beginFrame`, and that the field is cleared before `destroySwapChain`.
+`HeroFullscreenTest` asserts the two layouts are mutually exclusive, that system back belongs to the
+overlay, that the full bar belongs to the overlay, and — by reading `ExerciseScreen.kt` — that both
+layouts invoke **one** `movableContentOf` slot. `ExerciseCameraFramingInvariantTest` measures the 4:3
+framing. None of it is a screenshot: whether a reparented `TextureView` blinks, and whether thirty
+swaps survive on the Adreno 735, are the rows above.

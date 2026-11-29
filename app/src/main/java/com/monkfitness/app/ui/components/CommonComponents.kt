@@ -129,28 +129,69 @@ fun ExerciseThumbnail(
     }
 }
 
+/**
+ * The hero's height for a [width]-wide container: 4:3 of it, floored at 320 dp so a phone can read the
+ * body and capped at 380 dp so a wide screen gets a card rather than a wall. Both bounds move the
+ * height alone — the card keeps its full width instead of narrowing to hold the ratio.
+ */
+fun exerciseHeroHeight(width: Dp): Dp = (width * 0.75f).coerceIn(320.dp, 380.dp)
+
 @Composable
 fun ExerciseHeroMedia(
     exercise: Exercise,
     modifier: Modifier = Modifier,
-    height: Dp = 180.dp,
-    liveCharacter: Boolean = false
+    /** A caller that owns the height (a measured preview) pins it; null measures the width it is given. */
+    height: Dp? = null,
+    liveCharacter: Boolean = false,
+    /** The live stage this viewport draws, when the caller owns one; it replaces the 2D preview. */
+    stage: (@Composable (Modifier) -> Unit)? = null
+) {
+    if (height != null) {
+        HeroCard(exercise, modifier.fillMaxWidth().height(height), liveCharacter, stage)
+    } else {
+        // Measured rather than expressed in the modifier chain: `aspectRatio` before `heightIn` leaves
+        // both bounds inert, and `heightIn` before it narrows the card instead of capping the height.
+        BoxWithConstraints(modifier.fillMaxWidth()) {
+            HeroCard(exercise, Modifier.fillMaxWidth().height(exerciseHeroHeight(maxWidth)), liveCharacter, stage)
+        }
+    }
+}
+
+@Composable
+private fun HeroCard(
+    exercise: Exercise,
+    modifier: Modifier,
+    liveCharacter: Boolean,
+    stage: (@Composable (Modifier) -> Unit)?
 ) {
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .height(height)
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
     ) {
-        ExerciseVisualContent(
-            exercise = exercise,
-            modifier = Modifier.fillMaxSize(),
-            imagePadding = 16.dp,
-            liveCharacter = liveCharacter
-        )
+        if (stage != null) {
+            stage(Modifier.fillMaxSize())
+        } else {
+            ExerciseVisualContent(
+                exercise = exercise,
+                modifier = Modifier.fillMaxSize(),
+                imagePadding = 16.dp,
+                liveCharacter = liveCharacter
+            )
+        }
     }
+}
+
+/** The 2D motion a viewport draws when the live character cannot start, so its slot is never blank. */
+@Composable
+fun ExerciseMotionFallback(exercise: Exercise, modifier: Modifier = Modifier) {
+    ExerciseVisualContent(
+        exercise = exercise,
+        modifier = modifier,
+        imagePadding = 16.dp,
+        liveCharacter = false
+    )
 }
 
 @Composable

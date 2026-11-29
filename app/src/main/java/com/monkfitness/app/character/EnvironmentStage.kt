@@ -333,6 +333,7 @@ internal class EnvironmentStage(
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        scene.indirectLight = null
         releaseBuilt()
         for (index in 0 until LIGHT_COUNT) {
             if (lights[index] == 0) continue
@@ -349,9 +350,11 @@ internal class EnvironmentStage(
             for (part in entry.parts) {
                 if (part.shown) scene.remove(part.entity)
                 part.shown = false
+                // The renderable is what references the two buffers, so it dies first: a buffer freed
+                // under a live renderable is a handle the next frame still reads.
+                if (part.entity != 0) engine.destroyEntity(part.entity)
                 engine.destroyVertexBuffer(part.vertexBuffer)
                 engine.destroyIndexBuffer(part.indexBuffer)
-                if (part.entity != 0) engine.destroyEntity(part.entity)
             }
             engine.destroyIndirectLight(entry.indirect)
         }

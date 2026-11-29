@@ -63,6 +63,8 @@ internal class AppearanceStage(
 
     private var prepared = false
     private var destroyed = false
+    /** Whether this rig's parts are in the scene; a cached body's wardrobe stays out of it. */
+    private var attached = true
     private var morphology: Morphology = Morphology.NEUTRAL
     private var morphWeights: FloatArray? = null
 
@@ -525,18 +527,44 @@ internal class AppearanceStage(
 
     private fun setShown(part: Part, show: Boolean) {
         if (part.shown == show) return
-        if (show) scene.addEntity(part.entity) else scene.remove(part.entity)
         part.shown = show
+        // A detached rig remembers what it wants drawn and writes nothing to the scene it is not in.
+        if (!attached) return
+        if (show) scene.addEntity(part.entity) else scene.remove(part.entity)
         visibilityChanges++
     }
 
+    /**
+     * Takes every part this rig shows out of the scene without changing what it wants drawn, so a
+     * cached body neither appears beside the live one nor loses the look it was wearing.
+     */
+    fun detach() {
+        if (destroyed || !attached) return
+        for (part in parts) if (part.shown) scene.remove(part.entity)
+        attached = false
+    }
+
+    /** Puts the parts back exactly as they were left, and nothing else. */
+    fun attach() {
+        if (destroyed || attached) return
+        for (part in parts) if (part.shown) scene.addEntity(part.entity)
+        attached = true
+    }
+
+    /**
+     * Frees the wardrobe: the parts leave the scene, their renderables go, and only then the buffers
+     * those renderables were drawn from.
+     *
+     * [morphBuffers] is the sole owner of the morph target buffers. A part holds the same object, so
+     * freeing it per part as well destroys one handle twice — a `use-after-free of Handle` panic on
+     * the second call, not a leak to be tidy about.
+     */
     fun destroy() {
         if (destroyed) return
         destroyed = true
         for (part in parts) {
-            if (part.shown) scene.remove(part.entity)
+            if (part.shown && attached) scene.remove(part.entity)
             part.shown = false
-            part.morph?.let { engine.destroyMorphTargetBuffer(it) }
             part.morph = null
             if (part.entity != 0) engine.destroyEntity(part.entity)
         }
