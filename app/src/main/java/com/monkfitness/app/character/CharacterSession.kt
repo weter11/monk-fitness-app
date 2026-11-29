@@ -102,6 +102,12 @@ class CharacterSession(
     private var muscleError: String? = null
     private var skinSurface: SkinSurfaceSwitch? = null
     private var skinMaterial: SkinMaterialSurface? = null
+    private var appearanceStage: AppearanceStage? = null
+    private var appearanceSwitch: AppearanceSwitch? = null
+    private var appearance: Appearance = Appearance.DEFAULT
+    private var appearanceError: String? = null
+    /** The body's own joint names, in palette order: the contract hair and cloth are skinned to. */
+    private var bodyJointNames: List<String> = emptyList()
     private var skinMode: SkinMode = SkinMode.OPAQUE
     private var morphWeights: MorphWeightSet? = null
     private var anatomyError: String? = null
@@ -214,6 +220,7 @@ class CharacterSession(
             scene.addEntities(loaded.entities)
 
             val rig = GltfRig.parse(bytes)
+            bodyJointNames = rig.jointNodes.map { rig.nodes[it].name }
             val boneByJoint = MonkJointResolver.resolve(rig)
             val mapper = PoseRetargeter(rig, boneByJoint, BoneMap.basis, definition)
             retargeter = mapper
@@ -244,6 +251,7 @@ class CharacterSession(
 
             applyMorphology(morphology)
             prepareSkinSurface()
+            prepareAppearance()
             prepareAnatomy(instance)
             null
         } catch (error: Throwable) {
@@ -281,6 +289,8 @@ class CharacterSession(
             weights.copyInto(morphUpload)
             renderableManager.setMorphWeights(renderable, morphUpload, 0)
         }
+        // The garment is swept outside the body at zero weights, so it takes the same weights.
+        appearanceStage?.setMorphology(next)
         return true
     }
 
@@ -294,6 +304,48 @@ class CharacterSession(
         skinSurface = SkinSurfaceSwitch(surface)
         skinMaterial = surface
         surface.prepare()
+    }
+
+    /**
+     * Moves the wardrobe to [next]. The switch reads which of the four axes moved and writes only
+     * those, so a colour change cannot rewrite the garment and a steady frame writes nothing.
+     */
+    fun setAppearance(next: Appearance) {
+        appearance = next
+        appearanceSwitch?.apply(next)
+    }
+
+    /** The appearance this session draws; a caller that has not set one reads the default. */
+    val appearanceSettings: Appearance get() = appearance
+
+    /**
+     * Loads the preset's appearance asset — the eyes, the haircuts and the garment — and applies the
+     * look the caller has already asked for. A broken asset is reported and the body still draws: the
+     * wardrobe is an overlay, and its absence is not a character failure.
+     */
+    private fun prepareAppearance() {
+        try {
+            val bytes = context.assets.open(preset.appearanceAssetPath).use { it.readBytes() }
+            val asset = AppearanceAsset.read(bytes)
+            val stage = AppearanceStage(engine, scene, materialProvider, asset, bodyJointNames)
+            val failure = stage.prepare()
+            if (failure != null) {
+                appearanceError = failure
+                return
+            }
+            appearanceStage = stage
+            stage.setMorphology(morphology)
+            stage.applyXray(layers.selection.skinMode())
+            val switch = AppearanceSwitch(object : AppearanceTarget {
+                override fun applyHair(style: HairStyle, color: HairColor): Boolean = stage.applyHair(style, color)
+                override fun applyApparel(set: ApparelSet): Boolean = stage.applyApparel(set)
+                override fun applySkin(tone: SkinTone): Boolean = skinMaterial?.applyTone(tone) ?: false
+            })
+            appearanceSwitch = switch
+            switch.apply(appearance)
+        } catch (error: Throwable) {
+            appearanceError = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+        }
     }
 
     /**
@@ -630,6 +682,10 @@ class CharacterSession(
         skinSurface = null
         skinMaterial?.destroy()
         skinMaterial = null
+        // Before the provider and the engine: every instance and buffer this stage built is its own.
+        appearanceSwitch = null
+        appearanceStage?.destroy()
+        appearanceStage = null
         // Before the asset and the provider that own this layer's material: the tube instance was made
         // by the provider and, on the fallback path, copied an instance the asset is about to free.
         tubeMesh?.destroy()
@@ -705,6 +761,23 @@ class CharacterSession(
             muscleSelectedInstance = selectionGate.selected?.let { "${it.muscleId}:${it.side.name}" },
             skinMode = skinMode.name.lowercase(java.util.Locale.US),
             skinError = skinMaterial?.refusal,
+            hairStyle = appearance.hairStyle.id,
+            hairColor = appearance.hairColor.id,
+            apparel = appearance.apparel.id,
+            skinTone = appearance.skinTone.id,
+            apparelDraw = (appearanceStage?.drawState ?: ApparelDraw.HIDDEN).name.lowercase(java.util.Locale.US),
+            skinToneError = skinMaterial?.toneRefusal,
+            appearanceError = listOfNotNull(
+                appearanceError,
+                appearanceStage?.failure,
+                appearanceStage?.xrayRefusal,
+                appearanceStage?.refusal,
+                appearanceStage?.degraded?.takeIf { it.isNotEmpty() }
+                    ?.let { "the provider has no ${it.joinToString("/")} permutation" }
+            ).joinToString("; ").ifEmpty { null },
+            appearanceWrites = appearanceSwitch?.let { it.hairWrites + it.apparelWrites + it.skinWrites } ?: 0,
+            appearanceLive = appearanceStage?.liveParts ?: 0,
+            appearanceBones = appearanceStage?.boneUploads ?: 0,
             frameStages = stageTimings.readings()
         )
         lastDiagnostics = diagnostics
@@ -750,6 +823,8 @@ class CharacterSession(
         // A steady frame asks for the mode it already draws and writes nothing; only a toggle lands.
         skinSurface?.apply(layers.selection.skinMode())
         skinMode = skinSurface?.mode ?: SkinMode.OPAQUE
+        // The garment follows the same mode: opaque while the body is, blended or hidden under X-ray.
+        appearanceStage?.applyXray(skinMode)
 
         solveMuscles(pose)
 
@@ -765,6 +840,8 @@ class CharacterSession(
                 renderableManager.setBonesAsMatrices(renderable, boneBuffer, jointCount, 0)
             }
         }
+        // Hair and cloth ride the palette the body was just given: one upload for every part.
+        appearanceStage?.uploadBones(boneBuffer, jointCount)
         stageTimings.record(FrameStage.RETARGET_UPLOAD, System.nanoTime() - retargetStart)
 
         uploadMuscleLayer(layers.selection)

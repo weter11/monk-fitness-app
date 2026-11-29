@@ -123,10 +123,10 @@ Two things move the body, and they are deliberately different mechanisms.
 **A preset is an asset pair.** `CharacterPreset` (`character/CharacterPreset.kt`) names a body and
 its two muscle GLBs:
 
-| Preset | Body | Superficial / deep muscle layers |
-| --- | --- | --- |
-| `male_athletic` (default) | `characters/humanoid_athletic.glb` | `muscles_sup.glb` / `muscles_deep.glb` |
-| `female_athletic` | `characters/humanoid_female_athletic.glb` | `muscles_sup_female.glb` / `muscles_deep_female.glb` |
+| Preset | Body | Superficial / deep muscle layers | Appearance (eyes, hair, cloth) |
+| --- | --- | --- | --- |
+| `male_athletic` (default) | `characters/humanoid_athletic.glb` | `muscles_sup.glb` / `muscles_deep.glb` | `appearance_athletic.glb` |
+| `female_athletic` | `characters/humanoid_female_athletic.glb` | `muscles_sup_female.glb` / `muscles_deep_female.glb` | `appearance_female_athletic.glb` |
 
 Both bodies ride the **same 34-joint skeleton**, with the same joint order, rest translations, parent
 chain and inverse binds as `humanoid_v2.glb`, so a preset switch changes no bone, no retarget and no
@@ -373,6 +373,102 @@ performance decision this change does not make. And a pick skins a partition on 
 (~15k vertices superficial), so it is a tap-time cost and never a per-frame one.
 
 
+## 8.4 The appearance asset: eyes, hair and sportswear
+
+One GLB per preset carries everything worn on the body — the eyes, three haircuts and the compression
+set. It is cut on the preset's own skin: its `skins[0].joints` is the body's 34 joints in the body's
+order with the body's inverse binds, and `AppearanceAsset` refuses an asset whose joint names differ
+before a vertex reaches the GPU. Only the torso and leg joints carry weight on the garment and only
+`Head` carries weight on the hair and eyes, so a haircut or a garment cannot move a bone.
+
+| Part | Triangles | Vertices | Material | Bound to |
+| --- | --- | --- | --- | --- |
+| `Eyes` | 768 (736 sclera + 32 cornea) | 442 | `Eye`, `Cornea` | `Head` |
+| `Hair_ShortCrop` | 576 | 325 | `Hair` | `Head` |
+| `Hair_HighPonytail` | 1008 | 585 | `Hair` | `Head` |
+| `Hair_BobCut` | 576 | 325 | `Hair` | `Head` |
+| `Apparel_CompressionSet` | 3,840 | 2,142 | `Apparel` | `Hips`/`Spine`/`Chest`/`Neck`, both `UpLeg`/`Leg`/`Foot` |
+
+6,768 triangles and 0.47 MB per preset (`appearance_athletic.glb` 488,880 bytes,
+`appearance_female_athletic.glb` 488,856 — the two differ only in the radii their shells were swept
+at). `scripts/character/generate_character_appearance.py` writes both and pins them with `--check`; it
+asserts the skeleton against the shipped body, that hair and eyes weight `Head` and nothing else, that
+the garment weights no arm or finger joint, that every part declares the body's five morph targets in
+the body's order, and that every garment vertex stands outside the body tube it was swept from — the
+worst station is 5.8 mm off the skin, on the shin.
+
+**Eyes.** The sclera is a vertex-coloured sphere pair: white sclera, a dark iris ring, a black pupil,
+written into `COLOR_0` so the iris costs no texture and no second draw. The iris disc is cut out of
+that range and drawn as a second primitive under `Cornea`, a clear-coat instance
+(`clearCoatFactor = 1.0`, `clearCoatRoughnessFactor = 0.03`, roughness 0.06) — the glossy highlight
+sits on the iris, not on the whole eyeball, and the two materials differ in surface response rather
+than in colour, so the eye reads at arm's length the way the tendon ends do.
+
+**Hair.** A style is a mesh swap inside one asset. The caps are spherical shells at `1.045 ×` the head
+radius whose hairline runs higher across the brow than at the nape (the cut angle is per meridian), so
+no hair crosses the face; `HIGH_PONYTAIL` adds two sweeps from the crown, bound to `Head` like the cap.
+The `Hair` material is the provider's **sheen** permutation (`hasSheen`), with a sheen colour and a
+sheen roughness per preset colour: blonde, brunette, black and auburn each carry their own base colour,
+sheen colour and roughness, so the light catches strands instead of a painted shell. `HairColor` is a
+value, and a colour change is four instance swaps' worth of nothing new — the four instances are built
+at load and a style or colour change selects between them.
+
+**The compression set.** The garment is the body's own tube shells swept at `+9 mm` (torso) and
+`+7 mm` (legs), from the pelvis to the upper chest and from the hip to the ankle, so it is
+silhouette-true by construction: 5.8 mm of clearance at its tightest, and every vertex stands outside
+the tube it was swept from. What it is not is cloth simulation — no wrinkles, no drape, no contact.
+
+**Morphology is shared, not compensated.** Every part carries the body's five morph targets and the
+same delta field (`morph_deltas` is a function of position), so `setMorphWeights` grows the cloth by
+the same amount it grows the skin: a shoulder that moves 5.6 cm at `muscleMass = 1` takes the seam with
+it, and no corrective target is needed. The garment's target deltas never have an inward component
+(`AppearanceAssetTest.noMorphTargetPullsTheGarmentIntoTheBody`), and the head target moves no vertex
+of the garment.
+
+**X-ray.** `apparelDraw(set, mode, translucent)` is the rule: no set draws nothing, an opaque body
+wears an opaque garment, and under X-ray the garment draws through the same blend permutation as the
+skin, at the skin's own 0.30 alpha, so a section behind the thigh stays readable. A body whose blend
+permutation was refused hides the garment rather than drawing it opaque over the muscles the mode was
+turned on to inspect — the layer being legible is the point of the mode. The garment's blended
+instance is built once at load and compared attribute-for-attribute with the opaque one before it is
+adopted, exactly as the skin's is.
+
+**Skin tone.** `SkinTone` is four presets plus `NATIVE`, which is the body's own authored colour and
+writes nothing. A preset is an opaque instance of the body's own permutation, built on first use and
+rewritten in place: colour and roughness move together, because a tone that only moved the colour
+would still read as the same plastic shell — the deepest preset is also the glossiest
+(roughness 0.48 against the fairest 0.62). Per-vertex micro-roughness is **not** in this stage: the
+body's attribute set is frozen by the X-ray contract (`POSITION`, `NORMAL`, `TEXCOORD_0`, `JOINTS_0`,
+`WEIGHTS_0`) and there is no texture pipeline in the character package, so a `COLOR_0` or a normal map
+on the skin would need a body re-export and a texture loader. The variation this stage ships is at the
+preset level.
+
+### 8.4.1 The budget: one skinning buffer, six renderables, no steady frame writes
+
+- **Renderables.** Body 1, muscle partitions 2, eyes 1, and at most one haircut and one garment — 6
+  live skinned renderables at the extreme, against the 14–16 that crashed the Adreno 735 in §8.9 of
+  the device log. The two haircuts and the garment that are not worn are **not in the scene**, so the
+  default look (bare head, no garment) adds exactly one renderable.
+- **Palette.** Every part reads one `SkinningBuffer` that `CharacterSession` fills once per frame with
+  the matrix buffer it already computed for the body — hair and cloth are the same skin, so the
+  wardrobe costs one extra upload per frame, not one per part. Nothing is re-retargeted.
+- **Writes.** `AppearanceSwitch` applies an axis only when it moved, so a steady frame writes no
+  material instance, no scene entity and no morph weight. `AppearanceStage` counts each of the three
+  (`materialWrites`, `visibilityChanges`, `morphWrites`) and the readout prints them beside the live
+  part count, so a device run can prove the steady frame instead of assuming it.
+- **Morph.** Every part with targets gets one `MorphTargetBuffer` sized at load; a morphology change
+  rewrites the weights once, and the same `MorphologySwitch` that guards the body guards the cloth.
+
+**What is not proven here.** There is no GPU in the build environment, so the sheen and clear-coat
+permutations, the morphing path and the blended garment are compiled and their assets measured, but
+never drawn. In particular `hasSheen`/`hasClearCoat` produce permutations whose parameter sets are
+asserted at load (`hasParameter`) and whose required attributes are compared with the part's own
+streams. A provider that ships no sheen lobe falls back to a plain lit hair material and a provider
+without a clear coat falls back to the glossiest plain cornea — both named in the readout's `wardrobe:`
+line rather than left as a silent downgrade. The device checklist in
+`docs/CHARACTER_DEVICE_VALIDATION.md` carries the rows that settle it.
+
+
 ## 9. Performance policy
 
 Measured on device, through the diagnostics overlay: successful frames, frame count, smoothed FPS,
@@ -382,8 +478,9 @@ no device in the build environment.
 
 ## 10. Known costs and risks
 
-1. **APK size.** Filament JNI adds ~6.0 MB of arm64 native code and the generated GLBs 4.1 MB — the
-   athletic skin plus the `humanoid_v2` baseline the rig tests read. Disabled by default but still
+1. **APK size.** Filament JNI adds ~6.0 MB of arm64 native code and the generated GLBs 10.2 MB — three
+   bodies (the two presets plus the `humanoid_v2` baseline the rig tests read), four muscle layers and
+   the two appearance assets at 0.47 MB each. Disabled by default but still
    packaged. A dynamic feature module or flavor split is the next packaging step; dropping the baseline
    from the packaged set would recover 2.1 MB and is safe for the runtime, which only opens
    `CharacterFeature.ASSET_PATH`.

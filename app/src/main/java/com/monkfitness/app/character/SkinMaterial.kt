@@ -8,13 +8,15 @@ import com.google.android.filament.gltfio.MaterialProvider
 import com.google.android.filament.gltfio.UbershaderProvider
 
 /**
- * Swaps the skinned body between the asset's own opaque material and a translucent instance built
- * from the same ubershader permutation.
+ * Swaps the skinned body between the asset's own opaque material, a tone's opaque instance and a
+ * translucent instance built from the same ubershader permutation.
  *
- * The asset stays opaque: X-ray is one instance created here, set on the body's primitive only while
- * a muscle layer draws. A blended instance never writes depth, so the opaque muscle renderables
- * beneath it are already in the frame buffer when the skin covers them — there is nothing to sort
- * against, and no per-frame material write once the mode settles.
+ * The asset stays opaque and is never modified: X-ray is one instance created here, set on the body's
+ * primitive only while a muscle layer draws. A blended instance never writes depth, so the opaque
+ * muscle renderables beneath it are already in the frame buffer when the skin covers them — there is
+ * nothing to sort against, and no per-frame material write once the mode settles. A tone is a second
+ * opaque instance because the shipped one belongs to the asset; the body goes back to it whenever the
+ * tone is [SkinTone.NATIVE].
  */
 internal class SkinMaterialSurface(
     private val engine: Engine,
@@ -26,10 +28,21 @@ internal class SkinMaterialSurface(
     /** The instance the asset shipped with: the asset owns it, so it is never destroyed here. */
     private var opaque: MaterialInstance? = null
     private var xray: MaterialInstance? = null
+
+    /** The tone's own opaque instance, or null while [SkinTone.NATIVE] draws the shipped one. */
+    private var tone: MaterialInstance? = null
+    private var toneValue: SkinTone = SkinTone.NATIVE
     private var renderable = 0
+
+    /** What the body's primitive is currently drawing, so a tone never flips the X-ray pass off. */
+    private var appliedMode: SkinMode = SkinMode.OPAQUE
 
     /** Why X-ray could not be built, or null when the surface switches. */
     var refusal: String? = null
+        private set
+
+    /** Why a skin tone could not be applied, or null when the tone draws. */
+    var toneRefusal: String? = null
         private set
 
     /** Builds the translucent instance; returns the reason it was refused, or null. */
@@ -69,18 +82,70 @@ internal class SkinMaterialSurface(
     override fun apply(mode: SkinMode): Boolean {
         if (renderable == 0) return false
         val shipped = opaque ?: return false
-        val chosen = if (mode == SkinMode.XRAY) xray ?: return false else shipped
+        val chosen = when (mode) {
+            SkinMode.XRAY -> xray ?: return false
+            SkinMode.OPAQUE -> tone ?: shipped
+        }
         renderableManager.setMaterialInstanceAt(renderable, 0, chosen)
+        appliedMode = mode
         return true
     }
 
-    /** Puts the asset's instance back before the translucent one dies, then frees it. */
+    /**
+     * Moves the body to [next]. The tone instance is built on the first authored tone and rewritten in
+     * place after that: one parameter write per change, none on a frame that did not change it.
+     * [SkinTone.NATIVE] puts the asset's own instance back, so the default look is the authored one.
+     */
+    fun applyTone(next: SkinTone): Boolean {
+        if (next == toneValue) return false
+        if (next.authored) {
+            val instance = tone ?: buildTone() ?: return false
+            instance.setParameter("baseColorFactor", next.red, next.green, next.blue, 1f)
+            instance.setParameter("roughnessFactor", next.roughness)
+        } else {
+            tone = null
+        }
+        toneValue = next
+        // The tone belongs to the opaque pass: while X-ray draws, the tone lands the next time the
+        // body goes back to opaque rather than flipping the pass off under the muscle layer.
+        if (appliedMode == SkinMode.OPAQUE) return apply(SkinMode.OPAQUE)
+        return true
+    }
+
+    private fun buildTone(): MaterialInstance? {
+        val shipped = opaque ?: return null
+        val built = try {
+            provider?.createMaterialInstance(toneKey(), IntArray(UV_SETS), "$LABEL-tone", null)
+        } catch (error: Throwable) {
+            toneRefusal = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+            return null
+        }
+        if (built == null) {
+            toneRefusal = "the provider built no opaque skin instance for a tone"
+            return null
+        }
+        if (attributes(built) != attributes(shipped)) {
+            engine.destroyMaterialInstance(built)
+            toneRefusal = "a toned skin needs ${attributes(built)}, the body carries ${attributes(shipped)}"
+            return null
+        }
+        built.setParameter("metallicFactor", METALLIC)
+        built.setDoubleSided(false)
+        built.setCullingMode(Material.CullingMode.BACK)
+        tone = built
+        toneRefusal = null
+        return built
+    }
+
+    /** Puts the asset's instance back before the instances this session built die, then frees them. */
     fun destroy() {
         if (renderable != 0) {
             opaque?.let { renderableManager.setMaterialInstanceAt(renderable, 0, it) }
         }
         xray?.let { engine.destroyMaterialInstance(it) }
+        tone?.let { engine.destroyMaterialInstance(it) }
         xray = null
+        tone = null
         opaque = null
         renderable = 0
     }
@@ -100,9 +165,17 @@ internal class SkinMaterialSurface(
         metallicRoughnessUV = 0
     }
 
+    private fun toneKey(): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
+        doubleSided = false
+        alphaMode = OPAQUE_ALPHA_MODE
+        baseColorUV = 0
+        metallicRoughnessUV = 0
+    }
+
     private companion object {
         const val LABEL = "skinXray"
         const val BLEND_ALPHA_MODE = 2
+        const val OPAQUE_ALPHA_MODE = 1
         const val UV_SETS = 8
         const val METALLIC = 0f
         const val SKIN_RED = 0.82f

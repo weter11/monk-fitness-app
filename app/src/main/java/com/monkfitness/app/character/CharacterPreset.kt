@@ -14,19 +14,23 @@ enum class CharacterPreset(
     val id: String,
     val bodyAssetPath: String,
     private val superficialAssetPath: String,
-    private val deepAssetPath: String
+    private val deepAssetPath: String,
+    /** The eyes, haircuts and garments cut on this preset's own skin. */
+    val appearanceAssetPath: String
 ) {
     MALE_ATHLETIC(
         id = "male_athletic",
         bodyAssetPath = "characters/humanoid_athletic.glb",
         superficialAssetPath = "characters/muscles_sup.glb",
-        deepAssetPath = "characters/muscles_deep.glb"
+        deepAssetPath = "characters/muscles_deep.glb",
+        appearanceAssetPath = "characters/appearance_athletic.glb"
     ),
     FEMALE_ATHLETIC(
         id = "female_athletic",
         bodyAssetPath = "characters/humanoid_female_athletic.glb",
         superficialAssetPath = "characters/muscles_sup_female.glb",
-        deepAssetPath = "characters/muscles_deep_female.glb"
+        deepAssetPath = "characters/muscles_deep_female.glb",
+        appearanceAssetPath = "characters/appearance_female_athletic.glb"
     );
 
     /** The GLB that skins [layer] for this preset: each partition is exported under the 255-bone limit. */

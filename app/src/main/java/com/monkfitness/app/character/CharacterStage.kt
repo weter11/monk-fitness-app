@@ -81,6 +81,8 @@ fun CharacterStage(
     /** The body archetype to load; a different preset is a different asset pair, so a new session. */
     preset: CharacterPreset = CharacterPreset.DEFAULT,
     morphology: Morphology = Morphology.NEUTRAL,
+    /** The haircut, garment set and skin tone to draw; a change is one guarded apply. */
+    appearance: Appearance = Appearance.DEFAULT,
     debugLayers: Boolean = false,
     /**
      * Resolves the muscles this motion trains, by the section index the renderer addresses them with.
@@ -112,8 +114,10 @@ fun CharacterStage(
     // The debug overlay drives both; a caller that passes a new value takes them back.
     var activePreset by remember { mutableStateOf(preset) }
     var activeMorphology by remember { mutableStateOf(morphology) }
+    var activeAppearance by remember { mutableStateOf(appearance) }
     LaunchedEffect(preset) { activePreset = preset }
     LaunchedEffect(morphology) { activeMorphology = morphology }
+    LaunchedEffect(appearance) { activeAppearance = appearance }
 
     val attachment = rememberCharacterAttachment(
         poseSource = poseSource,
@@ -130,6 +134,9 @@ fun CharacterStage(
     // not the first composition: keying on it alone would leave the initial build unapplied.
     LaunchedEffect(attachment.session, activeMorphology) {
         attachment.session?.setMorphology(activeMorphology)
+    }
+    LaunchedEffect(attachment.session, activeAppearance) {
+        attachment.session?.setAppearance(activeAppearance)
     }
     // One plan per session: the exercise's roles are resolved once the frame order is known, and a
     // session is per exercise, so a switch arrives as a new session rather than as a new argument.
@@ -193,8 +200,10 @@ fun CharacterStage(
                     session = session,
                     preset = activePreset,
                     morphology = activeMorphology,
+                    appearance = activeAppearance,
                     onPreset = { activePreset = it },
                     onMorphology = { activeMorphology = it },
+                    onAppearance = { activeAppearance = it },
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .statusBarsPadding()
@@ -213,8 +222,10 @@ private fun MuscleDebugOverlay(
     session: CharacterSession,
     preset: CharacterPreset,
     morphology: Morphology,
+    appearance: Appearance,
     onPreset: (CharacterPreset) -> Unit,
     onMorphology: (Morphology) -> Unit,
+    onAppearance: (Appearance) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val controller = session.layers
@@ -278,6 +289,55 @@ private fun MuscleDebugOverlay(
                 value = morphology.build,
                 onChange = { onMorphology(Morphology(morphology.muscleMass, morphology.bodyFat, it)) }
             )
+        }
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            // A haircut is a mesh swap inside the appearance asset; a colour is one instance swap.
+            HairStyle.entries.forEach { style ->
+                FilterChip(
+                    selected = appearance.hairStyle == style,
+                    onClick = { if (appearance.hairStyle != style) onAppearance(appearance.withHair(style)) },
+                    label = { Text(style.id, fontSize = 10.sp) }
+                )
+            }
+            HairColor.entries.forEach { color ->
+                FilterChip(
+                    selected = appearance.hairStyle != HairStyle.NONE && appearance.hairColor == color,
+                    onClick = { onAppearance(appearance.withHair(appearance.hairStyle, color)) },
+                    label = {
+                        Text(
+                            text = color.id,
+                            fontSize = 10.sp,
+                            color = Color(
+                                red = (color.red * 2.6f).coerceIn(0f, 1f),
+                                green = (color.green * 2.6f).coerceIn(0f, 1f),
+                                blue = (color.blue * 2.6f).coerceIn(0f, 1f)
+                            )
+                        )
+                    }
+                )
+            }
+        }
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            ApparelSet.entries.forEach { set ->
+                FilterChip(
+                    selected = appearance.apparel == set,
+                    onClick = { if (appearance.apparel != set) onAppearance(appearance.withApparel(set)) },
+                    label = { Text(set.id, fontSize = 10.sp) }
+                )
+            }
+            SkinTone.entries.forEach { tone ->
+                FilterChip(
+                    selected = appearance.skinTone == tone,
+                    onClick = { if (appearance.skinTone != tone) onAppearance(appearance.withSkin(tone)) },
+                    label = { Text(tone.id, fontSize = 10.sp) }
+                )
+            }
         }
         androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(
@@ -442,6 +502,15 @@ private fun describeMuscles(session: CharacterSession, diagnostics: CharacterDia
         }
     }
     diagnostics.muscleMaterialError?.let { append("\ntubes: ").append(it) }
+    append("\nhair ").append(diagnostics.hairStyle).append('/').append(diagnostics.hairColor)
+    append(" · skin ").append(diagnostics.skinTone)
+    append(" · apparel ").append(diagnostics.apparel).append(" (").append(diagnostics.apparelDraw).append(')')
+    append(" · ").append(diagnostics.appearanceLive).append(" parts · ")
+    append(diagnostics.appearanceWrites).append(" writes · ")
+    append(diagnostics.appearanceBones).append(" bone uploads")
+    listOfNotNull(diagnostics.appearanceError, diagnostics.skinToneError).forEach {
+        append("\nwardrobe: ").append(it)
+    }
 }
 
 private const val DEBUG_REFRESH_MILLIS = 500L
