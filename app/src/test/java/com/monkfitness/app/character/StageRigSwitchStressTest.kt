@@ -205,6 +205,11 @@ class StageRigSwitchStressTest {
             "and the swap chain is released only after the callback has stopped and the driver drained",
             1, Regex("engine\\.flushAndWait\\(\\)\\s*\\n\\s*engine\\.destroySwapChain").findAll(text).count()
         )
+        assertEquals(
+            "a body swap must drain the driver before it frees the outgoing rig: Vulkan's endFrame only " +
+                "submits, so the frame that still references those handles is in flight when the swap runs",
+            1, Regex("engine\\.flushAndWait\\(\\)\\s*\\n\\s*disposeRig\\(\\)").findAll(text).count()
+        )
     }
 
     @Test

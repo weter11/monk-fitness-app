@@ -1,6 +1,7 @@
 package com.monkfitness.app.character
 
 import android.content.Context
+import android.util.Log
 import android.view.Choreographer
 import android.view.Surface
 import android.view.TextureView
@@ -340,6 +341,9 @@ class CharacterSession(
      * that own material instances, then the asset, and the provider last because it owns the materials
      * every instance above was made from.
      *
+     * The caller owns the drain: every handle freed here was reachable from the last submitted frame,
+     * so it must have called [Engine.flushAndWait] first.
+     *
      * Retiring the generation is what makes a second call a no-op. Nulling the references is not
      * enough on its own: a swap and a destroy both reach here, and a `null` check cannot see a
      * resource that a failed load already handed back.
@@ -410,10 +414,21 @@ class CharacterSession(
      * freshly created engine against the one it is replacing.
      */
     private fun swapRig(next: CharacterPreset) {
+        // The drain comes first, and nothing else in the swap can stand in for it: `renderer.endFrame`
+        // only submits, so on Vulkan the frame that still holds this rig's renderables, buffers and
+        // instances is in flight exactly here. Freeing any of them under it is the `use-after-free of
+        // Handle` postcondition panic the Adreno 735 reported.
+        engine.flushAndWait()
         disposeRig()
         rigGeneration = rigs.begin()
         preset = next
-        loadRig(next)?.let { error = it }
+        val failure = loadRig(next)
+        if (failure != null) {
+            error = failure
+            Log.w(TAG, "swapRig preset=${next.id} failed: $failure")
+        } else {
+            Log.i(TAG, "swapRig preset=${next.id} rig=$rigGeneration frames=$frames ok")
+        }
     }
 
     private fun applyHighlight() {
@@ -1131,6 +1146,9 @@ class CharacterSession(
     }
 
     private companion object {
+        /** The tag a device run greps for: one line per completed rig swap. */
+        const val TAG = "CharacterSession"
+
         const val FRAME_SAMPLE_COUNT = 120
 
         /**

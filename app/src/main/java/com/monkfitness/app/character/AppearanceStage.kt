@@ -530,13 +530,20 @@ internal class AppearanceStage(
         visibilityChanges++
     }
 
+    /**
+     * Frees the wardrobe: the parts leave the scene, their renderables go, and only then the buffers
+     * those renderables were drawn from.
+     *
+     * [morphBuffers] is the sole owner of the morph target buffers. A part holds the same object, so
+     * freeing it per part as well destroys one handle twice — a `use-after-free of Handle` panic on
+     * the second call, not a leak to be tidy about.
+     */
     fun destroy() {
         if (destroyed) return
         destroyed = true
         for (part in parts) {
             if (part.shown) scene.remove(part.entity)
             part.shown = false
-            part.morph?.let { engine.destroyMorphTargetBuffer(it) }
             part.morph = null
             if (part.entity != 0) engine.destroyEntity(part.entity)
         }
