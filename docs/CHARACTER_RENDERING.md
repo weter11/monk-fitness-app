@@ -82,20 +82,38 @@ splitting them into a dynamic feature or product flavor is a later, separate cha
 
 ## 4. Ownership and lifecycle
 
-- `CharacterSession` owns everything it creates: `Engine`, `Renderer`, `Scene`, `View`, `Camera`,
-  `SwapChain` (through `UiHelper`), `AssetLoader`, the asset and the light. `destroy()` is
-  idempotent and is the only teardown path.
+- `CharacterSession` owns every Filament object it creates: `Engine`, `Renderer`, `Scene`, `View`,
+  `Camera`, `SwapChain` (through `UiHelper`), `AssetLoader`, the asset and the lights. The **engine,
+  renderer, scene, view, camera and swap chain are built once and lived for the viewport's whole
+  life**; `destroy()` is idempotent and is the only teardown path.
+- **The body is swappable; the session is not.** `Male`/`Female`, another exercise, a camera preset,
+  a morphology weight and the highlight plan all arrive through `StageCommandQueue` — a thread-safe,
+  latest-wins hand-off that the frame loop drains in one atomic step at the top of `doFrame()`, before
+  `renderer.beginFrame()`. The previous design keyed the session on `(preset, exerciseId)`, so each
+  switch built a second `Engine` and destroyed the outgoing one while the incoming one bound its first
+  swap chain; the Adreno 735 reported that as a native crash on the second toggle.
+- **A rig is a generation.** `RigGenerations` issues an id per loaded body and refuses to retire
+  anything that is not the live one, so the teardown path (a swap *and* a disposal both reach it) can
+  never free an asset twice. `CharacterSession.disposeRig()` frees in one order: leave the scene, the
+  stages that own instances, the asset, and the provider that owns the materials last.
+- **Nothing mutates Filament from a callback.** `LaunchedEffect`s, chips and lifecycle observers only
+  publish requests; the frame thread applies them. A steady frame writes nothing.
 - `ActiveCharacter` / `CharacterSlot` is a process-wide single-owner guard. A second view that asks
   for the character is refused and renders 2D; releasing is identity-checked, so a disposed view
   cannot release a slot another view now holds.
 - The frame loop is a `Choreographer` callback started on `ON_RESUME` and stopped on
-  `ON_PAUSE`/`ON_STOP`, and `UiHelper.onDetachedFromSurface` also stops it: a `beginFrame` on a dead
-  swap chain is a crash, not a dropped frame.
-- Engine and asset are created once per composition, destroyed in `onDispose`. Activity recreation
+  `ON_PAUSE`/`ON_STOP`. Both a pause and `UiHelper.onDetachedFromSurface` stop the callback, mark the
+  surface not-ready, `flushAndWait()` and only then destroy the chain: a `beginFrame` on a dead chain
+  is a crash, not a dropped frame.
+- Engine and asset are created once per viewport, destroyed in `onDispose`. Activity recreation
   (rotation, backend change, the diagnostics "Recreate activity" button) is therefore a full engine
   shutdown and recreation, which is one of the validation cases.
 - Engine creation is synchronous on the main thread for this stage. That costs a frame or two on a
   cold screen entry; moving it to a worker with a 2D placeholder is a later change, not a bug.
+- **Fullscreen moves the stage, it does not build one.** The exercise screen keeps `isFullscreen` in
+  `rememberSaveable` and passes the stage through one `movableContentOf` slot, composed by exactly one
+  layout at a time (`HeroFullscreen.layoutOf`). The viewport's camera, rep and engine survive the move;
+  the `TextureView` re-attaches, so `UiHelper` re-acquires a chain from the same session.
 
 ## 5. Backend selection
 
@@ -641,11 +659,12 @@ aspect), derived from the exercise's whole motion cycle, never per frame.
 - **How the view is solved.** `yaw`/`pitch` from the pose's `PoseMetadata.camera` give the camera
   basis on the same axes the 2D renderer projects with, and the camera stands on the side the
   subject faces. The aim point is the centre of the motion's projected extents; the distance is the
-  largest requirement of any sampled point divided by the lens, times `1.13`, so the body fills `88%`
-  of the limiting axis and nothing touches an edge.
+  largest requirement of any sampled point divided by the lens, times `1.26`, so the body fills `79%`
+  of the limiting axis and nothing touches an edge. `CameraPreset` rotates that basis by a preset
+  offset (`left`/`right`/`side`/`back`, `auto` the authored shot) — a re-frame, never a scene mutation.
 - **When it is derived.** Once per exercise in `CharacterSession`, and again only when the surface
-  resizes (`UiHelper.onResized`). The phase is not an input, so the camera cannot breathe within a
-  rep; `CharacterStage` builds a new session per exercise, so changing the exercise re-derives it.
+  resizes (`UiHelper.onResized`), the exercise changes, or the camera preset changes. The phase is not
+  an input, so the camera cannot breathe within a rep.
 
 Measured on `pushup_standard`, `row_standard`, `birddog_reps`, `plank_standard`,
 `glute_bridge_standard`, `squat_standard` and `superman_prone` at aspects `0.45`, `0.5625`, `1.0` and

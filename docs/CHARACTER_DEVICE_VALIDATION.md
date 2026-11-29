@@ -1734,3 +1734,30 @@ sections drawn at the reference stance, the opaque body back on the way out, and
 steady calls. `EnvironmentSwitchTest` requires the opening location's own geometry to carry a
 downward-facing ceiling above 2.4 m. None of it is a screenshot: whether the strip is legible over a live
 figure, and whether the sportswear blends enough to see a section behind it, are the rows above.
+
+## 15. Stage 1 — one stage, a bigger viewport, and fullscreen
+
+Not yet run on the handset. What this build is meant to answer, and how to read it:
+
+| Check | Reading |
+| --- | --- |
+| Twenty gender toggles | `male`/`female` ×20 in the expanded strip: the figure swaps every time, `frames` never freezes, the PID does not change and `dumpsys activity exit-info com.monkfitness.app` gains no `APP CRASH(NATIVE)` timestamp. A crash on the **second** toggle is the defect this change exists for; repeat the sequence at least twice, because the old failure was not deterministic on the first |
+| One engine, one scene | the readout's `frames` keeps advancing across a body switch with no restart to zero, and the backend line never re-prints `attempts` — an engine rebuilt inside a switch is the defect returning under a different name |
+| Exercise switches do not reload the body | stepping between two exercises (both with the live stage) keeps the same camera distance for the same aspect and the same `frames` counter; only the pose changes |
+| Fullscreen is the same surface | the expand button (top-right, 48 dp) opens a full-bleed viewport with the whole control bar, and the camera orbit, the rep phase and the body survive the move. A black frame, a re-framed camera or a re-solved atlas is a rebuilt stage, not a moved one. Exit with the same button **and** with system back: both return to the card with the scroll position kept |
+| The card is not cramped | the viewport is 4:3 and at least 320 dp tall; on a standing exercise the figure reads as a body, not as a strip, and no hand or foot touches the frame edge in a standing, seated or floor exercise |
+| Pause holds, it does not drop | the `pause` chip freezes the pose while a resize, a camera preset and a body switch still land; `play` resumes from where it held |
+| A backgrounded surface frees its chain | home then return: no crash, `frames` resumes on the same PID, and the readout does not report a stale `hasSurface` |
+
+**What the JVM covers instead.** `StageCommandQueueTest` drives the hand-off the controls use (a drain
+empties the queue, the newest value of a field wins, one call is never seen half-applied, twenty
+toggles reach twenty frames in order, four threads storming it lose nothing). `StageRigSwitchStressTest`
+drives the production `RigGenerations` ledger and the queue in the session's order over twenty
+`male`/`female` toggles with state switches in between: one engine, one scene, twenty-one bodies, each
+retired exactly once, freed in the scene→stages→asset→provider order, the outgoing body freed before
+the next is loaded, a repeat free refused, and a preset that is already live not rebuilt.
+`HeroFullscreenTest` asserts the two layouts are mutually exclusive, that system back belongs to the
+overlay, that the full bar belongs to the overlay, and — by reading `ExerciseScreen.kt` — that both
+layouts invoke **one** `movableContentOf` slot. `ExerciseCameraFramingInvariantTest` measures the 4:3
+framing. None of it is a screenshot: whether a reparented `TextureView` blinks, and whether the second
+toggle survives on the Adreno 735, are the rows above.
