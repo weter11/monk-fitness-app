@@ -533,45 +533,6 @@ def load_clearance():
     return d["names"], np.array(d["clearance"], dtype=np.float64)
 
 
-def inflate_for_muscles(co, faces, points, required, radius=0.09, iterations=6, report=None,
-                        max_step=0.010):
-    """Push the skin out where it is shallower than the mannequin's skin was.
-
-    The muscle anchors are fixed and the overlay is not ours to move, so a body thinner than the old
-    one anywhere would let a muscle break the surface. The push is a smooth falloff around each
-    shallow anchor, applied to the skin only — never to the anchors.
-    """
-    history = []
-    for step in range(iterations):
-        d = surface_distance(co, faces, points)
-        deficit = np.maximum(0.0, required - d)
-        history.append({"iteration": step, "min": round(float(d.min()), 5),
-                        "median": round(float(np.median(d)), 5),
-                        "under_baseline": int((deficit > 1e-4).sum()),
-                        "max_deficit_mm": round(float(deficit.max()) * 1000, 2)})
-        if deficit.max() < 5e-4:
-            break
-        push = np.zeros_like(co)
-        for k, q in enumerate(points):
-            if deficit[k] <= 1e-4:
-                continue
-            rel = co - q
-            dist = np.linalg.norm(rel, axis=1)
-            sel = dist < radius
-            if not sel.any():
-                continue
-            # A per-step cap keeps the correction smooth: uncapped, a deep deficit dents the body
-            # into a spike instead of lifting a region, and the muscle anchors stay where they are.
-            push_m = min(deficit[k], max_step)
-            falloff = (1.0 - dist[sel] / radius) ** 2
-            direction = rel[sel] / np.maximum(dist[sel, None], 1e-9)
-            push[sel] += (push_m * falloff)[:, None] * direction
-        co = co + push
-    if report is not None:
-        report["muscle_inflation"] = history
-    return co
-
-
 # --------------------------------------------------------------------------- morph targets
 def morph_source():
     """The five target deltas, from the same function the mannequin was generated with."""
@@ -843,17 +804,23 @@ def main():
     constrained = {n for n in OUR_BONES if markers.get(marker_map(markers).get(n))}
     warped = warp_to_rig(posed, W, frames, constrained, ours_pos, report)
 
+    # The muscle atlas is regenerated against this body (tools/anatomy-export), so the skin keeps its
+    # anatomical proportions instead of inflating to reach the old tube mannequin's anchors. The
+    # clearance is measured and reported, not corrected here.
     names_c, required = load_clearance()
     if names_c is not None:
         helper_file = json.load(open(os.path.join(
             REPO, "app", "src", "main", "assets", "anatomy", "helpers_v1.json")))
         helpers = np.array([gltf_to_blender(p["position"]) for p in helper_file["helpers"]],
                            dtype=np.float64)
+        achieved = surface_distance(warped, faces, helpers)
         order = {n: i for i, n in enumerate(names_c)}
         need = np.array([required[order[p["name"]]] for p in helper_file["helpers"]])
-        warped = inflate_for_muscles(warped, faces, helpers, need, report=report)
-    report["stretch_pose"] = edge_stretch(co_body, posed, faces)
-    report["stretch"] = edge_stretch(co_body, warped, faces)
+        report["muscle_clearance"] = {
+            "min_mm": round(float(achieved.min()) * 1000, 2),
+            "median_mm": round(float(np.median(achieved)) * 1000, 2),
+            "under_baseline": int((achieved < need - 1e-4).sum()),
+        }
 
     names, delta_fn = morph_source()
     co_gltf = np.array([blender_to_gltf(v) for v in warped])

@@ -18,7 +18,10 @@ sys.path.insert(0, HERE)
 from export_glb import BONES, SKIN_ORDER, Buffer, joint_positions  # noqa: E402
 
 MATERIALS = {
-    "Eye": {"baseColor": [0.92, 0.90, 0.88, 1.0], "roughness": 0.25},
+    "Eye": {"baseColor": [0.92, 0.90, 0.88, 1.0], "roughness": 0.28},
+    # The cornea is a clear coat over the sclera, so it is glossier and carries the coat extension.
+    "Cornea": {"baseColor": [0.96, 0.96, 0.97, 1.0], "roughness": 0.06,
+               "clearcoat": {"clearCoatFactor": 1.0}},
     "Hair": {"baseColor": [0.09, 0.06, 0.04, 1.0], "roughness": 0.38},
     "Apparel": {"baseColor": [0.13, 0.14, 0.16, 1.0], "roughness": 0.62},
 }
@@ -72,16 +75,32 @@ def build(npz_path, out_path):
             attributes["COLOR_0"] = buf.add(np.clip(colours * 255.0, 0, 255).astype(np.uint8),
                                             5121, "VEC4", len(pos), 34962)
             buf.accessors[-1]["normalized"] = True
-        prim = {"attributes": attributes,
-                "indices": idx_acc, "material": list(MATERIALS).index(material), "mode": 4}
+        primitives = []
+        if part == "Eyes":
+            # Two primitives off one vertex buffer: the forward-facing cap is the cornea.
+            tris = faces.reshape(-1, 3)
+            face_normals = nrm[tris].mean(axis=1) if tris.size else np.zeros((0, 3))
+            cornea = face_normals[:, 2] > 0.4
+            for material_name, mask in (("Eye", ~cornea), ("Cornea", cornea)):
+                chosen = tris[mask]
+                if not len(chosen):
+                    continue
+                acc = buf.add(chosen.reshape(-1).astype(np.uint16), 5123, "SCALAR",
+                              chosen.reshape(-1).size, 34963)
+                primitives.append({"attributes": attributes, "indices": acc,
+                                   "material": list(MATERIALS).index(material_name), "mode": 4})
+        else:
+            primitives.append({"attributes": attributes, "indices": idx_acc,
+                               "material": list(MATERIALS).index(material), "mode": 4})
         targets_out = []
         for k in range(len(morph_names)):
             delta = targets[k].astype(np.float32)
             acc = buf.add(delta, 5126, "VEC3", len(pos), 34962, delta.min(axis=0), delta.max(axis=0))
             targets_out.append({"POSITION": acc})
-        prim["targets"] = targets_out
+        for prim in primitives:
+            prim["targets"] = targets_out
         meshes.append({"name": part, "weights": [0.0] * len(morph_names),
-                       "extras": {"targetNames": morph_names}, "primitives": [prim]})
+                       "extras": {"targetNames": morph_names}, "primitives": primitives})
 
     pos_of = joint_positions()
     nodes = []
@@ -132,8 +151,11 @@ def build(npz_path, out_path):
         "meshes": meshes,
         "materials": [{"name": k, "pbrMetallicRoughness": {"baseColorFactor": v["baseColor"],
                                                            "metallicFactor": 0.0,
-                                                           "roughnessFactor": v["roughness"]}}
+                                                           "roughnessFactor": v["roughness"]},
+                       **({"extensions": {"KHR_materials_clearcoat": v["clearcoat"]}}
+                          if "clearcoat" in v else {})}
                       for k, v in MATERIALS.items()],
+        "extensionsUsed": ["KHR_materials_clearcoat"],
         "accessors": buf.accessors,
         "bufferViews": buf.views,
         "buffers": [{"byteLength": len(buf.data)}],
