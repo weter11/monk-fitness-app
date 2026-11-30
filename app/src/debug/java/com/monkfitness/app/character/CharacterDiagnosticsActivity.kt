@@ -225,6 +225,7 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             "preset" -> CharacterPreset.entries.any { it.id == instruction.instance }
             "morph" -> parseMorphology(instruction.instance) != null
             "layer" -> muscleLayer(instruction.instance) != null
+            "environment" -> CharacterEnvironment.of(instruction.instance.orEmpty()) != null
             "sequence" -> true
             "presetSequence" -> true
             "meshes", "tubes", "pause", "resume", "step", "overlay" -> true
@@ -239,6 +240,9 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             "preset" -> CharacterPreset.entries.firstOrNull { it.id == instruction.instance }
                 ?.let { preset = it }
             "morph" -> parseMorphology(instruction.instance)?.let { morphology = it }
+            // The room is a queue write, not a rebuild: this is the verb a device run switches it with.
+            "environment" -> CharacterEnvironment.of(instruction.instance.orEmpty())
+                ?.let { target.submitEnvironment(it) }
             // Each partition has its own toggle, so a run can prove one skin draws without the other.
             "layer" -> muscleLayer(instruction.instance)
                 ?.let { target.layers.toggleLayer(CharacterLayerId.of(it)) }

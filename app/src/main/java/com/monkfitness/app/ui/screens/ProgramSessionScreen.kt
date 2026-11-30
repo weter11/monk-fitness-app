@@ -1,5 +1,6 @@
 package com.monkfitness.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,14 +49,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -69,6 +73,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.monkfitness.app.R
+import com.monkfitness.app.character.CharacterFeature
+import com.monkfitness.app.character.CharacterStage
 import com.monkfitness.app.data.model.Exercise
 import com.monkfitness.app.domain.prescription.PrescriptionDimension
 import com.monkfitness.app.platform.VibrationFeedback
@@ -481,6 +487,25 @@ private fun PresentingSession(
     // The demo the user opened, kept out of the timer state above so opening it cannot touch a countdown.
     var expandedDemo by remember { mutableStateOf<Exercise?>(null) }
 
+    // The active focus exercise's hero is the live 3D character, and it moves between the card and a
+    // full-bleed overlay as one composition: a rebuilt stage would lose the engine, the camera and the
+    // rep behind a black frame, exactly as it would on the exercise screen.
+    var heroFullscreen by rememberSaveable { mutableStateOf(false) }
+    val heroStage = remember {
+        movableContentOf<Exercise, Modifier, Boolean> { shown, stageModifier, full ->
+            CharacterStage(
+                animationId = shown.animationId,
+                modifier = stageModifier,
+                fullscreen = HeroFullscreen.showsFullBar(full),
+                onToggleFullscreen = { heroFullscreen = !heroFullscreen }
+            )
+        }
+    }
+    val heroDemo = current?.let { exercise -> exerciseOf(exercise.exerciseId) }
+    val presentsHero = CharacterFeature.presentsLiveCharacter(liveCharacter = true, unavailable = false) &&
+        heroDemo != null
+    BackHandler(enabled = HeroFullscreen.consumesBack(heroFullscreen)) { heroFullscreen = false }
+
     // The countdown writes what it has measured into the field the user confirms, so one value is stored
     // whether the set ran to zero or was stopped early.
     LaunchedEffect(timerRunning, timed?.sessionExerciseId, timed?.completedSets) {
@@ -509,6 +534,7 @@ private fun PresentingSession(
     var viewportHeight by remember { mutableStateOf(0.dp) }
     var headerHeight by remember { mutableStateOf(0.dp) }
     var contentHeight by remember { mutableStateOf(0.dp) }
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -582,6 +608,13 @@ private fun PresentingSession(
                         demo = exerciseOf(exercise.exerciseId),
                         availableHeight = viewportHeight - headerHeight,
                         contentHeight = contentHeight,
+                        fullscreen = heroFullscreen,
+                        stage = if (presentsHero) {
+                            ({ stageModifier -> heroStage(heroDemo!!, stageModifier, false) })
+                        } else {
+                            null
+                        },
+                        onToggleFullscreen = { heroFullscreen = true },
                         onExpandDemo = { demo -> expandedDemo = demo },
                         actualValue = actualValue,
                         actualInputInvalid = actualInputInvalid,
@@ -689,6 +722,17 @@ private fun PresentingSession(
         }
     }
 
+        if (heroFullscreen) {
+            // The same composition, full bleed: the card behind still holds the height it had, and only
+            // one layout ever composes the stage.
+            heroDemo?.let { shown ->
+                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+                    heroStage(shown, Modifier.fillMaxSize(), true)
+                }
+            }
+        }
+    }
+
     expandedDemo?.let { demo ->
         ExpandedDemo(demo = demo, onDismiss = { expandedDemo = null })
     }
@@ -724,7 +768,10 @@ private fun ExpandedDemo(demo: Exercise, onDismiss: () -> Unit) {
                     ExerciseHeroMedia(
                         exercise = demo,
                         height = (room * 0.65f).coerceAtLeast(160.dp),
-                        liveCharacter = true
+                        // The 2D motion, deliberately: the card behind this dialog already owns the one
+                        // 3D stage, and a second claimant is refused as "another view already owns the
+                        // character" — the dialog would then show a dead box instead of a demo.
+                        liveCharacter = false
                     )
                     Spacer(modifier = Modifier.weight(1f))
                     Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
@@ -826,6 +873,9 @@ private fun FocusCard(
     demo: Exercise?,
     availableHeight: Dp,
     contentHeight: Dp,
+    fullscreen: Boolean,
+    stage: (@Composable (Modifier) -> Unit)?,
+    onToggleFullscreen: () -> Unit,
     onExpandDemo: (Exercise) -> Unit,
     actualValue: String,
     actualInputInvalid: Boolean,
@@ -844,12 +894,24 @@ private fun FocusCard(
     Column(modifier = Modifier.fillMaxWidth()) {
         demo?.let { illustration ->
             // The hero is the screen's subject and carries nothing: everything that used to sit in the
-            // preview's card is below it, so the rig is never drawn under text.
+            // preview's card is below it, so the rig is never drawn under text. While the overlay is
+            // open the card shows the 2D motion: the stage is a single composition and it is up there.
+            // A live stage owns its own gestures, so the card's tap-expand exists only on the 2D motion
+            // drawn here or by the fallback; on the stage the corner toggle is the single entry.
+            val expandOnTap: (() -> Unit)? = if (stage == null && !fullscreen) {
+                { onExpandDemo(illustration) }
+            } else {
+                null
+            }
             MediaHero(
                 exercise = illustration,
                 contentHeight = contentHeight,
                 room = (availableHeight - cardBody - FOCUS_HERO_GAP).coerceAtLeast(0.dp),
-                onExpand = { onExpandDemo(illustration) }
+                onExpand = expandOnTap,
+                liveCharacter = !fullscreen,
+                stage = if (fullscreen) null else stage,
+                fullscreen = fullscreen,
+                onToggleFullscreen = onToggleFullscreen
             )
             Spacer(modifier = Modifier.height(FOCUS_HERO_GAP))
         }

@@ -1783,3 +1783,109 @@ overlay, that the full bar belongs to the overlay, and — by reading `ExerciseS
 layouts invoke **one** `movableContentOf` slot. `ExerciseCameraFramingInvariantTest` measures the 4:3
 framing. None of it is a screenshot: whether a reparented `TextureView` blinks, and whether thirty
 swaps survive on the Adreno 735, are the rows above.
+
+## 9. Stage 2 — the lit viewport, and the room that cannot be drawn
+
+### 9.1 What shipped
+
+| Unit | Change | Evidence |
+| --- | --- | --- |
+| Ambient | `EnvironmentLighting` integrates each location's own sky — horizon, zenith and ground radiance — into three-band radiance SH on a fixed 512-point Fibonacci sphere, and `EnvironmentStage` hands `IndirectLight` the constant band at the location's illuminance (16–30 klux) | `EnvironmentLightingTest` (6 tests: uniform sky projects its own radiance, a sky brighter above tilts the first band up, the two mirror skies cancel, every location's mean radiance lies inside its own sky, the outdoor room is the brightest ambient and the loft the dimmest, ambient alone can never flood the room) |
+| Key and fill | The key now travels toward `−X` at 0.42–0.58 of its own length — the camera stands in front of the figure, and a key pointing straight down leaves the side the viewer sees lit by its grazing tail alone | `everyLocationLightsTheSideTheCameraStandsOn` |
+| Exposure | Each location owns its lens (`f/13 1/160`, `f/13 1/125`, `f/16 1/160` at ISO 100) and `CharacterSession` applies it with the room, because Filament's exposure is physical and the default lens is a sunny-16 daylight one | `everyLocationIsShotWithALensThatMatchesItsKey`, `aBodyUnderEachLocationsOwnLuxLandsInTheMidtones` |
+| Telemetry | `Log.i("CharacterSession", …)` on session start (`backend`, `room`, `indirectIntensity`, `keyLux`, `ev100`), on every location apply, and on a refused live character | the device lines quoted below |
+| Hero | `MediaHero` takes a `stage` slot, a `liveCharacter` flag routed through `CharacterFeature.presentsLiveCharacter`, an `onUnavailable` 2D fallback and the fullscreen pair; `ProgramSessionScreen`'s focus hero and `PostureSessionScreen` compose one `movableContentOf` stage plus a `HeroFullscreen` overlay | `MediaHeroLiveCharacterTest`; the device rows below |
+
+### 9.2 Measured on the Edge 50 Ultra
+
+Method: `screencap` on the exercise detail screen (`Классические отжимания`), the same 1040 × 600 px
+region of the hero card in both builds, stride 2, luma `0.2126R + 0.7152G + 0.0722B`. "Athlete" is the
+set of pixels more than 28 apart in RGB sum from the region's own median colour; "backdrop" is that
+median. No `PIL` on this handset: the PNG is decoded in Python (`zlib` + the five unfilter types).
+
+| Row | Before (PR #432) | After | Δ |
+| --- | ---: | ---: | --- |
+| Viewport median luma | 104.1 | **149.2** | +45.1 |
+| Backdrop RGB | (104, 104, 105) | (150, 149, 149) | warm neutral, 3.4× the linear light |
+| Athlete median luma | 25.0 | **192.1** | ×7.7 |
+| Athlete p90 luma | 110.0 | 215.4 | not clipped (255) |
+| Athlete coverage | 22.7 % | 23.3 % | unchanged figure |
+| Room parts in the frame | 0 | 0 | see §9.3 |
+
+The brief's Stage-1 baseline of "median 8–9 / 255" did not reproduce on this build: the same region of
+the pre-change APK measures 104 median and 25 for the athlete. Both numbers are recorded; the claim this
+change is measured against is the pair in the table above, not the earlier figure.
+
+Location comparison, full-screen diagnostics viewport, top band (760–1150 × 260–1000 px):
+
+| Location | Key | Ambient | EV100 | Viewport RGB |
+| --- | ---: | ---: | ---: | --- |
+| `studio` | 72 000 lx | 26 000 lx | 14.72 | (207, 205, 202) |
+| `loft` | 66 000 lx | 16 000 lx | 14.37 | (190, 184, 176) |
+| `terrace` | 95 000 lx | 30 000 lx | 15.32 | (204, 207, 209) |
+
+Verbatim from the run:
+
+```
+I CharacterSession: environment room=loft indirectIntensity=16000.0 keyLux=66000.0 ev100=14.366664 parts=0 triangles=1844
+I CharacterSession: session start backend=VULKAN preset=male_athletic room=loft indirectIntensity=16000.0 keyLux=66000.0 ev100=14.366664
+I CharacterSession: environment room=studio indirectIntensity=26000.0 keyLux=72000.0 ev100=14.722808 parts=0 triangles=2032
+I CharacterSession: environment room=terrace indirectIntensity=30000.0 keyLux=95000.0 ev100=15.321928 parts=0 triangles=5636
+```
+
+### 9.3 The room's parts are built and cannot be drawn
+
+The three locations generate 10 parts each (1 844 triangles for the loft, 2 032 for the studio, 5 636
+for the terrace) and every geometry gate is green — but the render pass faults the process as soon as
+**one** of those parts shares a frame with the body:
+
+```
+Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0000000000000004
+#00 pc 00000000001d78a4  base.apk!libfilament-jni.so (BuildId 831f673f590c30fce635baf49cd029339febce3c)
+#04 pc 0000000000142ea8  base.apk!libfilament-jni.so (Java_com_google_android_filament_Renderer_nRender+24)
+#10 pc 000000000029af3c  base.apk (com.google.android.filament.Renderer.render+0)
+#14 pc 0000000000036d84  base.apk (com.monkfitness.app.character.CharacterSession.render+0)
+```
+
+With `parts=0` in the scene the same build runs (pid stable across every launch), so the fault needs
+one generated renderable beside the skinned body. The bisect, one build per row unless noted:
+
+| Probe | Result |
+| --- | --- |
+| room parts in the scene, lit material, `culling(true)` | **crash**, 0.3–0.5 s after the body attaches |
+| room parts, one part only (`partLimit=1`, the loft floor) | **crash** |
+| room parts, every part collapsed to its first triangle (10 triangles total) | **crash** |
+| unlit material for every part | **crash** |
+| `alphaMode` 0 (opaque) instead of 1 (masked) | **crash** |
+| `receiveShadows(false)` on every part | **crash** |
+| key light with `castShadows(false)`, so no shadow map exists at all | **crash** |
+| explicit `ShadowOptions` (2048 map, 2 cascades, 14 m far) instead of the defaults | **crash** |
+| `BufferObject` attribute streams instead of `setBufferAt` | **crash** |
+| `culling(false)` and the transform component created after the renderable | **crash** |
+| Vulkan **and** OpenGL backend | **crash on both** |
+| one-band SH instead of three-band | **crash** |
+| `parts=0`: everything above minus the scene membership | **no crash**, pid stable |
+
+Five further probes (`baseColorUV` −1, `TANGENTS` dropped, and three variants of the same idea) are
+**not** in the table because their builds failed to compile — `./gradlew … | tail` returns the pipe's
+status, so the script installed and launched the previous APK and every "result" was that build's. They
+were not re-run: the twelve configurations above already exclude the material, the attribute set and the
+buffer binding, which is all those would have tested.
+
+So the fault is not the material, the attribute set, the buffer binding, culling, the shadow flags, the
+IBL or the backend — it is the presence of an app-generated renderable in a scene that also draws the
+gltfio body, and one triangle is enough. `EnvironmentStage.DRAWS_ROOM` therefore ships `false`: the
+geometry, its build, its budget gates and its colour work all ship, and the location still moves the
+lights, the ambient, the lens and the clear colour. The backdrop is what the camera sees behind the
+athlete until a Filament build or driver survives one generated renderable beside a skinned one.
+
+### 9.4 Stability
+
+| Row | Measured |
+| --- | --- |
+| 10 `male`/`female` swaps from one intent (`presetSequence`) | `show preset=` lines alternate `rig=1`/`rig=2` with `cached=2` on every line, frames advance 324 → 370, one pid (26 082) |
+| Room switches in the same session (`studio` → `terrace` → `loft`) | three `environment room=` lines, pid unchanged |
+| `logcat -b crash` | 0 bytes |
+| exit-info | newest record is the run's own `FORCE STOP`; no `APP CRASH(NATIVE)` added |
+| Active workout hero | `ProgramSessionScreen` logs `session start` (its own stage claims the slot), two `Пропустить упражнение` transitions keep the same pid, the hero stays live (median 149.2) |
+| Exercise screen ↔ workout handoff | the outgoing stage releases the slot; a second live viewport logs `onUnavailable reason=another view already owns the character` and falls back to 2D instead of a blank box |

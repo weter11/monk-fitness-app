@@ -13,7 +13,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -34,6 +38,8 @@ import com.monkfitness.app.animation.SkeletonDefinition
 import com.monkfitness.app.animation.SkeletonEngine
 import com.monkfitness.app.animation.SkeletonStyle
 import com.monkfitness.app.animation.YawLimits
+import com.monkfitness.app.character.CharacterFeature
+import com.monkfitness.app.character.CharacterStage
 import com.monkfitness.app.data.model.Exercise
 import com.monkfitness.app.data.model.skeletonAnimation
 import com.monkfitness.app.poses.PoseRegistry
@@ -48,7 +54,12 @@ import com.monkfitness.app.render.rememberAnimationController
  * the height at which the rig fills [HeroGeometry.RIG_HEIGHT_FRACTION] of it, and the frame is fitted
  * at the pose's authored camera with the fit itself as the ceiling, so the athlete grows with the
  * surface instead of being pinned at the pose's authored zoom. A drag rotates the camera until the
- * hero would crop the figure; a tap opens the expanded demo.
+ * hero would crop the figure; a tap opens the expanded demo — except on a live stage, whose own gestures
+ * own the surface and whose corner toggle is then the single way out of the card.
+ *
+ * @param liveCharacter true only for the screen's active exercise; lists keep the 2D renderer.
+ * @param stage a stage the caller owns — composed instead of the 2D motion, and never composed twice.
+ * @param onUnavailable the live character refused to load, so this slot fell back to the 2D motion.
  */
 @Composable
 fun MediaHero(
@@ -56,7 +67,12 @@ fun MediaHero(
     contentHeight: Dp,
     room: Dp,
     modifier: Modifier = Modifier,
-    onExpand: (() -> Unit)? = null
+    onExpand: (() -> Unit)? = null,
+    liveCharacter: Boolean = false,
+    stage: (@Composable (Modifier) -> Unit)? = null,
+    fullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
+    onUnavailable: (String) -> Unit = {}
 ) {
     val poseConfig = exercise?.let { PoseRegistry.getPoseConfig(it.animationId) }
     val controller: AnimationController? = poseConfig?.let { config ->
@@ -67,6 +83,12 @@ fun MediaHero(
     val framing = remember(engine) { CameraFraming(engine) }
     val heroLabel = stringResource(R.string.exercise_animation_hero)
     val expandLabel = stringResource(R.string.programs_session_show_demo)
+
+    // A claim that failed keeps this viewport on the 2D motion for the rest of the visit: an empty
+    // stage box would be the alternative, and a new composition would retry an engine that refused.
+    var characterUnavailable by rememberSaveable(exercise?.id) { mutableStateOf(false) }
+    val presentsCharacter = CharacterFeature.presentsLiveCharacter(liveCharacter, characterUnavailable) &&
+        exercise != null
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val widthPx = with(density) { maxWidth.toPx() }
@@ -139,6 +161,9 @@ fun MediaHero(
             SideEffect { controller.yawLimits = HeroGeometry.yawLimits(containedYaw, reach) }
         }
 
+        val skeletonAnimation = exercise?.skeletonAnimation
+        // A live stage owns its own gestures, so the card's tap cannot reach it: no clickable here means
+        // the stage's corner toggle is the only fullscreen entry, not a second one beside it.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -146,15 +171,27 @@ fun MediaHero(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .semantics { contentDescription = heroLabel }
                 .then(
-                    if (onExpand != null) {
+                    if (onExpand != null && !presentsCharacter) {
                         Modifier.clickable(onClickLabel = expandLabel, onClick = onExpand)
                     } else {
                         Modifier
                     }
                 )
         ) {
-            val skeletonAnimation = exercise?.skeletonAnimation
             when {
+                presentsCharacter && stage != null -> stage(Modifier.fillMaxSize())
+
+                presentsCharacter && exercise != null -> CharacterStage(
+                    animationId = exercise.animationId,
+                    modifier = Modifier.fillMaxSize(),
+                    fullscreen = fullscreen,
+                    onToggleFullscreen = onToggleFullscreen,
+                    onUnavailable = { reason ->
+                        characterUnavailable = true
+                        onUnavailable(reason)
+                    }
+                )
+
                 exercise != null && skeletonAnimation != null && controller != null && frame != null ->
                     ExerciseAnimatedVisual(
                         exerciseId = exercise.id,
@@ -170,7 +207,7 @@ fun MediaHero(
 
             // The one gesture layer, above the canvas: a drag turns the camera, a tap never reaches it
             // (the root's clickable owns that), and there is no text here to collide with either.
-            if (controller != null) {
+            if (controller != null && !presentsCharacter) {
                 val densityValue = density.density
                 Box(
                     modifier = Modifier

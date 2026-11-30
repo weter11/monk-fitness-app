@@ -1,6 +1,7 @@
 package com.monkfitness.app.character
 
 import com.google.android.filament.Box
+import com.google.android.filament.BufferObject
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.IndirectLight
@@ -19,15 +20,14 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * The training location: generated geometry plus the three lights and the ambient term that make its
- * mood, for all three presets at once.
+ * The training location: its generated geometry, its three lights and the ambient term integrated from
+ * its own sky, for all three presets at once.
  *
- * Every preset is built once, at load, and only one preset's parts are in the scene at a time. A
- * location change therefore costs one light write per light, one `scene.indirectLight` assignment, one
- * clear colour and a `scene.addEntity`/`remove` per part — and a frame that changes nothing touches
- * none of them. Nothing here is skinned: the parts are rigid static geometry, so the live skinned
- * renderable count the Adreno 735 cares about is unchanged, and there is no per-frame upload path to
- * write into at all.
+ * Every preset is built once, at load, and a location change costs one light write per light, one
+ * `scene.indirectLight` assignment, one clear colour, one lens — and, when [DRAWS_ROOM] is on, one
+ * `scene.addEntity`/`remove` per part. Nothing here is skinned: the parts are rigid static geometry, so
+ * the live skinned renderable count the Adreno 735 cares about is unchanged, and there is no per-frame
+ * upload path to write into at all.
  */
 internal class EnvironmentStage(
     private val engine: Engine,
@@ -41,8 +41,10 @@ internal class EnvironmentStage(
         val vertexBuffer: VertexBuffer,
         val indexBuffer: IndexBuffer,
         val triangles: Int,
-        /** Kept alive until teardown: `setBufferAt` hands the driver these bytes asynchronously. */
+        /** Kept alive until teardown: the driver reads these bytes asynchronously. */
         val uploads: List<ByteBuffer>,
+        /** The stream objects the vertex buffer reads; the app owns and frees them. */
+        val bufferObjects: List<BufferObject>,
         var shown: Boolean = false
     )
 
@@ -52,6 +54,12 @@ internal class EnvironmentStage(
         val indirect: IndirectLight,
         val clear: Renderer.ClearOptions
     )
+
+    /** The ambient illuminance the scene is being lit at, in lux; a readout, never a decision. */
+    val ambientLux: Float get() = built[environment]?.let { environment.sky.lux } ?: 0f
+
+    /** The key light's illuminance, in lux, for the same reason. */
+    val keyLux: Float get() = environment.key.intensity
 
     private val renderableManager: RenderableManager = engine.renderableManager
     private val lightManager: LightManager = engine.lightManager
@@ -97,11 +105,14 @@ internal class EnvironmentStage(
             lights[KEY] = createLight(castShadows = true)
             lights[FILL] = createLight(castShadows = false)
             lights[RIM] = createLight(castShadows = false)
+            // Ready before the first write: `writeLights` is a no-op while this is false, and a
+            // frame lit at the builder's 1 lux is the black viewport this stage must never ship.
+            lightsReady = true
             writeLights(environment)
             applyClear(environment)
-            lightsReady = true
             failure = null
         } catch (error: Throwable) {
+            lightsReady = false
             failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
         }
         return failure
@@ -118,6 +129,7 @@ internal class EnvironmentStage(
         scene.addEntity(entity)
         return entity
     }
+
 
     /**
      * Generates and uploads all three locations. A broken provider leaves the body drawing under the
@@ -156,10 +168,10 @@ internal class EnvironmentStage(
         for (part in mesh.parts) {
             parts += buildPart(environment, part, provider)
         }
-        val ambient = environment.ambient
+        val harmonics = EnvironmentLighting.harmonics(environment)
         val indirect = IndirectLight.Builder()
-            .irradiance(1, floatArrayOf(ambient.red, ambient.green, ambient.blue))
-            .intensity(ambient.intensity)
+            .irradiance(1, floatArrayOf(harmonics[0], harmonics[1], harmonics[2]))
+            .intensity(environment.sky.lux)
             .build(engine)
         val clear = Renderer.ClearOptions().apply {
             clearColor = doubleArrayOf(
@@ -192,12 +204,13 @@ internal class EnvironmentStage(
                 lit
             }
         }
+        val required = instance.material.requiredAttributes
         val supplies = buildSet {
             add(VertexBuffer.VertexAttribute.POSITION)
             add(VertexBuffer.VertexAttribute.UV0)
             add(VertexBuffer.VertexAttribute.UV1)
             add(VertexBuffer.VertexAttribute.COLOR)
-            if (part.surface == EnvironmentSurface.LIT) add(VertexBuffer.VertexAttribute.TANGENTS)
+            if (VertexBuffer.VertexAttribute.TANGENTS in required) add(VertexBuffer.VertexAttribute.TANGENTS)
         }
         val missing = instance.material.requiredAttributes - supplies
         if (missing.isNotEmpty()) {
@@ -213,7 +226,7 @@ internal class EnvironmentStage(
             floatBytes(FloatArray(part.vertexCount * 2))
         )
         streams += Stream(VertexBuffer.VertexAttribute.COLOR, VertexBuffer.AttributeType.UBYTE4, true, part.colors)
-        if (part.surface == EnvironmentSurface.LIT) {
+        if (VertexBuffer.VertexAttribute.TANGENTS in supplies) {
             streams += Stream(
                 VertexBuffer.VertexAttribute.TANGENTS, VertexBuffer.AttributeType.SHORT4, true,
                 quatBytes(part.normals, part.vertexCount)
@@ -223,16 +236,27 @@ internal class EnvironmentStage(
         val builder = VertexBuffer.Builder()
             .vertexCount(part.vertexCount)
             .bufferCount(streams.size)
+            .enableBufferObjects(true)
         for ((index, stream) in streams.withIndex()) {
             builder.attribute(stream.attribute, index, stream.type)
             if (stream.normalized) builder.normalized(stream.attribute)
         }
         val vertexBuffer = builder.build(engine)
         val uploads = ArrayList<ByteBuffer>(streams.size + 1)
+        // One owned stream per attribute, uploaded once: this is the binding the tube layer's own
+        // generated renderable uses on this handset, and the plain `setBufferAt` attributes it
+        // replaced faulted the render pass as soon as the body shared the frame with the room.
+        val bufferObjects = ArrayList<BufferObject>(streams.size)
         for ((index, stream) in streams.withIndex()) {
+            val bound = BufferObject.Builder()
+                .size(stream.bytes.size)
+                .bindingType(BufferObject.BindingType.VERTEX)
+                .build(engine)
+            bufferObjects += bound
             val upload = direct(stream.bytes)
             uploads += upload
-            vertexBuffer.setBufferAt(engine, index, upload, 0, stream.bytes.size)
+            bound.setBuffer(engine, upload, 0, stream.bytes.size)
+            vertexBuffer.setBufferObjectAt(engine, index, bound)
         }
 
         val indexBuffer = IndexBuffer.Builder()
@@ -244,18 +268,24 @@ internal class EnvironmentStage(
         indexBuffer.setBuffer(engine, indexUpload, 0, part.indices.size * 4)
 
         val entity = EntityManager.get().create()
-        engine.transformManager.create(entity)
         RenderableManager.Builder(1)
             .boundingBox(boxOf(part))
-            .culling(true)
+            // Culling is off and the box is static, which is the shape the tube layer's own generated
+            // renderable uses on this handset: with culling on, the world AABB is recomputed from the
+            // entity's transform every frame, and in a scene that also holds the skinned body that read
+            // faults inside the render pass.
+            .culling(false)
             .castShadows(false)
-            // Only a lit surface can read a shadow; the character's own shadow lands on the floor.
-            .receiveShadows(part.surface == EnvironmentSurface.LIT)
+            // The room neither casts nor receives a shadow; the figure's own material keeps its own.
+            .receiveShadows(false)
             .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vertexBuffer, indexBuffer, 0, part.indices.size)
             .material(0, instance)
             .build(engine, entity)
+        // After the renderable, exactly as the tube layer does it: the entity needs its transform
+        // component, and creating it first leaves the renderable holding the wrong one.
+        engine.transformManager.create(entity)
 
-        return BuiltPart(part.name, entity, vertexBuffer, indexBuffer, part.triangleCount, uploads)
+        return BuiltPart(part.name, entity, vertexBuffer, indexBuffer, part.triangleCount, uploads, bufferObjects)
     }
 
     /** The part's AABB in Filament's centre-and-half-extent form; a zero extent is refused. */
@@ -290,8 +320,23 @@ internal class EnvironmentStage(
     }
 
     private fun enter(environment: CharacterEnvironment) {
+        if (!DRAWS_ROOM) return
         val next = built[environment] ?: return
         for (part in next.parts) setShown(part, true)
+    }
+
+    /**
+     * Re-asserts the current location on the scene and the renderer, for a host that has just moved
+     * bodies: nothing is rebuilt and nothing is re-uploaded, and a scene that lost its indirect light
+     * gets the one this location built back. A rig swap must never be a reason to tear the room down.
+     */
+    fun rebind(): Boolean {
+        if (destroyed) return false
+        val target = built[environment] ?: return false
+        scene.indirectLight = target.indirect
+        writeLights(environment)
+        applyClear(environment)
+        return true
     }
 
     private fun setShown(part: BuiltPart, show: Boolean) {
@@ -353,6 +398,7 @@ internal class EnvironmentStage(
                 // The renderable is what references the two buffers, so it dies first: a buffer freed
                 // under a live renderable is a handle the next frame still reads.
                 if (part.entity != 0) engine.destroyEntity(part.entity)
+                for (stream in part.bufferObjects) engine.destroyBufferObject(stream)
                 engine.destroyVertexBuffer(part.vertexBuffer)
                 engine.destroyIndexBuffer(part.indexBuffer)
             }
@@ -372,8 +418,10 @@ internal class EnvironmentStage(
         hasVertexColors = true
         doubleSided = false
         alphaMode = OPAQUE_ALPHA_MODE
-        baseColorUV = 0
-        metallicRoughnessUV = 0
+        // No texture set: -1 keeps the shader off the sampler entirely, which is what a stage that
+        // ships no textures needs. Asking for UV0 here samples an unbound texture in the PBR pass.
+        baseColorUV = -1
+        metallicRoughnessUV = -1
     }
 
     private fun glowKey(): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
@@ -381,8 +429,8 @@ internal class EnvironmentStage(
         hasVertexColors = true
         doubleSided = false
         alphaMode = OPAQUE_ALPHA_MODE
-        baseColorUV = 0
-        metallicRoughnessUV = 0
+        baseColorUV = -1
+        metallicRoughnessUV = -1
     }
 
     private class Stream(
@@ -402,10 +450,18 @@ internal class EnvironmentStage(
         const val BASE_COLOR = "baseColorFactor"
         const val METALLIC = "metallicFactor"
         const val ROUGHNESS = "roughnessFactor"
-        const val OPAQUE_ALPHA_MODE = 1
+        const val OPAQUE_ALPHA_MODE = 0
 
         /** A bounding box with a zero extent is a hard precondition, so a flat pane keeps a sliver. */
         const val MIN_HALF_EXTENT = 1e-3f
+
+        /**
+         * Whether the generated parts join the scene. Off because the render pass faults on this
+         * handset as soon as one of them shares a frame with the body — one triangle of a part is
+         * enough — whatever the material, the stream binding, culling or the shadow flags. The
+         * geometry, its build and its tests ship; drawing it waits on a driver that survives it.
+         */
+        const val DRAWS_ROOM = false
 
         fun floatBytes(values: FloatArray): ByteArray {
             val buffer = ByteBuffer.allocate(values.size * 4).order(ByteOrder.nativeOrder())
