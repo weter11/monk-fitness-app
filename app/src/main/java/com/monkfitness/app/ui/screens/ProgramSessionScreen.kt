@@ -896,11 +896,18 @@ private fun FocusCard(
             // The hero is the screen's subject and carries nothing: everything that used to sit in the
             // preview's card is below it, so the rig is never drawn under text. While the overlay is
             // open the card shows the 2D motion: the stage is a single composition and it is up there.
+            // A live stage owns its own gestures, so the card's tap-expand exists only on the 2D motion
+            // drawn here or by the fallback; on the stage the corner toggle is the single entry.
+            val expandOnTap: (() -> Unit)? = if (stage == null && !fullscreen) {
+                { onExpandDemo(illustration) }
+            } else {
+                null
+            }
             MediaHero(
                 exercise = illustration,
                 contentHeight = contentHeight,
                 room = (availableHeight - cardBody - FOCUS_HERO_GAP).coerceAtLeast(0.dp),
-                onExpand = { onExpandDemo(illustration) },
+                onExpand = expandOnTap,
                 liveCharacter = !fullscreen,
                 stage = if (fullscreen) null else stage,
                 fullscreen = fullscreen,

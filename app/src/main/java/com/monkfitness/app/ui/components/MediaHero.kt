@@ -10,9 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -23,8 +20,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -59,7 +54,8 @@ import com.monkfitness.app.render.rememberAnimationController
  * the height at which the rig fills [HeroGeometry.RIG_HEIGHT_FRACTION] of it, and the frame is fitted
  * at the pose's authored camera with the fit itself as the ceiling, so the athlete grows with the
  * surface instead of being pinned at the pose's authored zoom. A drag rotates the camera until the
- * hero would crop the figure; a tap opens the expanded demo.
+ * hero would crop the figure; a tap opens the expanded demo — except on a live stage, whose own gestures
+ * own the surface and whose corner toggle is then the single way out of the card.
  *
  * @param liveCharacter true only for the screen's active exercise; lists keep the 2D renderer.
  * @param stage a stage the caller owns — composed instead of the 2D motion, and never composed twice.
@@ -166,9 +162,8 @@ fun MediaHero(
         }
 
         val skeletonAnimation = exercise?.skeletonAnimation
-        // The 3D stage owns its own gestures, so a tap cannot reach this card; the expand affordance
-        // moves into the corner where the stage's own fullscreen button does not sit.
-        val expandByButton = presentsCharacter && onExpand != null
+        // A live stage owns its own gestures, so the card's tap cannot reach it: no clickable here means
+        // the stage's corner toggle is the only fullscreen entry, not a second one beside it.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -176,7 +171,7 @@ fun MediaHero(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .semantics { contentDescription = heroLabel }
                 .then(
-                    if (onExpand != null && !expandByButton) {
+                    if (onExpand != null && !presentsCharacter) {
                         Modifier.clickable(onClickLabel = expandLabel, onClick = onExpand)
                     } else {
                         Modifier
@@ -230,26 +225,6 @@ fun MediaHero(
                             }
                         }
                 )
-            }
-
-            if (expandByButton && onExpand != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xB30B0F14))
-                        .clickable(onClickLabel = expandLabel, onClick = onExpand),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_fullscreen),
-                        contentDescription = expandLabel,
-                        tint = Color(0xFFE6EDF5),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
             }
         }
     }
