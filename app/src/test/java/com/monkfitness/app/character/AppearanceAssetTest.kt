@@ -11,6 +11,11 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.sqrt
 
+/** The joints the compression set is allowed to ride, mirroring the generator's own mask. */
+private val TORSO_OR_LEG = setOf(
+    "Hips", "Spine", "Chest", "Neck", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"
+)
+
 /**
  * The appearance assets are cut on the body they dress: the same 34 joints in the same order, hair and
  * eyes bound to the head alone, a garment bound to the torso and legs and standing outside the skin in
@@ -25,6 +30,7 @@ class AppearanceAssetTest {
     private val assets = HashMap<String, AppearanceAsset>()
     private val rigs = HashMap<String, GltfRig>()
     private val positionsCache = HashMap<String, List<FloatArray>>()
+    private val torsoCache = HashMap<String, List<FloatArray>>()
 
     private fun bytes(path: String): ByteArray {
         val file = File("src/main/assets/$path")
@@ -229,11 +235,10 @@ class AppearanceAssetTest {
         // front-to-back axis runs over every band, where the ribs and thighs are deeper than a hand.
         val band = 0.04f
         val hemLowest = 0.20f
-        val handLowest = 0.70f
 
         for (preset in CharacterPreset.entries) {
             val garment = appearance(preset).part(ApparelSet.COMPRESSION_SET.meshName)!!
-            val bones = skin(preset)
+            val bones = torsoSkin(preset)
 
             val depth = HashMap<Int, Pair<Float, Float>>()
             for (p in bones) {
@@ -253,7 +258,7 @@ class AppearanceAssetTest {
 
             val width = HashMap<Int, Pair<Float, Float>>()
             for (p in bones) {
-                if (p[1] > handLowest || p[1] < hemLowest || abs(p[0]) >= 0.24f) continue
+                if (p[1] < hemLowest || abs(p[0]) >= 0.24f) continue
                 val key = (p[1] / band).toInt()
                 val cell = width[key] ?: (0f to 0f)
                 width[key] = maxOf(cell.first, abs(p[0])) to cell.second
@@ -261,7 +266,7 @@ class AppearanceAssetTest {
             for (vertex in 0 until garment.vertexCount) {
                 val x = garment.positions[vertex * 3]
                 val y = garment.positions[vertex * 3 + 1]
-                if (y > handLowest || y < hemLowest || abs(x) >= 0.24f) continue
+                if (y < hemLowest || abs(x) >= 0.24f) continue
                 val key = (y / band).toInt()
                 val cell = width[key] ?: (0f to 0f)
                 width[key] = cell.first to maxOf(cell.second, abs(x))
@@ -292,7 +297,8 @@ class AppearanceAssetTest {
             assertTrue("${preset.id} compared $comparedWidth width bands", comparedWidth > 3)
 
             // A garment wider than the arms would be a cape: it stays inside the body's own silhouette.
-            val bodyWidest = bones.maxOf { abs(it[0]) }
+            // the whole body, arms included: a garment wider than the arms would be a cape
+            val bodyWidest = skin(preset).maxOf { abs(it[0]) }
             val garmentWidest = (0 until garment.vertexCount).maxOf { abs(garment.positions[it * 3]) }
             assertTrue(
                 "${preset.id} garment reaches ${garmentWidest} m, the body ${bodyWidest} m",
@@ -438,6 +444,50 @@ class AppearanceAssetTest {
     }
 
     /** The body's own vertices, in asset metres. */
+    /**
+     * Skin vertices the garment is bound to: those whose strongest influence is a torso or leg joint.
+     *
+     * The band comparison used to end the lateral axis at a fixed height, because the hands hang
+     * beside the thighs and a cloth that may not bind the arms could never be wider than a fingertip.
+     * Weighting is the honest test of the same thing: a vertex the garment is not attached to is not
+     * a vertex the garment can be expected to cover.
+     */
+    private fun torsoSkin(preset: CharacterPreset): List<FloatArray> {
+        val path = preset.bodyAssetPath
+        return torsoCache.getOrPut(path) {
+            val root = document(path)
+            val primitive = root.getJSONArray("meshes").getJSONObject(0)
+                .getJSONArray("primitives").getJSONObject(0)
+            val attributes = primitive.getJSONObject("attributes")
+            val jointNames = root.getJSONArray("skins").getJSONObject(0).getJSONArray("joints").let { joints ->
+                (0 until joints.length()).map {
+                    root.getJSONArray("nodes").getJSONObject(joints.getInt(it)).optString("name")
+                }
+            }
+            val bin = binary(path)
+            val jointsAccessor = root.getJSONArray("accessors").getJSONObject(attributes.getInt("JOINTS_0"))
+            val jointsView = root.getJSONArray("bufferViews").getJSONObject(jointsAccessor.getInt("bufferView"))
+            val jointsStart = jointsView.optInt("byteOffset", 0) + jointsAccessor.optInt("byteOffset", 0)
+            val weightsAccessor = root.getJSONArray("accessors").getJSONObject(attributes.getInt("WEIGHTS_0"))
+            val weightsView = root.getJSONArray("bufferViews").getJSONObject(weightsAccessor.getInt("bufferView"))
+            val weightsStart = weightsView.optInt("byteOffset", 0) + weightsAccessor.optInt("byteOffset", 0)
+
+            positions(path).filterIndexed { vertex, _ ->
+                var best = -1
+                var bestWeight = 0f
+                for (slot in 0 until 4) {
+                    val weight = bin.getFloat(weightsStart + vertex * 16 + slot * 4)
+                    if (weight > bestWeight) {
+                        bestWeight = weight
+                        best = bin.get(jointsStart + vertex * 4 + slot).toInt() and 0xFF
+                    }
+                }
+                val joint = jointNames.getOrNull(best)
+                joint != null && TORSO_OR_LEG.any { it == joint }
+            }
+        }
+    }
+
     private fun positions(path: String): List<FloatArray> {
         val root = document(path)
         val primitive = root.getJSONArray("meshes").getJSONObject(0)

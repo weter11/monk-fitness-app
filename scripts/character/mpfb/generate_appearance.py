@@ -96,8 +96,8 @@ TRIANGLE_SHARE = {
 # construction and keep pace with the body through a deep squat, which a re-fitted CC0 garment that
 # merely surrounds the body cannot do.
 GARMENT_OFFSET_M = 0.004
-GARMENT_COLLAR_M = 1.462
-GARMENT_HEM_M = 0.705
+GARMENT_COLLAR_M = 1.439
+GARMENT_HEM_M = 0.620
 GARMENT_BONES = ("Hips", "Spine", "Chest", "Neck",
                  "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")
 
@@ -409,6 +409,8 @@ def main():
     # offset after the cut: a collapse decimation pulls vertices inward, so lifting first would leave
     # the cloth inside the skin wherever it removed geometry
     shell["positions"] = (shell["positions"] + shell["normals"] * GARMENT_OFFSET_M).astype(np.float32)
+    # the lift can push the collar and hem rows past their cuts, so hold them at the trim line
+    shell["positions"][:, 1] = np.clip(shell["positions"][:, 1], GARMENT_HEM_M, GARMENT_COLLAR_M)
     shell["weights"] = bind_policy("Apparel_CompressionSet", shell["weights"].astype(np.float64),
                                    shell["positions"].astype(np.float64), ours_pos).astype(np.float32)
     out["Apparel_CompressionSet"] = shell
