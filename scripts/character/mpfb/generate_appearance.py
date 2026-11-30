@@ -102,9 +102,11 @@ GARMENT_OFFSET_M = 0.004
 GARMENT_PIECES = {
     # The edges sit just inside a 4 cm band boundary: a cut placed mid-band leaves the skin's own peak
     # at the top of a band the cloth has already left, which reads as poke-through that is not there.
-    "male": ((1.040, 1.4399), (0.680, 1.0399)),
+    "male": ((1.0805, 1.4399), (0.680, 1.0399)),
     "female": ((1.240, 1.4399), (0.680, 1.0399)),
 }
+INSEAM_TOP_M = 0.840
+INSEAM_HALF_WIDTH_M = 0.055
 GARMENT_BONES = ("Hips", "Spine", "Chest", "Neck",
                  "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")
 
@@ -148,6 +150,12 @@ def compression_shell(body_positions, body_normals, body_triangles, body_weights
         keep |= on_body & (y > low) & (y < high)
 
     faces = body_triangles[np.all(keep[body_triangles], axis=1)]
+    # Carve the inseam: the body's own crotch bridge would otherwise join the two legs of the shorts
+    # into a skirt. Below the crotch the inner thigh faces go, and each leg keeps its own opening.
+    if len(faces):
+        centroids = body_positions[faces].mean(axis=1)
+        bridge = (centroids[:, 1] < INSEAM_TOP_M) & (np.abs(centroids[:, 0]) < INSEAM_HALF_WIDTH_M)
+        faces = faces[~bridge]
     used = np.unique(faces)
     remap = -np.ones(len(body_positions), dtype=np.int64)
     remap[used] = np.arange(len(used))
