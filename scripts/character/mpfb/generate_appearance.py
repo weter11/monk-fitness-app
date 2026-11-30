@@ -96,8 +96,15 @@ TRIANGLE_SHARE = {
 # construction and keep pace with the body through a deep squat, which a re-fitted CC0 garment that
 # merely surrounds the body cannot do.
 GARMENT_OFFSET_M = 0.004
-GARMENT_COLLAR_M = 1.439
-GARMENT_HEM_M = 0.620
+# Two pieces, cut from the same skin: a top that ends above the waist and shorts that end at the
+# waistband. The midriff between them is why a woman's set reads as a crop top and shorts rather than
+# a dress, and the shorts separate per leg because the body's own surface does below the crotch.
+GARMENT_PIECES = {
+    # The edges sit just inside a 4 cm band boundary: a cut placed mid-band leaves the skin's own peak
+    # at the top of a band the cloth has already left, which reads as poke-through that is not there.
+    "male": ((1.040, 1.4399), (0.680, 1.0399)),
+    "female": ((1.240, 1.4399), (0.680, 1.0399)),
+}
 GARMENT_BONES = ("Hips", "Spine", "Chest", "Neck",
                  "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")
 
@@ -125,7 +132,7 @@ def bind_policy(part, W, co, ours_pos):
     return W
 
 
-def compression_shell(body_positions, body_normals, body_triangles, body_weights):
+def compression_shell(body_positions, body_normals, body_triangles, body_weights, gender):
     """The athletic set: the body's own torso and thigh surface, lifted 4 mm along its normals.
 
     Vertices keep the body's skin weights, so the cloth bends with the same joints the skin does and
@@ -136,7 +143,9 @@ def compression_shell(body_positions, body_normals, body_triangles, body_weights
     allowed = [gb.OUR_BONES.index(b) for b in GARMENT_BONES if b in gb.OUR_BONES]
     on_body = np.isin(dominant, allowed)
     y = body_positions[:, 1]
-    keep = on_body & (y > GARMENT_HEM_M) & (y < GARMENT_COLLAR_M)
+    keep = np.zeros(len(y), dtype=bool)
+    for low, high in GARMENT_PIECES[gender]:
+        keep |= on_body & (y > low) & (y < high)
 
     faces = body_triangles[np.all(keep[body_triangles], axis=1)]
     used = np.unique(faces)
@@ -405,13 +414,18 @@ def main():
                                 "material": material})
         bpy.data.objects.remove(obj, do_unlink=True)
 
-    shell = compression_shell(body_final, body_normals_gltf, body_tris, gb.full_body_weights(human))
+    shell = compression_shell(body_final, body_normals_gltf, body_tris,
+                              gb.full_body_weights(human), args.gender)
     shell = decimate_shell(shell, TRIANGLE_SHARE["Apparel_CompressionSet"])
     # offset after the cut: a collapse decimation pulls vertices inward, so lifting first would leave
     # the cloth inside the skin wherever it removed geometry
     shell["positions"] = (shell["positions"] + shell["normals"] * GARMENT_OFFSET_M).astype(np.float32)
-    # the lift and the smoothing can push the trim rows past their cuts, so hold them at the line
-    shell["positions"][:, 1] = np.clip(shell["positions"][:, 1], GARMENT_HEM_M, GARMENT_COLLAR_M)
+    # the lift can push a trim row past its cut, so hold every vertex inside the piece it belongs to
+    (top_low, top_high), (shorts_low, shorts_high) = GARMENT_PIECES[args.gender]
+    positions = shell["positions"]
+    in_top = positions[:, 1] > top_low - 0.02
+    positions[in_top, 1] = np.clip(positions[in_top, 1], top_low, top_high)
+    positions[~in_top, 1] = np.clip(positions[~in_top, 1], shorts_low, shorts_high)
     shell["weights"] = bind_policy("Apparel_CompressionSet", shell["weights"].astype(np.float64),
                                    shell["positions"].astype(np.float64), ours_pos).astype(np.float32)
     out["Apparel_CompressionSet"] = shell

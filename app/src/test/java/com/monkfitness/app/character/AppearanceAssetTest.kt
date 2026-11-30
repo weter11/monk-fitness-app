@@ -282,7 +282,18 @@ class AppearanceAssetTest {
                     clothDepth > skinDepth
                 )
             }
-            assertTrue("${preset.id} compared $comparedDepth depth bands", comparedDepth > 20)
+            // Two pieces over one body: a top and shorts cover the chest, the waist and the thighs,
+            // and the stretch between them is not cloth. Counting the bands the set actually covers
+            // is what the single contiguous span was standing in for.
+            assertTrue("${preset.id} covered $comparedDepth depth bands", comparedDepth >= 12)
+
+            val covered = depth.filterValues { it.second > 0f }.keys.sorted()
+            if (preset == CharacterPreset.FEMALE_ATHLETIC) {
+                assertTrue(
+                    "${preset.id} must be a crop top and shorts with the midriff between them, not one span",
+                    (covered.first()..covered.last()).any { it !in covered }
+                )
+            }
 
             var comparedWidth = 0
             for ((key, bandValues) in width) {
