@@ -71,6 +71,7 @@ def build(npz_path, out_path):
         if colours.size:
             attributes["COLOR_0"] = buf.add(np.clip(colours * 255.0, 0, 255).astype(np.uint8),
                                             5121, "VEC4", len(pos), 34962)
+            buf.accessors[-1]["normalized"] = True
         prim = {"attributes": attributes,
                 "indices": idx_acc, "material": list(MATERIALS).index(material), "mode": 4}
         targets_out = []

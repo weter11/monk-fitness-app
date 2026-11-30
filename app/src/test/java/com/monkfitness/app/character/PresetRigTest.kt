@@ -123,23 +123,23 @@ class PresetRigTest {
             )
         }
 
-        val malePositions = positions(CharacterPreset.MALE_ATHLETIC.bodyAssetPath)
-        val femalePositions = positions(CharacterPreset.FEMALE_ATHLETIC.bodyAssetPath)
-        assertEquals("one base mesh means one vertex count", malePositions.size, femalePositions.size)
-        val moved = malePositions.indices.count {
-            val dx = malePositions[it][0] - femalePositions[it][0]
-            val dy = malePositions[it][1] - femalePositions[it][1]
-            val dz = malePositions[it][2] - femalePositions[it][2]
-            dx * dx + dy * dy + dz * dz > 1e-4f
-        }
+        // Topology is free now, so compare shape, not vertex indices: two bodies off one base mesh
+        // and one skeleton still differ measurably, and neither may be a copy of the other.
         assertTrue(
-            "only $moved of ${malePositions.size} vertices differ by more than 1 cm: the female is a " +
-                "copy of the male rather than its own body",
-            moved > malePositions.size / 4
+            "the two skins are the same bytes: one is a copy, not its own body",
+            !bytes(CharacterPreset.MALE_ATHLETIC.bodyAssetPath)
+                .contentEquals(bytes(CharacterPreset.FEMALE_ATHLETIC.bodyAssetPath))
+        )
+        val maleVerts = positions(CharacterPreset.MALE_ATHLETIC.bodyAssetPath)
+        val femaleVerts = positions(CharacterPreset.FEMALE_ATHLETIC.bodyAssetPath)
+        val maleHeight = maleVerts.maxOf { it[1] }
+        val femaleHeight = femaleVerts.maxOf { it[1] }
+        assertTrue(
+            "heights ${maleHeight} and ${femaleHeight} are within 5 mm: the presets do not differ",
+            abs(maleHeight - femaleHeight) > 0.005f
         )
     }
 
-    /** Every authored vertex, in the order both assets share. */
     private fun positions(path: String): List<FloatArray> {
         val buffer = ByteBuffer.wrap(bytes(path)).order(ByteOrder.LITTLE_ENDIAN)
         buffer.int

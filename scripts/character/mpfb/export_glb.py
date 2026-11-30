@@ -174,11 +174,11 @@ def build(npz_path, out_path, gender, check):
     index_of = {}
 
     def add_joint(i, parent_xyz):
-        name, parent, _ = BONES[i]
+        name, parent, offset = BONES[i]
         x, y, z = pos_of[name]
-        # Full precision: the test compares rest worlds to 1e-6, and rounding compounds down a chain.
-        node = {"name": name,
-                "translation": [x - parent_xyz[0], y - parent_xyz[1], z - parent_xyz[2]]}
+        # The table's own offset, verbatim: differencing accumulated absolutes costs an ulp per
+        # level, and downstream builders compare these bytes against the baseline rig.
+        node = {"name": name, "translation": [float(offset[0]), float(offset[1]), float(offset[2])]}
         nodes.append(node)
         here = len(nodes) - 1
         index_of[name] = here
