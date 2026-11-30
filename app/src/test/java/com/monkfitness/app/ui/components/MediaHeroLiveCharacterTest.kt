@@ -1,6 +1,7 @@
 package com.monkfitness.app.ui.components
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -27,6 +28,27 @@ class MediaHeroLiveCharacterTest {
         val file = File("src/main/java/com/monkfitness/app/ui/screens/$path")
         assertTrue("$path must be at the module root's path: ${file.absolutePath}", file.isFile)
         return file.readText()
+    }
+
+    /**
+     * One top-level function's body, closed by brace depth. A contract on a single composable must not be
+     * satisfiable by the same text in a neighbour's body.
+     */
+    private fun functionBody(text: String, name: String): String {
+        val start = text.indexOf("fun $name(")
+        assertTrue("$name must still be declared", start >= 0)
+        val open = text.indexOf('{', start)
+        var depth = 0
+        for (index in open until text.length) {
+            when (text[index]) {
+                '{' -> depth += 1
+                '}' -> {
+                    depth -= 1
+                    if (depth == 0) return text.substring(open, index + 1)
+                }
+            }
+        }
+        throw AssertionError("$name must close its body")
     }
 
     @Test
@@ -88,6 +110,43 @@ class MediaHeroLiveCharacterTest {
                 1, Regex("CharacterStage\\(").findAll(text).count()
             )
         }
+    }
+
+    @Test
+    fun theLiveHeroKeepsOneFullscreenEntryAndDropsTheCornerExpandButton() {
+        val text = source("MediaHero.kt")
+
+        assertFalse(
+            "a top-start corner button is a second fullscreen entry beside the stage's own toggle",
+            text.contains("Alignment.TopStart")
+        )
+        assertFalse(
+            "the hero must not draw a fullscreen icon itself: the stage's toggle is the one entry point",
+            text.contains("ic_fullscreen")
+        )
+        assertFalse(
+            "the branch that drew the corner button is what duplicated the toggle",
+            text.contains("expandByButton")
+        )
+        assertTrue(
+            "the card's tap-expand must stand down whenever the 3D stage owns the surface",
+            text.contains("if (onExpand != null && !presentsCharacter) {")
+        )
+    }
+
+    @Test
+    fun theExpandedDemoNeverClaimsTheStageTheCardBehindItOwns() {
+        val body = functionBody(screen("ProgramSessionScreen.kt"), "ExpandedDemo")
+
+        assertTrue(
+            "the dialog's demo must be the 2D motion, or its claim is refused while the card's stage runs",
+            body.contains("liveCharacter = false")
+        )
+        assertFalse(
+            "a second live claim in the dialog is exactly the collision this test exists to catch",
+            body.contains("liveCharacter = true")
+        )
+        assertFalse("the dialog must not compose a stage of its own", body.contains("CharacterStage("))
     }
 
     @Test
