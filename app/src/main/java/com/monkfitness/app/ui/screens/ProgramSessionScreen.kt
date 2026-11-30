@@ -768,7 +768,10 @@ private fun ExpandedDemo(demo: Exercise, onDismiss: () -> Unit) {
                     ExerciseHeroMedia(
                         exercise = demo,
                         height = (room * 0.65f).coerceAtLeast(160.dp),
-                        liveCharacter = true
+                        // The 2D motion, deliberately: the card behind this dialog already owns the one
+                        // 3D stage, and a second claimant is refused as "another view already owns the
+                        // character" — the dialog would then show a dead box instead of a demo.
+                        liveCharacter = false
                     )
                     Spacer(modifier = Modifier.weight(1f))
                     Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
