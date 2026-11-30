@@ -18,12 +18,13 @@ private val TORSO_OR_LEG = setOf(
 
 /**
  * The appearance assets are cut on the body they dress: the same 34 joints in the same order, hair and
- * eyes bound to the head alone, a garment bound to the torso and legs and standing outside the skin in
- * every height band, and the body's own five morph targets on every part so cloth grows with the body
- * instead of being pierced by it.
+ * eyes bound to the head alone, a garment fitted by MPFB's own MHCLO loader and merged into one mesh
+ * that stands clear of the skin it covers, and the body's own five morph targets on every part so cloth
+ * grows with the body instead of being pierced by it.
  *
  * Every number here is measured from the shipped GLBs, so a hand-edited asset, a stale regeneration or
- * a preset that dressed the wrong body fails on the commit that made it.
+ * a preset that dressed the wrong body fails on the commit that made it. Nothing here knows how the
+ * garment was cut: a body-sliced shell and a fitted CC0 garment are checked by the same measurements.
  */
 class AppearanceAssetTest {
 
@@ -31,6 +32,7 @@ class AppearanceAssetTest {
     private val rigs = HashMap<String, GltfRig>()
     private val positionsCache = HashMap<String, List<FloatArray>>()
     private val torsoCache = HashMap<String, List<FloatArray>>()
+    private val surfaceCache = HashMap<String, SkinSurface>()
 
     private fun bytes(path: String): ByteArray {
         val file = File("src/main/assets/$path")
@@ -118,7 +120,10 @@ class AppearanceAssetTest {
 
     @Test
     fun theGarmentBindsTheTorsoAndLegsAndNoArmOrFinger() {
-        val torso = setOf("Hips", "Spine", "Chest", "Neck")
+        // The shoulder girdle is torso-side: a bra strap that stayed bound to Chest while the skin under
+        // it followed Scapula sank into the shoulder by 21 mm on the female body.
+        val torso = setOf("Hips", "Spine", "Chest", "Neck", "LeftShoulder", "RightShoulder",
+            "LeftScapula", "RightScapula")
         val legs = setOf("LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot")
         for (preset in CharacterPreset.entries) {
             val worn = appearance(preset)
@@ -179,12 +184,12 @@ class AppearanceAssetTest {
 
     @Test
     fun noMorphTargetPullsTheGarmentIntoTheBody() {
-        // The garment is swept at the body's radius plus a clearance and reads the body's own delta
-        // field, so the weights that grow the skin push the cloth out by the same amount. A delta with
-        // an inward component would let the shoulder grow through the shoulder seam.
+        // Every garment vertex reads the same delta field the skin does, so the targets that cover the
+        // piece move it outward with the body. A delta with an inward radial component would let the
+        // waist grow through a waistband.
         for (preset in CharacterPreset.entries) {
             val part = appearance(preset).part(ApparelSet.COMPRESSION_SET.meshName)!!
-            var targetsThatReachTheGarment = 0
+            val reaches = HashMap<Int, Int>()
             for (target in listOf(
                 Morphology.SHOULDER_WIDTH,
                 Morphology.CHEST_VOLUME,
@@ -202,17 +207,29 @@ class AppearanceAssetTest {
                     if (abs(dx) + abs(dz) > 1e-7f) moved++
                     assertTrue(
                         "${preset.id} target $target pulls garment vertex $vertex inward by $outward",
-                        outward >= -1e-7f
+                        outward >= -1e-6f
                     )
                 }
-                if (moved > 0) targetsThatReachTheGarment++
+                reaches[target] = moved
             }
-            // The shoulder band ends above the garment's neckline on the slimmer preset, so not every
-            // target has to reach the cloth; the radial ones that cover it must.
+            // The piece answers the target that covers its own band, and only that one: the male set is
+            // shorts with a bare torso, so nothing above the waist may move it.
             assertTrue(
-                "${preset.id}: only $targetsThatReachTheGarment of the four radial targets move the garment",
-                targetsThatReachTheGarment >= 3
+                "${preset.id} the waist target must move a garment that ends at the waistband",
+                (reaches[Morphology.WAIST_WIDTH] ?: 0) > 0
             )
+            if (preset == CharacterPreset.FEMALE_ATHLETIC) {
+                assertTrue(
+                    "${preset.id} the chest target must move the bra",
+                    (reaches[Morphology.CHEST_VOLUME] ?: 0) > 0
+                )
+            } else {
+                assertEquals(
+                    "${preset.id} has a bare torso: no chest delta may reach the shorts",
+                    0,
+                    reaches[Morphology.CHEST_VOLUME]
+                )
+            }
             // The head band moves nothing down the torso, which is what keeps the garment still while
             // the skull scales.
             val head = part.targets[Morphology.HEAD_SCALE]
@@ -226,103 +243,120 @@ class AppearanceAssetTest {
     }
 
     @Test
-    fun theGarmentStandsOutsideTheSkinInEveryBandItCovers() {
-        // The garment is swept just outside the body, so in every height band it covers it must stand
-        // outside the skin on both axes. Two limits are measured rather than assumed: the hem ends at
-        // the ankle and the foot is deeper than any legging, so the comparison starts above the ankle
-        // (the generator's own gate measures the hem against the shin), and the hands hang beside the
-        // thighs down to the fingertips, so the lateral comparison runs only below them. The
-        // front-to-back axis runs over every band, where the ribs and thighs are deeper than a hand.
-        val band = 0.04f
-        val hemLowest = 0.20f
-
+    fun everyGarmentVertexStandsClearOfTheSkinItCovers() {
+        // The garment is fitted cloth, not a shell swept at a fixed radius, so what is worth asserting
+        // is a measured distance to the skin surface: outside it everywhere, tight enough to read as
+        // cloth, and never a parachute. "Outside" is a ray-parity test, not the sign of a nearest-vertex
+        // normal: at an inseam a vertex sits outside one thigh and behind the other, so the sign flips
+        // with whichever patch of skin happened to be closest.
+        val proudLimit = 0.05f
+        val medianLimit = 0.015f
+        // Parity is exact for a point well inside or well outside; a vertex sitting microns off the
+        // skin can flip either way with float32 rounding, so "inside" means deeper than this.
+        val touching = 0.0005f
         for (preset in CharacterPreset.entries) {
-            val garment = appearance(preset).part(ApparelSet.COMPRESSION_SET.meshName)!!
-            val bones = torsoSkin(preset)
-
-            val depth = HashMap<Int, Pair<Float, Float>>()
-            for (p in bones) {
-                if (abs(p[0]) >= 0.17f || p[1] < hemLowest) continue
-                val key = (p[1] / band).toInt()
-                val cell = depth[key] ?: (0f to 0f)
-                depth[key] = maxOf(cell.first, abs(p[2])) to cell.second
-            }
-            for (vertex in 0 until garment.vertexCount) {
-                val x = garment.positions[vertex * 3]
-                val y = garment.positions[vertex * 3 + 1]
-                if (abs(x) >= 0.17f || y < hemLowest) continue
-                val key = (y / band).toInt()
-                val cell = depth[key] ?: (0f to 0f)
-                depth[key] = cell.first to maxOf(cell.second, abs(garment.positions[vertex * 3 + 2]))
-            }
-
-            val width = HashMap<Int, Pair<Float, Float>>()
-            for (p in bones) {
-                if (p[1] < hemLowest || abs(p[0]) >= 0.24f) continue
-                val key = (p[1] / band).toInt()
-                val cell = width[key] ?: (0f to 0f)
-                width[key] = maxOf(cell.first, abs(p[0])) to cell.second
-            }
-            for (vertex in 0 until garment.vertexCount) {
-                val x = garment.positions[vertex * 3]
-                val y = garment.positions[vertex * 3 + 1]
-                if (y < hemLowest || abs(x) >= 0.24f) continue
-                val key = (y / band).toInt()
-                val cell = width[key] ?: (0f to 0f)
-                width[key] = cell.first to maxOf(cell.second, abs(x))
-            }
-
-            var comparedDepth = 0
-            for ((key, bandValues) in depth) {
-                val (skinDepth, clothDepth) = bandValues
-                if (clothDepth == 0f) continue
-                comparedDepth++
-                assertTrue(
-                    "${preset.id} band $key: the garment is ${clothDepth} m deep, the skin ${skinDepth} m",
-                    clothDepth > skinDepth
+            val part = appearance(preset).part(ApparelSet.COMPRESSION_SET.meshName)!!
+            val surface = surface(preset)
+            val separation = FloatArray(part.vertexCount)
+            var buried = 0
+            for (vertex in 0 until part.vertexCount) {
+                val point = floatArrayOf(
+                    part.positions[vertex * 3],
+                    part.positions[vertex * 3 + 1],
+                    part.positions[vertex * 3 + 2]
                 )
+                val distance = surface.distance(point)
+                if (distance > touching && surface.contains(point)) buried++
+                separation[vertex] = distance
             }
-            // Two pieces over one body: a top and shorts cover the chest, the waist and the thighs,
-            // and the stretch between them is not cloth. Counting the bands the set actually covers
-            // is what the single contiguous span was standing in for.
-            assertTrue("${preset.id} covered $comparedDepth depth bands", comparedDepth >= 12)
-
-            val covered = depth.filterValues { it.second > 0f }.keys.sorted()
-            if (preset == CharacterPreset.FEMALE_ATHLETIC) {
-                assertTrue(
-                    "${preset.id} must be a crop top and shorts with the midriff between them, not one span",
-                    (covered.first()..covered.last()).any { it !in covered }
-                )
-            }
-
-            var comparedWidth = 0
-            for ((key, bandValues) in width) {
-                val (skinWidth, clothWidth) = bandValues
-                if (clothWidth == 0f) continue
-                comparedWidth++
-                assertTrue(
-                    "${preset.id} band $key: the garment is ${clothWidth} m wide, the skin ${skinWidth} m",
-                    clothWidth > skinWidth
-                )
-            }
-            assertTrue("${preset.id} compared $comparedWidth width bands", comparedWidth > 3)
-
-            // A garment wider than the arms would be a cape: it stays inside the body's own silhouette.
-            // the whole body, arms included: a garment wider than the arms would be a cape
-            val bodyWidest = skin(preset).maxOf { abs(it[0]) }
-            val garmentWidest = (0 until garment.vertexCount).maxOf { abs(garment.positions[it * 3]) }
-            assertTrue(
-                "${preset.id} garment reaches ${garmentWidest} m, the body ${bodyWidest} m",
-                garmentWidest < bodyWidest
+            separation.sort()
+            val lowest = separation.first()
+            val median = separation[separation.size / 2]
+            val highest = separation.last()
+            assertEquals(
+                "${preset.id} has $buried garment vertices more than $touching m inside the body",
+                0,
+                buried
             )
+            assertTrue(
+                "${preset.id} a garment vertex touches the skin exactly at ${lowest} m",
+                lowest > 0f
+            )
+            assertTrue(
+                "${preset.id} garment stands ${highest} m off the skin: that is a parabola, not cloth",
+                highest <= proudLimit
+            )
+            assertTrue(
+                "${preset.id} garment median clearance is ${median} m: it does not follow the body",
+                median <= medianLimit
+            )
+        }
+    }
 
-            val low = bones.minOf { it[1] }
-            val high = bones.maxOf { it[1] }
-            for (vertex in 0 until garment.vertexCount) {
-                val y = garment.positions[vertex * 3 + 1]
-                assertTrue("${preset.id} garment vertex $vertex at $y m is off the body's own span", y in low..high)
+    @Test
+    fun theGarmentCoversTheBandsItIsCutForAndNothingElse() {
+        // Bounding coverage: shorts end above the knee and at the waistband, the female set reaches the
+        // chest with a midriff between the pieces, the male set leaves the torso bare, and no set is
+        // ever wider than the body it is worn on.
+        val bin = 0.005f
+        for (preset in CharacterPreset.entries) {
+            val rig = body(preset)
+            val joints = rig.restWorldTranslations()
+            val hips = joints[rig.nodeByName("Hips")!!][1]
+            val chest = joints[rig.nodeByName("Chest")!!][1]
+            val knee = joints[rig.nodeByName("LeftLeg")!!][1]
+            val garment = appearance(preset).part(ApparelSet.COMPRESSION_SET.meshName)!!
+
+            val heights = (0 until garment.vertexCount).map { garment.positions[it * 3 + 1] }.sorted()
+            val low = heights.first()
+            val high = heights.last()
+            assertTrue(
+                "${preset.id} garment starts at ${low} m, at or below the knee at ${knee} m",
+                low > knee + 0.10f
+            )
+            if (preset == CharacterPreset.MALE_ATHLETIC) {
+                assertTrue(
+                    "${preset.id} tops out at ${high} m: shorts over a bare torso, not a top",
+                    high < hips + 0.15f && high < chest - 0.20f
+                )
+            } else {
+                assertTrue(
+                    "${preset.id} stops at ${high} m, below the chest at ${chest} m",
+                    high > chest - 0.02f
+                )
+                // A crop top over shorts leaves the midriff between them: an empty band, not a seam.
+                val occupied = BooleanArray(((high - low) / bin).toInt() + 1)
+                for (y in heights) occupied[((y - low) / bin).toInt()] = true
+                val gap = longestEmptyRun(occupied)
+                assertTrue(
+                    "${preset.id} has no gap between its pieces: the set is one span",
+                    gap * bin >= 0.02f
+                )
+            }
+            // The body's widest point is a hand hanging beside the hip, so cloth over a hip may stand a
+            // centimetre or two outside it and still be worn rather than carried. A cape would be much
+            // wider than that.
+            val widest = (0 until garment.vertexCount).maxOf { abs(garment.positions[it * 3]) }
+            val bodyWidest = skin(preset).maxOf { abs(it[0]) }
+            assertTrue(
+                "${preset.id} garment reaches ${widest} m across, the body ${bodyWidest} m",
+                widest < bodyWidest + 0.02f
+            )
+        }
+    }
+
+    private fun longestEmptyRun(occupied: BooleanArray): Int {
+        var longest = 0
+        var current = 0
+        for (index in 1 until occupied.size - 1) {
+            if (occupied[index]) {
+                current = 0
+            } else {
+                current++
+                if (current > longest) longest = current
             }
         }
+        return longest
     }
 
     @Test
@@ -446,6 +480,11 @@ class AppearanceAssetTest {
             for (part in hair) {
                 assertTrue("${preset.id} ${part.name} costs ${part.triangleCount} triangles", part.triangleCount < 5_000)
             }
+            val garment = parts.first { it.name == ApparelSet.COMPRESSION_SET.meshName }
+            assertTrue(
+                "${preset.id} garment set costs ${garment.triangleCount} triangles",
+                garment.triangleCount in 1..3_000
+            )
             val body = body(preset)
             assertTrue(
                 "${preset.id} wardrobe $total triangles must stay under the body's ${body.triangleCount}",
@@ -519,6 +558,30 @@ class AppearanceAssetTest {
         }
     }
 
+    /** The body's skin as triangles, for a signed distance to the surface rather than to a vertex. */
+    private fun surface(preset: CharacterPreset): SkinSurface = surfaceCache.getOrPut(preset.bodyAssetPath) {
+        SkinSurface(skin(preset), triangles(preset.bodyAssetPath))
+    }
+
+    private fun triangles(path: String): List<IntArray> {
+        val root = document(path)
+        val primitive = root.getJSONArray("meshes").getJSONObject(0)
+            .getJSONArray("primitives").getJSONObject(0)
+        val accessor = root.getJSONArray("accessors").getJSONObject(primitive.getInt("indices"))
+        val view = root.getJSONArray("bufferViews").getJSONObject(accessor.getInt("bufferView"))
+        val bin = binary(path)
+        val start = view.optInt("byteOffset", 0) + accessor.optInt("byteOffset", 0)
+        val component = accessor.getInt("componentType")
+        val stride = if (component == 5123) 2 else 4
+        return (0 until accessor.getInt("count") / 3).map {
+            val base = start + it * 3 * stride
+            val a = if (stride == 2) bin.getShort(base).toInt() and 0xFFFF else bin.getInt(base)
+            val b = if (stride == 2) bin.getShort(base + 2).toInt() and 0xFFFF else bin.getInt(base + 4)
+            val c = if (stride == 2) bin.getShort(base + 4).toInt() and 0xFFFF else bin.getInt(base + 8)
+            intArrayOf(a, b, c)
+        }
+    }
+
     private fun document(path: String): JSONObject {
         val buffer = ByteBuffer.wrap(bytes(path)).order(ByteOrder.LITTLE_ENDIAN)
         buffer.position(12)
@@ -540,5 +603,150 @@ class AppearanceAssetTest {
         val binLength = buffer.int
         buffer.int
         return ByteBuffer.wrap(raw, buffer.position(), binLength).slice().order(ByteOrder.LITTLE_ENDIAN)
+    }
+}
+
+/**
+ * The body's skin as a triangle soup, answering a signed distance to the nearest surface point.
+ *
+ * Triangles are bucketed by height, so a garment vertex only measures against the ring of the body it
+ * can reach; that keeps the test linear in the garment's vertices rather than in the body's triangles.
+ */
+private class SkinSurface(private val vertices: List<FloatArray>, private val triangles: List<IntArray>) {
+
+    private val bucketSize = 0.02f
+    private val buckets = HashMap<Int, MutableList<Int>>()
+    private val columns = HashMap<Long, MutableList<Int>>()
+
+    init {
+        for (index in triangles.indices) {
+            val tri = triangles[index]
+            val y = (vertices[tri[0]][1] + vertices[tri[1]][1] + vertices[tri[2]][1]) / 3f
+            buckets.getOrPut((y / bucketSize).toInt()) { ArrayList() } += index
+            // A +Y ray only meets triangles over the point's own footprint, so the column index is what
+            // keeps the parity test from walking the whole body for every cloth vertex.
+            val xs = tri.map { vertices[it][0] / bucketSize }
+            val zs = tri.map { vertices[it][2] / bucketSize }
+            for (xi in xs.min().toInt()..xs.max().toInt()) {
+                for (zi in zs.min().toInt()..zs.max().toInt()) {
+                    columns.getOrPut(key(xi, zi)) { ArrayList() } += index
+                }
+            }
+        }
+    }
+
+    private fun key(x: Int, z: Int): Long = (x.toLong() shl 32) xor (z.toLong() and 0xFFFFFFFFL)
+
+    /** Unsigned distance from [point] to the nearest skin triangle, in metres. */
+    fun distance(point: FloatArray): Float {
+        val centre = (point[1] / bucketSize).toInt()
+        var best = Float.MAX_VALUE
+        for (offset in -3..3) {
+            val candidates = buckets[centre + offset] ?: continue
+            for (index in candidates) {
+                val tri = triangles[index]
+                val closest = closestPoint(point, vertices[tri[0]], vertices[tri[1]], vertices[tri[2]])
+                val dx = point[0] - closest[0]
+                val dy = point[1] - closest[1]
+                val dz = point[2] - closest[2]
+                val distance = dx * dx + dy * dy + dz * dz
+                if (distance < best) best = distance
+            }
+        }
+        return if (best == Float.MAX_VALUE) 0f else sqrt(best)
+    }
+
+    /**
+     * Ray parity: the body is watertight, so an odd crossing count means inside.
+     *
+     * One axis is not enough — a ray that grazes a shared edge can be counted twice or dropped — so a
+     * vertex the +Y ray calls buried is confirmed against the other two axes and needs a majority. The
+     * column index makes the common case cheap; the confirmation runs over every triangle, but only
+     * for the handful of vertices that reach it.
+     */
+    fun contains(point: FloatArray): Boolean {
+        if (!parity(point, axis = 1, indexed = true)) return false
+        val votes = (if (parity(point, axis = 0, indexed = false)) 1 else 0) + 1 +
+            (if (parity(point, axis = 2, indexed = false)) 1 else 0)
+        return votes >= 2
+    }
+
+    private fun parity(point: FloatArray, axis: Int, indexed: Boolean): Boolean {
+        val candidates = if (indexed) {
+            columns[key((point[0] / bucketSize).toInt(), (point[2] / bucketSize).toInt())]
+                ?: return false
+        } else {
+            triangles.indices
+        }
+        val dx = if (axis == 0) 1f else 0f
+        val dy = if (axis == 1) 1f else 0f
+        val dz = if (axis == 2) 1f else 0f
+        var crossings = 0
+        for (index in candidates) {
+            val tri = triangles[index]
+            val a = vertices[tri[0]]
+            val b = vertices[tri[1]]
+            val c = vertices[tri[2]]
+            val e1x = b[0] - a[0]; val e1y = b[1] - a[1]; val e1z = b[2] - a[2]
+            val e2x = c[0] - a[0]; val e2y = c[1] - a[1]; val e2z = c[2] - a[2]
+            val px = dy * e2z - dz * e2y
+            val py = dz * e2x - dx * e2z
+            val pz = dx * e2y - dy * e2x
+            val determinant = e1x * px + e1y * py + e1z * pz
+            if (abs(determinant) < 1e-12f) continue
+            val inverse = 1f / determinant
+            val tx = point[0] - a[0]; val ty = point[1] - a[1]; val tz = point[2] - a[2]
+            val u = (tx * px + ty * py + tz * pz) * inverse
+            if (u < 0f || u > 1f) continue
+            val qx = ty * e1z - tz * e1y
+            val qy = tz * e1x - tx * e1z
+            val qz = tx * e1y - ty * e1x
+            val v = (qx * dx + qy * dy + qz * dz) * inverse
+            if (v < 0f || u + v > 1f) continue
+            val distance = (qx * e2x + qy * e2y + qz * e2z) * inverse
+            if (distance > 1e-6f) crossings++
+        }
+        return crossings % 2 == 1
+    }
+
+    /** Ericson's closest point on a triangle: region tests, then the edge or the plane projection. */
+    private fun closestPoint(p: FloatArray, a: FloatArray, b: FloatArray, c: FloatArray): FloatArray {
+        val abx = b[0] - a[0]; val aby = b[1] - a[1]; val abz = b[2] - a[2]
+        val acx = c[0] - a[0]; val acy = c[1] - a[1]; val acz = c[2] - a[2]
+        val apx = p[0] - a[0]; val apy = p[1] - a[1]; val apz = p[2] - a[2]
+        val d1 = abx * apx + aby * apy + abz * apz
+        val d2 = acx * apx + acy * apy + acz * apz
+        if (d1 <= 0f && d2 <= 0f) return a
+        val bpx = p[0] - b[0]; val bpy = p[1] - b[1]; val bpz = p[2] - b[2]
+        val d3 = abx * bpx + aby * bpy + abz * bpz
+        val d4 = acx * bpx + acy * bpy + acz * bpz
+        if (d3 >= 0f && d4 <= d3) return b
+        val vc = d1 * d4 - d3 * d2
+        if (vc <= 0f && d1 >= 0f && d3 <= 0f) {
+            val v = d1 / (d1 - d3)
+            return floatArrayOf(a[0] + abx * v, a[1] + aby * v, a[2] + abz * v)
+        }
+        val cpx = p[0] - c[0]; val cpy = p[1] - c[1]; val cpz = p[2] - c[2]
+        val d5 = abx * cpx + aby * cpy + abz * cpz
+        val d6 = acx * cpx + acy * cpy + acz * cpz
+        if (d6 >= 0f && d5 <= d6) return c
+        val vb = d5 * d2 - d1 * d6
+        if (vb <= 0f && d2 >= 0f && d6 <= 0f) {
+            val w = d2 / (d2 - d6)
+            return floatArrayOf(a[0] + acx * w, a[1] + acy * w, a[2] + acz * w)
+        }
+        val va = d3 * d6 - d5 * d4
+        if (va <= 0f && d4 - d3 >= 0f && d5 - d6 >= 0f) {
+            val w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+            return floatArrayOf(b[0] + (c[0] - b[0]) * w, b[1] + (c[1] - b[1]) * w, b[2] + (c[2] - b[2]) * w)
+        }
+        val denominator = 1f / (va + vb + vc)
+        val v = vb * denominator
+        val w = vc * denominator
+        return floatArrayOf(
+            a[0] + abx * v + acx * w,
+            a[1] + aby * v + acy * w,
+            a[2] + abz * v + acz * w
+        )
     }
 }

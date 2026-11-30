@@ -34,6 +34,7 @@ import com.monkfitness.app.animation.Vector3
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * One live character and every Filament object it owns; [destroy] is the only teardown path.
@@ -82,6 +83,25 @@ class CharacterSession(
 
     /** The preset the caller last asked for; [activePreset] is the body that request resolved to. */
     private var preset: CharacterPreset = initialPreset
+
+    /**
+     * Listeners told which body is in the scene, on the frame thread, after every applied or refused
+     * request. The control strip binds its chips to this rather than to its own request: a swap the
+     * session cannot perform must not leave a chip naming a body that is not drawn.
+     */
+    private val presetListeners = CopyOnWriteArrayList<(CharacterPreset) -> Unit>()
+
+    /** Subscribes to the body actually in the scene; the returned lambda unsubscribes. */
+    fun observePreset(listener: (CharacterPreset) -> Unit): () -> Unit {
+        presetListeners.add(listener)
+        return { presetListeners.remove(listener) }
+    }
+
+    /** Tells every listener which body the scene holds; [activePreset], never the request. */
+    private fun publishPreset() {
+        val applied = activePreset
+        for (listener in presetListeners) listener(applied)
+    }
     private var pose: StagePose = initialPose
     private var frameProducer =
         CharacterFrameProducer(pipeline, initialPose.builder.metadata, initialPose.source)
@@ -224,6 +244,7 @@ class CharacterSession(
         body.attach()
         environmentStage?.rebind()
         applyExposure()
+        publishPreset()
         Log.i(
             TAG,
             "session start backend=${engine.backend} preset=${preset.id} room=${environment.id} " +
@@ -289,8 +310,15 @@ class CharacterSession(
      * incoming body, because a cached body comes back wearing what it left in.
      */
     private fun showRig(next: CharacterPreset) {
+        val target = loadRig(next)
+        if (target == null) {
+            // A refused swap leaves the request unanswered: `preset` keeps naming the body in the
+            // scene, so the next identical request is retried instead of being read as applied, and
+            // the listeners hear the body that is still drawn.
+            publishPreset()
+            return
+        }
         preset = next
-        val target = loadRig(next) ?: return
         val current = active
         if (target === current) return
         // The drain precedes the scene write for the same reason it precedes a free: `endFrame` only
@@ -304,6 +332,7 @@ class CharacterSession(
         // and a first load returns to one that already has them, so this is a re-assert, not a rebuild.
         environmentStage?.rebind()
         reframe()
+        publishPreset()
         Log.i(
             TAG,
             "show preset=${next.id} rig=${target.generation} cached=${loaded.size} " +
@@ -342,7 +371,11 @@ class CharacterSession(
             if (next != preset || active == null) showRig(next)
         }
         update.morphology?.let { applyMorphology(it) }
-        update.appearance?.let { setAppearanceNow(it) }
+        // The look is cut for one body's measurements, so it only lands on the body it was asked with:
+        // beside a refused swap it would dress this rig in the other preset's garment.
+        update.appearance?.let { next ->
+            if (update.preset == null || preset == update.preset) setAppearanceNow(next)
+        }
         update.environment?.let { setEnvironmentNow(it) }
         update.highlight?.let {
             highlightResolver = it
@@ -659,7 +692,6 @@ class CharacterSession(
             appearanceError = listOfNotNull(
                 body?.appearanceError,
                 body?.appearanceStage?.failure,
-                body?.appearanceStage?.xrayRefusal,
                 body?.appearanceStage?.refusal,
                 body?.appearanceStage?.degraded?.takeIf { it.isNotEmpty() }
                     ?.let { "the provider has no ${it.joinToString("/")} permutation" }

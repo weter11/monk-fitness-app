@@ -1889,3 +1889,40 @@ athlete until a Filament build or driver survives one generated renderable besid
 | exit-info | newest record is the run's own `FORCE STOP`; no `APP CRASH(NATIVE)` added |
 | Active workout hero | `ProgramSessionScreen` logs `session start` (its own stage claims the slot), two `Пропустить упражнение` transitions keep the same pid, the hero stays live (median 149.2) |
 | Exercise screen ↔ workout handoff | the outgoing stage releases the slot; a second live viewport logs `onUnavailable reason=another view already owns the character` and falls back to 2D instead of a blank box |
+
+## 10. Stage 3 — calibrated MPFB2 bodies, CC0 `.mhclo` clothing, X-ray without cloth
+
+Stage 3 replaces the two tube-shaped skins with MPFB2 bodies built from explicit macro targets, the
+body-sliced garment with two fitted CC0 `.mhclo` assets, and the blended X-ray garment with no garment
+at all. Everything in this section was measured on the handset named in §1 (Motorola Edge 50 Ultra,
+Adreno 735, Vulkan) against the debug APK built from this branch, plus the host-side tests.
+
+### 10.1 Host
+
+| Row | Measured |
+| --- | --- |
+| `./gradlew :app:testDebugUnitTest --tests "com.monkfitness.app.character.*"` | **310 tests, 0 failed** (3 m 11 s) |
+| Body assets | `humanoid_athletic.glb` 37 972 triangles / 1.658 m, `humanoid_female_athletic.glb` 37 484 / 1.646 m; 34 joints, 5 morph targets, 0 boundary and 0 non-manifold edges on both |
+| Phenotype, torso vertices only | male shoulder 0.308 m / chest depth 0.229 / hip 0.297 / waist÷hip 0.980; female 0.262 / 0.206 / 0.346 / 0.901 |
+| Garment | male 2 000 triangles (shorts only), female 3 000 (bra + shorts), one merged mesh per preset, ≤ 3 000 as specified |
+| Garment clearance, shipped GLBs | male vertices 1.0–9.7 mm off the skin (median 3.0), female 0.1–36.5 mm (median 3.2); **0 vertices inside the body** |
+| Garment faces behind the nearest skin triangle | male 24 of 2 000 (1.2 %, worst 8.7 mm), female 51 of 3 000 (1.7 %, worst 23.3 mm) — cloth coarser than the skin at the armpit and hip crease; the generator fails above 5 % |
+
+### 10.2 Device
+
+| Row | Measured |
+| --- | --- |
+| Twenty `male` ↔ `female` swaps | 19 `show preset=` lines alternating `rig=1`/`rig=2`, **`cached=2` on every line**, one pid (7 864) across the run |
+| `logcat -b crash` after the swaps | 0 bytes; no `nRender` tombstone, no `FEngine` fault |
+| Chip and label after a swap | summary reads `female · auto · high_ponytail · compression_set · loft` with the `female` chip lit — the label is bound to the body in the scene, not to the tap |
+| `skin` → `muscles` (X-ray) | the garment leaves the scene: `muscles` chip lit, translucent skin with the muscle layers and the skeleton inside it, **no cloth**, live skinned renderables 6 → 5 |
+| Frame pacing during pose playback | **532 frames / 10.358 s = 51.4 fps**; `dumpsys gfxinfo` 50th 31 ms, 95th 46 ms, janky frames 1.92 % over 1 040 frames |
+| Screenshots | `docs/qa/stage3/male-athletic-shorts.png`, `female-athletic-bra-shorts.png`, `xray-garment-hidden.png` |
+
+The 59–60 fps target in the Stage 3 brief is **not met**: the live viewport paces at 51.4 fps on this
+handset in skin mode. The measurement is the render loop's own frame counter across a 10 s window, not
+a UI-thread percentile.
+
+The 66 muscle sections are not counted on device — the debug overlay that prints `mesh N/66` is not
+reachable from a production APK. The count is the asset's own: 46 superficial + 20 deep sections, gated
+by `MuscleLayerAssetTest` and shown drawing in the X-ray screenshot.

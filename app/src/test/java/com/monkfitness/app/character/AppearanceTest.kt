@@ -69,27 +69,17 @@ class AppearanceTest {
     }
 
     @Test
-    fun theApparelDrawRuleFollowsTheMuscleLayerAndNeverBlocksIt() {
-        assertEquals("no set is no draw", ApparelDraw.HIDDEN, apparelDraw(ApparelSet.NONE, SkinMode.OPAQUE, true))
+    fun theApparelDrawRuleLeavesNothingOverTheMuscleLayers() {
+        assertEquals("no set is no draw", ApparelDraw.HIDDEN, apparelDraw(ApparelSet.NONE, SkinMode.OPAQUE))
         assertEquals(
             "an opaque body wears an opaque garment",
             ApparelDraw.OPAQUE,
-            apparelDraw(ApparelSet.COMPRESSION_SET, SkinMode.OPAQUE, true)
+            apparelDraw(ApparelSet.COMPRESSION_SET, SkinMode.OPAQUE)
         )
         assertEquals(
-            "under X-ray the garment blends at the skin's alpha",
-            ApparelDraw.XRAY,
-            apparelDraw(ApparelSet.COMPRESSION_SET, SkinMode.XRAY, true)
-        )
-        assertEquals(
-            "a body that cannot blend hides the garment rather than hiding the layer",
+            "X-ray draws translucent skin, muscles and bone, and no garment at all",
             ApparelDraw.HIDDEN,
-            apparelDraw(ApparelSet.COMPRESSION_SET, SkinMode.XRAY, translucent = false)
-        )
-        assertEquals(
-            "the refusal is the X-ray's alone: the opaque mode still wears it",
-            ApparelDraw.OPAQUE,
-            apparelDraw(ApparelSet.COMPRESSION_SET, SkinMode.OPAQUE, translucent = false)
+            apparelDraw(ApparelSet.COMPRESSION_SET, SkinMode.XRAY)
         )
     }
 

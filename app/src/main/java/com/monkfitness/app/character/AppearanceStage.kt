@@ -58,7 +58,6 @@ internal class AppearanceStage(
     private val uploads = ArrayList<Any>(32)
 
     private var apparelOpaque: MaterialInstance? = null
-    private var apparelXray: MaterialInstance? = null
     private var eyeInstances: List<MaterialInstance> = emptyList()
 
     private var prepared = false
@@ -81,10 +80,6 @@ internal class AppearanceStage(
 
     /** Why the wardrobe could not be built, or null when it drew. */
     var failure: String? = null
-        private set
-
-    /** Why the garment cannot blend while a muscle layer draws, or null when it can. */
-    var xrayRefusal: String? = null
         private set
 
     /** Why a selected haircut or garment could not be shown, or null. */
@@ -155,7 +150,7 @@ internal class AppearanceStage(
             hairInstances[color] = instance
         }
 
-        val opaque = materialProvider.createMaterialInstance(apparelKey(blend = false), intArrayOf(0, 0), "apparel", null)
+        val opaque = materialProvider.createMaterialInstance(apparelKey(), intArrayOf(0, 0), "apparel", null)
             ?: throw IllegalStateException("the provider has no material for the garment")
         opaque.setParameter(BASE_COLOR, APPAREL_RED, APPAREL_GREEN, APPAREL_BLUE, 1f)
         opaque.setParameter(METALLIC, APPAREL_METALLIC)
@@ -163,37 +158,6 @@ internal class AppearanceStage(
         setSheen(opaque, APPAREL_SHEEN_RED, APPAREL_SHEEN_GREEN, APPAREL_SHEEN_BLUE, APPAREL_SHEEN_ROUGHNESS)
         ownedInstances += opaque
         apparelOpaque = opaque
-
-        // A garment that blends over the muscle layer, at the skin's own alpha, so a section behind it
-        // stays legible. Refused rather than guessed when the permutation cannot be built.
-        apparelXray = try {
-            val blend = materialProvider.createMaterialInstance(
-                apparelKey(blend = true), intArrayOf(0, 0), "apparel-xray", null
-            )
-            if (blend == null) {
-                null
-            } else if (attributes(blend) != attributes(opaque)) {
-                engine.destroyMaterialInstance(blend)
-                xrayRefusal = "the blended garment needs ${attributes(blend)}, the opaque one carries ${attributes(opaque)}"
-                null
-            } else {
-                blend.setParameter(BASE_COLOR, APPAREL_RED, APPAREL_GREEN, APPAREL_BLUE, GARMENT_XRAY_ALPHA)
-                blend.setParameter(METALLIC, APPAREL_METALLIC)
-                blend.setParameter(ROUGHNESS, APPAREL_ROUGHNESS)
-                setSheen(blend, APPAREL_SHEEN_RED, APPAREL_SHEEN_GREEN, APPAREL_SHEEN_BLUE, APPAREL_SHEEN_ROUGHNESS)
-                // Faces culled like the skin's own X-ray pass: the garment's interior is not what the
-                // mode was turned on to look at, and one blended surface needs no sort of its own.
-                blend.setDoubleSided(false)
-                blend.setCullingMode(Material.CullingMode.BACK)
-                blend.setDepthWrite(false)
-                blend.setTransparencyMode(Material.TransparencyMode.TWO_PASSES_ONE_SIDE)
-                ownedInstances += blend
-                blend
-            }
-        } catch (error: Throwable) {
-            xrayRefusal = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
-            null
-        }
 
         val sclera = materialProvider.createMaterialInstance(eyeKey(clearCoat = false), intArrayOf(0, 0), "eye", null)
             ?: throw IllegalStateException("the provider has no material for the eye")
@@ -466,14 +430,10 @@ internal class AppearanceStage(
     }
 
     private fun resolveApparelDraw(): Boolean {
-        val next = apparelDraw(apparel, skinMode, apparelXray != null)
+        val next = apparelDraw(apparel, skinMode)
         if (next == drawState) return false
         drawState = next
-        val instance = when (next) {
-            ApparelDraw.OPAQUE -> apparelOpaque
-            ApparelDraw.XRAY -> apparelXray
-            ApparelDraw.HIDDEN -> null
-        }
+        val instance = if (next == ApparelDraw.OPAQUE) apparelOpaque else null
         var wrote = false
         for (part in parts) {
             if (!part.mesh.name.startsWith(APPAREL_PREFIX)) continue
@@ -597,7 +557,6 @@ internal class AppearanceStage(
         hairInstances.clear()
         eyeInstances = emptyList()
         apparelOpaque = null
-        apparelXray = null
     }
 
     private fun hairKey(sheen: Boolean): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
@@ -606,11 +565,10 @@ internal class AppearanceStage(
         hasSheen = sheen
     }
 
-    private fun apparelKey(blend: Boolean): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
+    private fun apparelKey(): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
         hasVertexColors = false
         doubleSided = true
         hasSheen = true
-        if (blend) alphaMode = BLEND_ALPHA_MODE
     }
 
     private fun eyeKey(clearCoat: Boolean): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
@@ -618,9 +576,6 @@ internal class AppearanceStage(
         doubleSided = false
         hasClearCoat = clearCoat
     }
-
-    private fun attributes(instance: MaterialInstance): Set<String> =
-        instance.material.requiredAttributes.map { it.name.replace("_0", "") }.toSet()
 
     private class Stream(
         val attribute: VertexBuffer.VertexAttribute,
@@ -647,7 +602,6 @@ internal class AppearanceStage(
         const val CLEAR_COAT_ROUGHNESS = "clearCoatRoughnessFactor"
 
         const val METALLIC_FACTOR = 0f
-        const val BLEND_ALPHA_MODE = 2
 
         const val APPAREL_RED = 0.09f
         const val APPAREL_GREEN = 0.11f
@@ -660,7 +614,6 @@ internal class AppearanceStage(
         const val APPAREL_SHEEN_ROUGHNESS = 0.60f
 
         /** The skin's own X-ray alpha: a garment at a different alpha would read as a second layer. */
-        const val GARMENT_XRAY_ALPHA = 0.30f
 
         const val SCLERA_ROUGHNESS = 0.45f
         const val CORNEA_ROUGHNESS = 0.06f

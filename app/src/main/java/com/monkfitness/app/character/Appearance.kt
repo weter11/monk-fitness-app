@@ -68,21 +68,19 @@ enum class ApparelSet(val id: String, val meshName: String?) {
 }
 
 /** What a garment draws as this frame, once the muscle layers have had their say. */
-enum class ApparelDraw { HIDDEN, OPAQUE, XRAY }
+enum class ApparelDraw { HIDDEN, OPAQUE }
 
 /**
  * The garment's own answer to the X-ray pass.
  *
- * The muscle sections are drawn *under* the garment, so an opaque garment in X-ray mode would hide the
- * layer it was opened to inspect. It therefore blends at the skin's own alpha while a muscle layer
- * draws; a body whose blend permutation was refused ([translucent] false) hides the garment instead of
- * blocking the layer — the layer being legible is the point of the mode.
+ * X-ray is an anatomy view: translucent skin, the muscle layers and the skeleton, and nothing over
+ * them. A garment that merely blended would still put a coloured surface between the eye and the
+ * layer the mode was opened to inspect, and it would keep one more skinned renderable in the scene,
+ * so it leaves the scene entirely — the live renderable count drops by one while the mode is on.
  */
-fun apparelDraw(set: ApparelSet, mode: SkinMode, translucent: Boolean): ApparelDraw = when {
-    set.meshName == null -> ApparelDraw.HIDDEN
-    mode == SkinMode.OPAQUE -> ApparelDraw.OPAQUE
-    translucent -> ApparelDraw.XRAY
-    else -> ApparelDraw.HIDDEN
+fun apparelDraw(set: ApparelSet, mode: SkinMode): ApparelDraw = when {
+    set.meshName == null || mode == SkinMode.XRAY -> ApparelDraw.HIDDEN
+    else -> ApparelDraw.OPAQUE
 }
 
 /**
