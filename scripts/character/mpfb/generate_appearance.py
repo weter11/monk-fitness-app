@@ -91,10 +91,13 @@ TRIANGLE_SHARE = {
     "Hair_BobCut": 2600,
     "Apparel_CompressionSet": 5000,
 }
-GARMENT_CLEARANCE_M = 0.012
-# depth needs a touch more than width: the upper back is the deepest thing the top has to cover,
-# while the lateral bound must stay inside the arms' own reach.
-GARMENT_SHELL_SCALE = (1.10, 1.115)
+# A compression set is an offset shell of the body itself: same vertices, same weights, same edge
+# flow, four millimetres proud of the skin. That is what makes it clear every height band by
+# construction and keep pace with the body through a deep squat, which a re-fitted CC0 garment that
+# merely surrounds the body cannot do.
+GARMENT_OFFSET_M = 0.004
+GARMENT_COLLAR_M = 1.462
+GARMENT_HEM_M = 0.705
 GARMENT_BONES = ("Hips", "Spine", "Chest", "Neck",
                  "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")
 
@@ -120,6 +123,92 @@ def bind_policy(part, W, co, ours_pos):
         for r in empty:
             W[r, allowed[int(np.argmin(np.linalg.norm(heads - co[r], axis=1)))]] = 1.0
     return W
+
+
+def compression_shell(body_positions, body_normals, body_triangles, body_weights):
+    """The athletic set: the body's own torso and thigh surface, lifted 4 mm along its normals.
+
+    Vertices keep the body's skin weights, so the cloth bends with the same joints the skin does and
+    cannot separate from it. The collar, sleeve openings and hem fall where the torso-and-legs bone
+    mask stops, which gives every edge a clean row of boundary vertices.
+    """
+    dominant = body_weights.argmax(axis=1)
+    allowed = [gb.OUR_BONES.index(b) for b in GARMENT_BONES if b in gb.OUR_BONES]
+    on_body = np.isin(dominant, allowed)
+    y = body_positions[:, 1]
+    keep = on_body & (y > GARMENT_HEM_M) & (y < GARMENT_COLLAR_M)
+
+    faces = body_triangles[np.all(keep[body_triangles], axis=1)]
+    used = np.unique(faces)
+    remap = -np.ones(len(body_positions), dtype=np.int64)
+    remap[used] = np.arange(len(used))
+
+    positions = body_positions[used]
+    uv = np.zeros((len(used), 2), dtype=np.float32)
+    weights = gb.prune_and_normalise(body_weights[used])
+    co_gltf = positions
+    morph_names, delta_fn = gb.morph_source()
+    return {
+        "positions": co_gltf.astype(np.float32),
+        "normals": body_normals[used].astype(np.float32),
+        "uv": uv,
+        "faces": remap[faces].astype(np.int64),
+        "weights": weights.astype(np.float32),
+        "targets": np.array(gb.morph_targets(co_gltf, morph_names, delta_fn), dtype=np.float32),
+        "material": "Apparel",
+        "colours": np.zeros((0, 4), dtype=np.float32),
+    }
+
+
+def decimate_shell(shell, target_triangles):
+    """Cut the shell to its triangle share without losing its skin weights.
+
+    Blender carries the vertex groups through a collapse decimation, so the cloth keeps the body's
+    own joint assignments after the cut; doing it before the weights were attached would not.
+    """
+    if len(shell["faces"]) <= target_triangles:
+        return shell
+    mesh = bpy.data.meshes.new("ShellSource")
+    mesh.from_pydata([tuple(v) for v in shell["positions"]], [], [list(f) for f in shell["faces"]])
+    mesh.update()
+    obj = bpy.data.objects.new("ShellSource", mesh)
+    bpy.context.collection.objects.link(obj)
+    for j, bone in enumerate(gb.OUR_BONES):
+        group = obj.vertex_groups.new(name=bone)
+        column = shell["weights"][:, j]
+        for i in np.where(column > 1e-5)[0]:
+            group.add([int(i)], float(column[i]), "REPLACE")
+    bpy.context.view_layer.objects.active = obj
+    modifier = obj.modifiers.new("Share", "DECIMATE")
+    modifier.decimate_type = "COLLAPSE"
+    modifier.ratio = target_triangles / float(len(shell["faces"]))
+    bpy.ops.object.modifier_apply(modifier=modifier.name)
+
+    n = len(obj.data.vertices)
+    co = np.empty(n * 3)
+    obj.data.vertices.foreach_get("co", co)
+    co = co.reshape(n, 3)
+    normals = np.array([v.normal for v in obj.data.vertices])
+    faces = np.array(gb.triangulate([list(p.vertices) for p in obj.data.polygons]), dtype=np.int64)
+    weights = np.zeros((n, len(gb.OUR_BONES)))
+    index = {g.index: i for i, g in enumerate(obj.vertex_groups)}
+    for v in obj.data.vertices:
+        for g in v.groups:
+            weights[v.index, index[g.group]] = g.weight
+    bpy.data.objects.remove(obj, do_unlink=True)
+
+    weights = gb.prune_and_normalise(weights)
+    morph_names, delta_fn = gb.morph_source()
+    return {
+        "positions": co.astype(np.float32),
+        "normals": normals.astype(np.float32),
+        "uv": np.zeros((n, 2), dtype=np.float32),
+        "faces": faces,
+        "weights": weights.astype(np.float32),
+        "targets": np.array(gb.morph_targets(co, morph_names, delta_fn), dtype=np.float32),
+        "material": "Apparel",
+        "colours": np.zeros((0, 4), dtype=np.float32),
+    }
 
 
 def decimate_to(obj, target_triangles):
@@ -253,6 +342,7 @@ def main():
     body_only = gb.body_vertex_mask(human)
     head_radius = float(body_final[body_only, 1].max() - ours_pos["Head"][1])
     body_normals_gltf = np.array([gb.blender_to_gltf(v.normal) for v in human.data.vertices])
+    body_tris = np.array(gb.triangulate([list(p.vertices) for p in human.data.polygons]), dtype=np.int64)
     body_normals_gltf /= np.linalg.norm(body_normals_gltf, axis=1, keepdims=True) + 1e-12
 
     root = asset_root()
@@ -261,7 +351,7 @@ def main():
     frames = None
     constrained = None
 
-    for name, rel, material in PARTS + [("Apparel_CompressionSet", garment_for(args.gender), "Apparel")]:
+    for name, rel, material in PARTS:
         path = os.path.join(root, rel)
         if not os.path.exists(path):
             report["parts"].append({"name": name, "error": "asset missing: " + rel})
@@ -313,6 +403,18 @@ def main():
                                 "adopted_vertices": adopted,
                                 "material": material})
         bpy.data.objects.remove(obj, do_unlink=True)
+
+    shell = compression_shell(body_final, body_normals_gltf, body_tris, gb.full_body_weights(human))
+    shell = decimate_shell(shell, TRIANGLE_SHARE["Apparel_CompressionSet"])
+    # offset after the cut: a collapse decimation pulls vertices inward, so lifting first would leave
+    # the cloth inside the skin wherever it removed geometry
+    shell["positions"] = (shell["positions"] + shell["normals"] * GARMENT_OFFSET_M).astype(np.float32)
+    shell["weights"] = bind_policy("Apparel_CompressionSet", shell["weights"].astype(np.float64),
+                                   shell["positions"].astype(np.float64), ours_pos).astype(np.float32)
+    out["Apparel_CompressionSet"] = shell
+    report["parts"].append({"name": "Apparel_CompressionSet", "verts": int(len(shell["positions"])),
+                            "triangles": int(len(shell["faces"])),
+                            "adopted_vertices": 0, "material": "Apparel"})
 
     np.savez_compressed(args.out,
                         bone_names=np.array(gb.OUR_BONES),
