@@ -119,10 +119,35 @@ MAX_INFLUENCES = 4
 # girdle but does not drag the chest backwards.
 OFFSET_AXES = {"LeftScapula": (1.0, 0.0, 1.0), "RightScapula": (1.0, 0.0, 1.0)}
 
-# Athletic presets: muscle high, weight low, which is the silhouette the app's skins were cut for.
+# Athletic presets: the macro targets the app's skins are cut for.
+#
+# `gender` is MPFB's own scale — 0.0 female, 1.0 male. The presets used to carry it inverted, so the
+# asset named `humanoid_athletic` was a female body and `humanoid_female_athletic` a male one; the two
+# differed by a whole silhouette, not by the muscle slider. `cupsize` is inert on a male body and
+# carries the bust on a female one, which is what the muscle atlas is clamped against.
 PRESETS = {
-    "male": dict(gender=0.0, muscle=0.78, weight=0.30, height=0.52, proportions=0.55),
-    "female": dict(gender=1.0, muscle=0.62, weight=0.26, height=0.50, proportions=0.42),
+    "male": dict(gender=1.0, muscle=0.80, weight=0.45, height=0.52, proportions=0.55, cupsize=0.0),
+    "female": dict(gender=0.0, muscle=0.65, weight=0.45, height=0.50, proportions=0.42, cupsize=0.55),
+}
+
+# Beyond the macro blend, per-gender measurement targets. A macro preset alone still leaves both
+# bodies near the average silhouette; these move the measurements the brief names (shoulder span,
+# hip circumference, waist, pectoral mass, bust) and are the reason the two read as two people.
+# `TargetService.set_target_value` only rewrites an existing shape key, so each is loaded as one.
+TARGETS = {
+    "male": (
+        ("measure-shoulder-dist-incr", 0.55),
+        ("measure-hips-circ-decr", 0.40),
+        ("torso-muscle-pectoral-decr", 0.60),
+        ("measure-waist-circ-decr", 0.30),
+    ),
+    "female": (
+        ("measure-shoulder-dist-decr", 0.35),
+        ("measure-waist-circ-decr", 0.50),
+        ("torso-scale-horiz-decr", 0.20),
+        ("measure-bust-circ-incr", 0.30),
+        ("measure-hips-circ-incr", 0.20),
+    ),
 }
 
 
@@ -551,12 +576,22 @@ def morph_targets(co_gltf, names, delta_fn):
 
 
 # --------------------------------------------------------------------------- scene
-def create_human(preset):
+def create_human(preset, targets=()):
     from bl_ext.user_default.mpfb.services.humanservice import HumanService
+    from bl_ext.user_default.mpfb.services.targetservice import TargetService
     md = dict(preset)
-    md.update({"age": 0.5, "cupsize": 0.5, "firmness": 0.5,
+    md.update({"age": 0.5, "cupsize": preset.get("cupsize", 0.5), "firmness": 0.5,
                "race": {"asian": 0.25, "caucasian": 0.5, "african": 0.25}})
-    return HumanService.create_human(macro_detail_dict=md)
+    human = HumanService.create_human(macro_detail_dict=md)
+    # Measurement targets are shape keys, not properties: the value has to be loaded with the target
+    # data or it silently reads back zero and the body stays on the average silhouette.
+    for name, value in targets:
+        path = TargetService.target_full_path(name)
+        if path is None:
+            raise RuntimeError("MPFB has no target named " + name)
+        TargetService.load_target(human, path, weight=value)
+    bpy.context.view_layer.update()
+    return human
 
 
 def add_rig(human):
@@ -770,7 +805,9 @@ def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.preferences.addon_enable(module="bl_ext.user_default.mpfb")
 
-    human = create_human(PRESETS[args.gender])
+    human = create_human(PRESETS[args.gender], TARGETS[args.gender])
+    report["phenotype"] = {k: v for k, v in PRESETS[args.gender].items()}
+    report["targets"] = {name: value for name, value in TARGETS[args.gender]}
     add_rig(human)  # weights only; the MPFB bone positions are not trustworthy enough to warp to
     mesh = human.data
     co = mesh_world_coords(human)
@@ -858,7 +895,7 @@ def main():
     report["bytes"] = int(os.path.getsize(args.out.replace(".glb", ".npz")))
     with open(args.report, "w") as fh:
         json.dump(report, fh, indent=1)
-    print("REPORT " + json.dumps({k: report[k] for k in ("source", "stretch", "bytes")}))
+    print("REPORT " + json.dumps({k: report[k] for k in ("source", "output", "bytes")}))
     print("STATS " + json.dumps({k: report[k] for k in ("output", "pre_subdiv")}))
 
 
