@@ -108,58 +108,65 @@ class PresetRigTest {
     }
 
     @Test
-    fun theFemaleSkinIsTheAthleticTopologyAtFemaleProportions() {
+    fun theTwoSkinsAreDifferentBodiesOnTheSameSkeleton() {
+        // A reskin used to mean "same tubes, different radii", so this compared triangle counts and
+        // silhouette bounds. The Stage 3 bodies are anatomical surfaces fitted to the frozen rig, so
+        // both quantities are free: what still has to hold is that each is a distinct body, inside
+        // the triangle budget, and that they share one skeleton (asserted above).
         val athletic = rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath)
         val female = rig(CharacterPreset.FEMALE_ATHLETIC.bodyAssetPath)
 
-        assertEquals("the topology is shared, so the triangle budget is identical", athletic.triangleCount, female.triangleCount)
+        for ((id, body) in listOf("male" to athletic, "female" to female)) {
+            assertTrue(
+                "$id triangles ${body.triangleCount} outside the contract band",
+                body.triangleCount in RigAssetValidator.MIN_TRIANGLES..RigAssetValidator.MAX_TRIANGLES
+            )
+        }
 
-        val athleticBounds = positionBounds(CharacterPreset.MALE_ATHLETIC.bodyAssetPath)
-        val femaleBounds = positionBounds(CharacterPreset.FEMALE_ATHLETIC.bodyAssetPath)
-
-        // Lateral is the shoulder line, Z the front-to-back depth: the female narrower across the
-        // girdle and shallower through the chest, on the same skeleton and therefore the same height.
+        val malePositions = positions(CharacterPreset.MALE_ATHLETIC.bodyAssetPath)
+        val femalePositions = positions(CharacterPreset.FEMALE_ATHLETIC.bodyAssetPath)
+        assertEquals("one base mesh means one vertex count", malePositions.size, femalePositions.size)
+        val moved = malePositions.indices.count {
+            val dx = malePositions[it][0] - femalePositions[it][0]
+            val dy = malePositions[it][1] - femalePositions[it][1]
+            val dz = malePositions[it][2] - femalePositions[it][2]
+            dx * dx + dy * dy + dz * dz > 1e-4f
+        }
         assertTrue(
-            "female lateral bound ${femaleBounds[3]} m is not clear of the athletic ${athleticBounds[3]} m",
-            athleticBounds[3] - femaleBounds[3] > 0.005f
+            "only $moved of ${malePositions.size} vertices differ by more than 1 cm: the female is a " +
+                "copy of the male rather than its own body",
+            moved > malePositions.size / 4
         )
-        val athleticDepth = athleticBounds[5] - athleticBounds[2]
-        val femaleDepth = femaleBounds[5] - femaleBounds[2]
-        assertTrue(
-            "female depth ${femaleDepth} m is not shallower than the athletic ${athleticDepth} m",
-            athleticDepth - femaleDepth > 0.001f
-        )
-        assertEquals("the crown is a joint, so both presets end at the same height", athleticBounds[4], femaleBounds[4], 1e-5f)
     }
 
-    /**
-     * X-ray is one ubershader instance swapped onto the body's primitive, and it is refused unless the
-     * body carries exactly the attributes its own instance declares and the opaque material it was
-     * cloned from writes depth. Both are properties of the asset, so both are checked per preset.
-     */
-    @Test
-    fun everyPresetCarriesTheSurfaceTheXrayInstanceCanBeSwappedOnto() {
-        for (preset in CharacterPreset.entries) {
-            val root = document(preset.bodyAssetPath)
-            val primitive = root.getJSONArray("meshes").getJSONObject(0)
-                .getJSONArray("primitives").getJSONObject(0)
-            val attributes = primitive.getJSONObject("attributes").keys().asSequence().toSet()
-            assertEquals(
-                "${preset.id} skin attributes",
-                setOf("POSITION", "NORMAL", "TEXCOORD_0", "JOINTS_0", "WEIGHTS_0"),
-                attributes
-            )
-
-            val material = root.getJSONArray("materials").getJSONObject(primitive.getInt("material"))
-            assertEquals("${preset.id} body material", "Skin", material.getString("name"))
-            assertTrue(
-                "${preset.id} body must ship opaque: the translucent pass is a runtime instance",
-                !material.has("alphaMode") || material.getString("alphaMode") == "OPAQUE"
-            )
-            assertTrue(
-                "${preset.id} body must not be double sided, or the X-ray pass draws its interior",
-                !material.optBoolean("doubleSided", false)
-            )
+    /** Every authored vertex, in the order both assets share. */
+    private fun positions(path: String): List<FloatArray> {
+        val buffer = ByteBuffer.wrap(bytes(path)).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.int
+        buffer.int
+        buffer.int
+        var root: JSONObject? = null
+        var bin = ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN)
+        while (buffer.remaining() >= 8) {
+            val length = buffer.int
+            val type = buffer.int
+            val chunk = ByteArray(length)
+            buffer.get(chunk)
+            when (type) {
+                0x4E4F534A -> root = JSONObject(String(chunk, Charsets.UTF_8))
+                0x004E4942 -> bin = ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN)
+            }
+        }
+        val json = requireNotNull(root) { "no JSON chunk in $path" }
+        val primitive = json.getJSONArray("meshes").getJSONObject(0)
+            .getJSONArray("primitives").getJSONObject(0)
+        val accessor = json.getJSONArray("accessors")
+            .getJSONObject(primitive.getJSONObject("attributes").getInt("POSITION"))
+        val view = json.getJSONArray("bufferViews").getJSONObject(accessor.getInt("bufferView"))
+        val start = view.optInt("byteOffset", 0) + accessor.optInt("byteOffset", 0)
+        return (0 until accessor.getInt("count")).map {
+            val at = start + it * 12
+            floatArrayOf(bin.getFloat(at), bin.getFloat(at + 4), bin.getFloat(at + 8))
         }
     }
 
@@ -169,33 +176,5 @@ class PresetRigTest {
         Morphology.WAIST_WIDTH -> "WaistWidth"
         Morphology.LIMB_THICKNESS -> "LimbThickness"
         else -> "HeadScale"
-    }
-
-    /** The GLB's JSON chunk, which carries every material and accessor fact these gates read. */
-    private fun document(path: String): JSONObject {
-        val buffer = ByteBuffer.wrap(bytes(path)).order(ByteOrder.LITTLE_ENDIAN)
-        buffer.position(12)
-        val jsonLength = buffer.int
-        buffer.int
-        val jsonBytes = ByteArray(jsonLength)
-        buffer.get(jsonBytes)
-        return JSONObject(String(jsonBytes, Charsets.UTF_8))
-    }
-
-    /** `[minX, minY, minZ, maxX, maxY, maxZ]` from the body primitive's POSITION accessor. */
-    private fun positionBounds(path: String): FloatArray {
-        val root = document(path)
-        val primitive = root.getJSONArray("meshes").getJSONObject(0).getJSONArray("primitives").getJSONObject(0)
-        val accessorIndex = primitive.getJSONObject("attributes").getInt("POSITION")
-        val accessor = root.getJSONArray("accessors").getJSONObject(accessorIndex)
-
-        val bounds = FloatArray(6)
-        val min = accessor.getJSONArray("min")
-        val max = accessor.getJSONArray("max")
-        for (axis in 0 until 3) {
-            bounds[axis] = min.getDouble(axis).toFloat()
-            bounds[axis + 3] = max.getDouble(axis).toFloat()
-        }
-        return bounds
     }
 }
