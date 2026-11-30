@@ -1045,13 +1045,12 @@ class CharacterSession(
                 stage.applyHair(appearance.hairStyle, appearance.hairColor)
                 stage.applyApparel(appearance.apparel)
                 appearanceSwitch = switch
-                android.util.Log.w("Wardrobe", "${preset.id}: live=${stage.liveParts} draw=${stage.drawState} "
-                    + "hair=${switch.hairWrites} apparel=${switch.apparelWrites} skin=${switch.skinWrites} err=$appearanceError")
             } catch (error: Throwable) {
                 appearanceError = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+                // A refused wardrobe used to reach only the debug overlay, which needs a working
+                // character to read: the stack belongs in logcat where a broken build can be seen.
                 android.util.Log.w("Wardrobe", "${preset.id}: wardrobe threw", error)
             }
-            appearanceError?.let { android.util.Log.w("Wardrobe", "${preset.id}: $it") }
         }
 
         /**
