@@ -1025,6 +1025,7 @@ class CharacterSession(
                 val failure = stage.prepare()
                 if (failure != null) {
                     appearanceError = failure
+                    android.util.Log.w("Wardrobe", "${preset.id}: prepare failed: $failure")
                     return
                 }
                 appearanceStage = stage
@@ -1038,11 +1039,19 @@ class CharacterSession(
 
                     override fun applySkin(tone: SkinTone): Boolean = skinMaterial?.applyTone(tone) ?: false
                 }, appearance)
+                // The stage starts with the wardrobe hidden, so the look has to be drawn once before
+                // the switch adopts it: the switch only writes parts that moved, and a fresh stage has
+                // moved from nothing to everything.
+                stage.applyHair(appearance.hairStyle, appearance.hairColor)
+                stage.applyApparel(appearance.apparel)
                 appearanceSwitch = switch
-                switch.apply(appearance)
+                android.util.Log.w("Wardrobe", "${preset.id}: live=${stage.liveParts} draw=${stage.drawState} "
+                    + "hair=${switch.hairWrites} apparel=${switch.apparelWrites} skin=${switch.skinWrites} err=$appearanceError")
             } catch (error: Throwable) {
                 appearanceError = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+                android.util.Log.w("Wardrobe", "${preset.id}: wardrobe threw", error)
             }
+            appearanceError?.let { android.util.Log.w("Wardrobe", "${preset.id}: $it") }
         }
 
         /**

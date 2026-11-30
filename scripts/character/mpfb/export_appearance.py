@@ -62,14 +62,17 @@ def build(npz_path, out_path):
         total[total <= 1e-9] = 1.0
         trimmed /= total
 
+        tangent, handedness = tangents_from_uv(pos, nrm, uv, faces)
         pos_acc = buf.add(pos, 5126, "VEC3", len(pos), 34962, pos.min(axis=0), pos.max(axis=0))
         nrm_acc = buf.add(nrm, 5126, "VEC3", len(pos), 34962)
         uv_acc = buf.add(uv, 5126, "VEC2", len(pos), 34962)
         jnt_acc = buf.add(joints, 5121, "VEC4", len(pos), 34962)
         wgt_acc = buf.add(trimmed.astype(np.float32), 5126, "VEC4", len(pos), 34962)
         idx_acc = buf.add(faces.reshape(-1).astype(np.uint16), 5123, "SCALAR", len(faces) * 3, 34963)
+        tan_acc = buf.add(np.column_stack([tangent, handedness]).astype(np.float32),
+                          5126, "VEC4", len(pos), 34962)
         attributes = {"POSITION": pos_acc, "NORMAL": nrm_acc, "TEXCOORD_0": uv_acc,
-                      "JOINTS_0": jnt_acc, "WEIGHTS_0": wgt_acc}
+                      "TANGENT": tan_acc, "JOINTS_0": jnt_acc, "WEIGHTS_0": wgt_acc}
         colours = d[f"{part}__colours"]
         if colours.size:
             attributes["COLOR_0"] = buf.add(np.clip(colours * 255.0, 0, 255).astype(np.uint8),
@@ -176,6 +179,50 @@ def build(npz_path, out_path):
             "triangles": int(sum(len(d[f"{p}__faces"]) for p in parts)),
             "joints": len(BONES),
             "bytes": os.path.getsize(out_path)}
+
+
+def tangents_from_uv(pos, nrm, uv, faces):
+    """Per-vertex tangents for the wardrobe's textured materials.
+
+    The skin ships none: the body's attribute set is frozen by the X-ray contract. Hair, eyes and the
+    garment are shaded with a normal map, so their materials ask Filament for TANGENT and a part that
+    arrives without one cannot be bound at all.
+    """
+    tangent = np.zeros_like(pos)
+    bitangent = np.zeros_like(pos)
+    for tri in faces:
+        i, j, k = int(tri[0]), int(tri[1]), int(tri[2])
+        edge1 = pos[j] - pos[i]
+        edge2 = pos[k] - pos[i]
+        duv1 = uv[j] - uv[i]
+        duv2 = uv[k] - uv[i]
+        determinant = duv1[0] * duv2[1] - duv1[1] * duv2[0]
+        if abs(determinant) < 1e-12:
+            continue
+        scale = 1.0 / determinant
+        delta = (edge1 * duv2[1] - edge2 * duv1[1]) * scale
+        tangent[i] += delta
+        tangent[j] += delta
+        tangent[k] += delta
+        side = (edge2 * duv1[0] - edge1 * duv2[0]) * scale
+        bitangent[i] += side
+        bitangent[j] += side
+        bitangent[k] += side
+
+    length = np.linalg.norm(tangent, axis=1, keepdims=True)
+    degenerate = length[:, 0] < 1e-9
+    tangent = np.divide(tangent, np.where(length < 1e-9, 1.0, length))
+    if degenerate.any():
+        # no usable UV gradient there: any vector square to the normal will shade the same
+        fallback = np.cross(nrm[degenerate], np.array([0.0, 0.0, 1.0]))
+        weak = np.linalg.norm(fallback, axis=1) < 1e-6
+        fallback[weak] = np.cross(nrm[degenerate][weak], np.array([0.0, 1.0, 0.0]))
+        tangent[degenerate] = fallback / np.maximum(np.linalg.norm(fallback, axis=1, keepdims=True), 1e-9)
+
+    tangent -= nrm * np.sum(tangent * nrm, axis=1, keepdims=True)
+    tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1e-9)
+    handedness = np.where(np.sum(np.cross(nrm, tangent) * bitangent, axis=1) < 0.0, -1.0, 1.0)
+    return tangent, handedness
 
 
 def main():

@@ -142,6 +142,7 @@ internal class AppearanceStage(
             failure = null
         } catch (error: Throwable) {
             failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+            android.util.Log.w("Wardrobe", "part build failed", error)
             destroy()
         }
         return failure
@@ -266,10 +267,11 @@ internal class AppearanceStage(
         val supplies = buildSet {
             add(VertexBuffer.VertexAttribute.POSITION)
             add(VertexBuffer.VertexAttribute.UV0)
+            add(VertexBuffer.VertexAttribute.UV1)
+            add(VertexBuffer.VertexAttribute.COLOR)
             add(VertexBuffer.VertexAttribute.TANGENTS)
             add(VertexBuffer.VertexAttribute.BONE_INDICES)
             add(VertexBuffer.VertexAttribute.BONE_WEIGHTS)
-            if (mesh.colours != null) add(VertexBuffer.VertexAttribute.COLOR)
         }
         for ((index, instance) in drawn.withIndex()) {
             val missing = instance.material.requiredAttributes - supplies
@@ -329,7 +331,8 @@ internal class AppearanceStage(
             .build(engine)
         // glTF targets are deltas from the base position, and the ubershader adds them.
         for ((index, deltas) in mesh.targets.withIndex()) {
-            buffer.setPositionsAt(engine, index, deltas, deltas.size)
+            // the count is vertices: the buffer is sized in vertices and the array carries three floats each
+            buffer.setPositionsAt(engine, index, deltas, mesh.vertexCount)
         }
         morphBuffers += buffer
         part.morph = buffer
@@ -340,10 +343,16 @@ internal class AppearanceStage(
         // Filament carries a normal as the tangent frame's quaternion, not as its own attribute.
         val streams = ArrayList<Stream>(6)
         streams += Stream(VertexBuffer.VertexAttribute.POSITION, VertexBuffer.AttributeType.FLOAT3, false, floatBytes(mesh.positions))
-        streams += Stream(VertexBuffer.VertexAttribute.UV0, VertexBuffer.AttributeType.FLOAT2, false, floatBytes(mesh.uvs))
-        mesh.colours?.let {
-            streams += Stream(VertexBuffer.VertexAttribute.COLOR, VertexBuffer.AttributeType.UBYTE4, true, it)
-        }
+        val uvBytes = floatBytes(mesh.uvs)
+        streams += Stream(VertexBuffer.VertexAttribute.UV0, VertexBuffer.AttributeType.FLOAT2, false, uvBytes)
+        // A lit permutation may declare a second texture set and a vertex tint it does not sample.
+        // Both are supplied neutrally — the set carries no pattern and no per-vertex tint — so the
+        // wardrobe binds instead of being refused for channels the asset has nothing to put there.
+        streams += Stream(VertexBuffer.VertexAttribute.UV1, VertexBuffer.AttributeType.FLOAT2, false, uvBytes)
+        streams += Stream(
+            VertexBuffer.VertexAttribute.COLOR, VertexBuffer.AttributeType.UBYTE4, true,
+            mesh.colours ?: ByteArray(mesh.vertexCount * 4) { 0xFF.toByte() }
+        )
         // The tangent frame is derived rather than generated: a sheen lobe reads the material's own
         // basis, and a permutation that wants it must not be refused for a missing attribute.
         streams += Stream(
@@ -397,7 +406,8 @@ internal class AppearanceStage(
             .build(engine)
         val upload = intBuffer(indices)
         uploads += upload
-        buffer.setBuffer(engine, upload, 0, indices.size * 4)
+        // the count is indices, not bytes: Filament multiplies by the index width itself
+        buffer.setBuffer(engine, upload, 0, indices.size)
         ownedBuffers += buffer
         return buffer
     }

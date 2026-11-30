@@ -144,7 +144,8 @@ def compression_shell(body_positions, body_normals, body_triangles, body_weights
     remap[used] = np.arange(len(used))
 
     positions = body_positions[used]
-    uv = np.zeros((len(used), 2), dtype=np.float32)
+    # a planar projection is enough for the set: it carries no pattern, only the shading tangent
+    uv = np.column_stack([positions[:, 0], positions[:, 1]]).astype(np.float32)
     weights = gb.prune_and_normalise(body_weights[used])
     co_gltf = positions
     morph_names, delta_fn = gb.morph_source()
@@ -409,7 +410,7 @@ def main():
     # offset after the cut: a collapse decimation pulls vertices inward, so lifting first would leave
     # the cloth inside the skin wherever it removed geometry
     shell["positions"] = (shell["positions"] + shell["normals"] * GARMENT_OFFSET_M).astype(np.float32)
-    # the lift can push the collar and hem rows past their cuts, so hold them at the trim line
+    # the lift and the smoothing can push the trim rows past their cuts, so hold them at the line
     shell["positions"][:, 1] = np.clip(shell["positions"][:, 1], GARMENT_HEM_M, GARMENT_COLLAR_M)
     shell["weights"] = bind_policy("Apparel_CompressionSet", shell["weights"].astype(np.float64),
                                    shell["positions"].astype(np.float64), ours_pos).astype(np.float32)
