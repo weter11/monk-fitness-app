@@ -11,6 +11,9 @@ authored cloth with their own hems and edge flow, and MPFB's own fitting puts th
 
     blender --background --factory-startup --python scripts/character/mpfb/generate_appearance.py -- \
         --gender female --out /tmp/female_appearance.npz --report /tmp/fa.json
+
+`--out` is an intermediate that `export_appearance.py` reads; point it at a temporary path, never at
+`app/src/main/assets`, or the APK will package it.
 """
 
 import argparse

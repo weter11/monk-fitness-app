@@ -25,6 +25,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 
 import bpy
 import numpy as np
@@ -797,6 +798,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", required=True)
     ap.add_argument("--subdiv-z", type=float, default=1.545)
+    # The geometry dump is an intermediate: `export_glb.py` reads it and nothing ships it. It defaults
+    # to a temporary directory so a run can never leave 600 kB of it inside the app's asset tree, where
+    # the APK would package it.
+    ap.add_argument("--npz", default=None)
     args = ap.parse_args(argv)
 
     report = {"gender": args.gender}
@@ -881,8 +886,10 @@ def main():
                          "max_m": round(max(math.sqrt(sum(c * c for c in d)) for d in targets[k]), 4)}
                         for k, n in enumerate(names)]
 
+    npz = args.npz or os.path.join(
+        tempfile.mkdtemp(prefix="monk-body-"), os.path.basename(args.out).replace(".glb", ".npz"))
     np.savez_compressed(
-        args.out.replace(".glb", ".npz"),
+        npz,
         positions=np.array([blender_to_gltf(v) for v in warped], dtype=np.float32),
         normals=np.array([blender_to_gltf(n) for n in normals], dtype=np.float32),
         uv=np.array(uv, dtype=np.float32),
@@ -892,7 +899,8 @@ def main():
         bone_names=np.array(OUR_BONES),
         morph_names=np.array(names),
     )
-    report["bytes"] = int(os.path.getsize(args.out.replace(".glb", ".npz")))
+    report["bytes"] = int(os.path.getsize(npz))
+    report["npz"] = npz
     with open(args.report, "w") as fh:
         json.dump(report, fh, indent=1)
     print("REPORT " + json.dumps({k: report[k] for k in ("source", "output", "bytes")}))
