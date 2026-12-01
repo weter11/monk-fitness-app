@@ -62,7 +62,11 @@ internal class MuscleContraction(
      */
     fun update(angles: FloatArray): Int {
         var changed = 0
-        for (channel in ContractionChannel.entries) {
+        // Indexed, because `for (c in entries)` lowers to an iterator: one allocation per frame on the
+        // frame thread, which is the only allocation this step is allowed to have and does not.
+        val channels = ContractionChannel.entries
+        for (channelIndex in 0 until channels.size) {
+            val channel = channels[channelIndex]
             val g = channel.gain
             for (side in 0 until sideCount) {
                 val index = channel.ordinal * sideCount + side

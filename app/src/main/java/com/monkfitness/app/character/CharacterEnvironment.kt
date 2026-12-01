@@ -84,6 +84,24 @@ enum class CharacterEnvironment(
             lux = 30_000f
         ),
         exposure = EnvironmentExposure(aperture = 16f, shutterSpeed = 1f / 160f, sensitivity = 100f)
+    ),
+
+    /**
+     * A rock shelf above the cloud line: hard sun from a high left, a cold bounce off snow, and a
+     * horizon that is brighter than the zenith because the air below is what scatters.
+     */
+    HIMALAYAN_RIDGE(
+        "himalayas",
+        key = EnvironmentLight(1.00f, 0.985f, 0.96f, 108_000f, -0.36f, -0.88f, 0.31f),
+        fill = EnvironmentLight(0.70f, 0.83f, 1.00f, 34_000f, -0.22f, -0.30f, -0.92f),
+        rim = EnvironmentLight(0.90f, 0.95f, 1.00f, 38_000f, 0.82f, -0.24f, 0.36f),
+        sky = EnvironmentSky(
+            horizonRed = 0.68f, horizonGreen = 0.75f, horizonBlue = 0.84f,
+            zenithRed = 0.26f, zenithGreen = 0.42f, zenithBlue = 0.74f,
+            groundRed = 0.30f, groundGreen = 0.31f, groundBlue = 0.33f,
+            lux = 22_000f
+        ),
+        exposure = EnvironmentExposure(aperture = 16f, shutterSpeed = 1f / 200f, sensitivity = 100f)
     );
 
     /** The horizon the sky fades to and the colour a view clears to beyond the geometry. */

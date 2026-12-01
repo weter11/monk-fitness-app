@@ -405,6 +405,7 @@ private fun CharacterDiagnostics.telemetry(): String = buildString {
     append(" fps=").append(fps.toInt())
     append(" p95=").append(fixed(frameTimeP95Ms))
     append(" mesh=").append(muscleAssetDrawn).append('/').append(muscleAssetSections)
+    append(" skinned=").append(sceneRenderables)
     append(" layers=").append(muscleAssetLayers.joinToString(",").ifEmpty { "-" })
     append(" solved=").append(musclesSolved)
     append(" selected=").append(muscleSelectedInstance ?: "-")

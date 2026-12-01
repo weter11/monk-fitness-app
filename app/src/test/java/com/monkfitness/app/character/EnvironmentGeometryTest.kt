@@ -284,13 +284,19 @@ class EnvironmentGeometryTest {
         }
     }
 
-    /** All three locations together must fit a static-geometry budget, or the backdrop costs the frame. */
+    /**
+     * Every location has to be cheap enough to build and to hold.
+     *
+     * The per-location ceiling is the one that matters for the frame: only one location is ever in the
+     * scene. The aggregate is the resident set — all of them are generated and uploaded at load — so it
+     * bounds memory rather than frame cost, and it grows with the number of locations.
+     */
     @Test
-    fun theThreeLocationsFitAStaticGeometryBudget() {
+    fun everyLocationFitsAStaticGeometryBudget() {
         val triangles = built.values.sumOf { it.triangleCount }
         val vertices = built.values.sumOf { it.vertexCount }
-        assertTrue("$triangles triangles is past the backdrop budget", triangles < 30_000)
-        assertTrue("$vertices vertices is past the backdrop budget", vertices < 25_000)
+        assertTrue("$triangles triangles is past the resident backdrop budget", triangles < 20_000)
+        assertTrue("$vertices vertices is past the resident backdrop budget", vertices < 30_000)
         for ((environment, mesh) in built) {
             assertTrue(
                 "${environment.id} alone costs ${mesh.triangleCount} triangles",

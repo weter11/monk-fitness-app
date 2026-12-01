@@ -610,6 +610,8 @@ private fun describeMuscles(session: CharacterSession, diagnostics: CharacterDia
     append(diagnostics.environmentTriangles).append(" triangles · ")
     append(diagnostics.environmentWrites).append(" writes")
     diagnostics.environmentError?.let { append("\nlocation: ").append(it) }
+    append(" · skinned ").append(diagnostics.sceneRenderables)
+    append('/').append(diagnostics.sceneCeiling)
     append('\n')
     if (diagnostics.muscleHeads == 0) {
         append("anatomy solve not built")
