@@ -1350,20 +1350,7 @@ class CharacterSession(
             val start = System.nanoTime()
             if (!stage.skin(frame, boneMatrices)) return
             val partition = sections.partition
-            run {
-                // Contraction is read from the corrected joints this frame was solved with, so a weight
-                // can never describe a pose the skin is not drawn in.
-                val solver = biomechanics ?: return@run
-                solver.contractionAngles(contractionAngles)
-                contraction.update(contractionAngles)
-                val channelWeights = sectionWeights
-                if (channelWeights.size != partition.size) return@run
-                for (section in 0 until partition.size) {
-                    val channel = if (section < sectionContraction.size) sectionContraction[section] else -1
-                    channelWeights[section] = if (channel < 0) 0f else contraction.weights[channel]
-                }
-                stage.setContractions(channelWeights)
-            }
+            pushContraction(stage, partition)
             for (section in 0 until partition.size) {
                 // A head the solve refused leaves its instance hidden rather than drawing its bind pose
                 // over the body; the mask returns on the frame that head solves again.
@@ -1374,6 +1361,22 @@ class CharacterSession(
                 selection.selected?.let(partition::indexOf) ?: MuscleSectionState.NO_SECTION
             )
             stageTimings.record(FrameStage.MUSCLE_SKIN, System.nanoTime() - start)
+        }
+
+        /**
+         * Rewrites the sections whose joint has moved. The angles come from the corrected frame the
+         * skin was just built from, so a weight can never describe a pose the body is not drawn in.
+         */
+        private fun pushContraction(stage: MuscleLayerStage, partition: MuscleSectionPartition) {
+            val solver = biomechanics ?: return
+            if (sectionWeights.size != partition.size) return
+            solver.contractionAngles(contractionAngles)
+            contraction.update(contractionAngles)
+            for (section in 0 until partition.size) {
+                val channel = if (section < sectionContraction.size) sectionContraction[section] else -1
+                sectionWeights[section] = if (channel < 0) 0f else contraction.weights[channel]
+            }
+            stage.setContractions(sectionWeights)
         }
     }
 

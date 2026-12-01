@@ -113,7 +113,6 @@ class MuscleContractionTest {
         val contraction = MuscleContraction()
         val unknown = FloatArray(channels.size * MuscleContraction.SIDE_COUNT) { Float.NaN }
         assertEquals(0, contraction.update(unknown))
-        assertFalse(contraction.active)
         for (index in contraction.weights.indices) {
             assertEquals(0f, contraction.weights[index], 0f)
         }
@@ -124,7 +123,14 @@ class MuscleContractionTest {
         val contraction = MuscleContraction()
         assertTrue(contraction.update(angles(60f)) > 0)
         assertEquals(0, contraction.update(angles(60f)))
-        assertTrue(contraction.active)
+        // ...and the weight the held frame carries is the function's own value, not a lagging copy.
+        for (channel in channels) {
+            assertEquals(
+                channel.gain * MuscleContraction.smoothstep(MuscleContraction.travel(channel, 60f)),
+                contraction.weight(channel, 0),
+                1e-6f
+            )
+        }
     }
 
     @Test
@@ -187,7 +193,6 @@ class MuscleContractionTest {
             assertTrue("vertex $index is finite", geometry.positions[index].isFinite())
             assertEquals(bind[index], geometry.positions[index], 1e-9f)
         }
-        assertEquals(0f, geometry.weight(0), 0f)
     }
 
     @Test

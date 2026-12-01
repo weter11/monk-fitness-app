@@ -56,19 +56,12 @@ internal class MuscleContraction(
     fun weight(channel: ContractionChannel, side: Int): Float =
         weights[channel.ordinal * sideCount + side]
 
-    /** True when at least one section moves; a steady frame reports 0 and uploads nothing. */
-    val active: Boolean get() = activeChannels > 0
-
-    var activeChannels: Int = 0
-        private set
-
     /**
      * Rewrites every weight from the solved frame's angles (`[channel * sides + side]`, degrees) and
      * returns how many moved by more than [CHANGE_TOLERANCE].
      */
     fun update(angles: FloatArray): Int {
         var changed = 0
-        var active = 0
         for (channel in ContractionChannel.entries) {
             val g = channel.gain
             for (side in 0 until sideCount) {
@@ -80,10 +73,8 @@ internal class MuscleContraction(
                 // sweep would leave the belly permanently a step behind its joint.
                 weights[index] = next
                 if (abs(next - previous) > CHANGE_TOLERANCE) changed++
-                if (weights[index] > CHANGE_TOLERANCE) active++
             }
         }
-        activeChannels = active
         return changed
     }
 
@@ -156,12 +147,10 @@ internal class MuscleSectionGeometry(
     private val clearanceMetres: Float = MuscleContraction.EXPORT_INSET_METRES
 ) {
 
-    /** The positions the vertex buffer carries, three floats per vertex. */
+    /** The merged positions as the vertex buffer carries them, three floats per vertex. */
     val positions: FloatArray = bind.copyOf()
 
     private val applied = FloatArray(slices.size)
-
-    fun weight(section: Int): Float = applied[section]
 
     /** Rewrites one section for [weight]; false when the slice already carried it. */
     fun setWeight(section: Int, weight: Float): Boolean {

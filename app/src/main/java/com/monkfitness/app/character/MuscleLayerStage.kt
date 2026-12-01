@@ -231,12 +231,6 @@ internal class MuscleLayerStage(
         return writes
     }
 
-    /** The weight [section]'s slice currently carries; the readout reads it back off the stage. */
-    fun contractionWeight(section: Int): Float {
-        if (section !in keys.indices) return 0f
-        return layers[sectionLayer[section]].geometry?.weight(sectionLocal[section]) ?: 0f
-    }
-
     /** Hides or shows one section; only a changed mask rewrites its weights. */
     fun setShown(section: Int, on: Boolean) {
         if (!state.show(section, on)) return
