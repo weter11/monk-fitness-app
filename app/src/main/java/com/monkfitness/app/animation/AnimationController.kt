@@ -51,7 +51,10 @@ internal fun loopSample(metadata: PoseMetadata, time: Float, alternating: Boolea
             val t = if (p < 0.5f) p * 2f else (1f - p) * 2f
             LoopSample(MotionCurves.transform(metadata.motionCurve, t), side)
         } else {
-            LoopSample(time, Side.RIGHT)
+            // A single-sided rep plays its own tempo: concentric, a peak hold, then the eccentric
+            // return. The declared curve shapes each phase, and every phase boundary is C2, so the
+            // rep neither snaps at the turn-around nor at the loop seam.
+            LoopSample(MotionCurves.repProgress(metadata.motionCurve, time), Side.RIGHT)
         }
         LoopMode.HOLD -> LoopSample(breathProgress(metadata, time), Side.RIGHT)
         LoopMode.PING_PONG, LoopMode.ONCE -> LoopSample(time, Side.RIGHT)
