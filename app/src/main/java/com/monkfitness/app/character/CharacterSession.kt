@@ -699,6 +699,10 @@ class CharacterSession(
             appearanceWrites = body?.appearanceSwitch
                 ?.let { it.hairWrites + it.apparelWrites + it.skinWrites } ?: 0,
             appearanceLive = body?.appearanceStage?.liveParts ?: 0,
+            sceneRenderables = SceneBudget.active(
+                body?.muscleStage?.livePartitions ?: 0, appearance, skinMode
+            ),
+            sceneCeiling = SceneBudget.ceiling(skinMode),
             appearanceBones = body?.appearanceStage?.boneUploads ?: 0,
             environment = environment.id,
             environmentLive = environmentStage?.liveParts ?: 0,

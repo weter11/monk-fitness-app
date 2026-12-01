@@ -88,6 +88,10 @@ data class CharacterDiagnostics(
     val appearanceWrites: Int = 0,
     /** Parts of the appearance asset in the scene: the eyes, at most one haircut, at most one garment. */
     val appearanceLive: Int = 0,
+    /** Skinned renderables this frame is predicted to draw, against the driver's own ceiling. */
+    val sceneRenderables: Int = 0,
+    /** The ceiling [skinMode] is held to, so the readout carries the rule and not a copy of it. */
+    val sceneCeiling: Int = 0,
     /** Frames whose palette reached the wardrobe's skinning buffer. */
     val appearanceBones: Long = 0,
     /** The training location this session draws, by id. */

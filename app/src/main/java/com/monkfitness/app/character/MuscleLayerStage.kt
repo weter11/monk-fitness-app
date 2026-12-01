@@ -85,6 +85,9 @@ internal class MuscleLayerStage(
     var renderableCount: Int = 0
         private set
 
+    /** Partitions whose merged renderable exists; a failed asset drops the count by one. */
+    val livePartitions: Int get() = layers.count { it.entities.isNotEmpty() }
+
     /** Frames whose palettes reached the GPU; a frozen counter means the upload never ran. */
     var skinUploads: Long = 0
         private set
