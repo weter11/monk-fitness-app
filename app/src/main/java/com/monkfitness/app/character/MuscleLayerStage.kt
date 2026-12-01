@@ -97,6 +97,10 @@ internal class MuscleLayerStage(
     var colorWrites: Int = 0
         private set
 
+    /** Contraction-driven position rewrites; a steady pose must not move it. */
+    var contractionWrites: Int = 0
+        private set
+
     /** Why an asset could not be built, or null when every partition loaded. */
     var failure: String? = null
         private set
@@ -139,6 +143,13 @@ internal class MuscleLayerStage(
 
     /** Which partitions the highlight move in progress dirtied, so each uploads its colours once. */
     private val dirtyLayers = BooleanArray(layers.size)
+
+    /** Which partitions a contraction weight dirtied, so each uploads its positions once. */
+    private val dirtyGeometry = BooleanArray(layers.size)
+
+    /** The local sections each partition must re-upload this frame, and how many of them. */
+    private val dirtySections = Array(layers.size) { IntArray(sectionLocal.size) }
+    private val dirtyCounts = IntArray(layers.size)
 
     private val highlightSelection = MuscleHighlightSelection(keys.size, object : MuscleHighlightTarget {
         override fun setHighlight(section: Int, level: MuscleHighlightLevel): Boolean {
@@ -191,6 +202,38 @@ internal class MuscleLayerStage(
         }
         if (uploaded) skinUploads++
         return uploaded
+    }
+
+    /**
+     * Applies this frame's contraction weights, one per section, and uploads each partition's merged
+     * position stream once.
+     *
+     * The weights come from the solved joint angles, never from the pose intent, and each section's
+     * slice is rebuilt from the export's own vertices, so a weight that returns to zero restores the
+     * authored surface exactly rather than leaving a residue. A section whose weight did not move
+     * rewrites nothing, so a held pose uploads nothing at all.
+     */
+    fun setContractions(weights: FloatArray): Int {
+        if (destroyed) return 0
+        for (index in dirtyGeometry.indices) {
+            dirtyGeometry[index] = false
+            dirtyCounts[index] = 0
+        }
+        var writes = 0
+        val count = minOf(weights.size, keys.size)
+        for (section in 0 until count) {
+            val layerIndex = sectionLayer[section]
+            val geometry = layers[layerIndex].geometry ?: continue
+            if (!geometry.setWeight(sectionLocal[section], weights[section])) continue
+            dirtyGeometry[layerIndex] = true
+            dirtySections[layerIndex][dirtyCounts[layerIndex]++] = sectionLocal[section]
+            writes++
+        }
+        for (index in dirtyGeometry.indices) {
+            if (!dirtyGeometry[index]) continue
+            uploadPositions(layers[index], dirtySections[index], dirtyCounts[index])
+        }
+        return writes
     }
 
     /** Hides or shows one section; only a changed mask rewrites its weights. */
@@ -315,6 +358,9 @@ internal class MuscleLayerStage(
             layer.tendonIndexBuffer = null
             layer.skinningBuffer?.let { engine.destroySkinningBuffer(it) }
             layer.skinningBuffer = null
+            layer.geometry = null
+            layer.positionUploads = null
+            layer.positionFloats = null
             layer.jointCount = 0
             layer.matrices = FloatArray(0)
         }
@@ -361,6 +407,12 @@ internal class MuscleLayerStage(
             layer.joints = mergedJoints(ordered, layout)
             val authored = mergedColours(ordered, layout)
             layer.colours = MuscleSectionColors(authored, layout.slices)
+            layer.geometry = MuscleSectionGeometry(
+                bind = layer.bindPositions,
+                normals = mergedNormals(ordered, layout),
+                bellyness = bellynessOf(authored),
+                slices = layout.slices
+            )
 
             val entity = EntityManager.get().create()
             layer.entities = intArrayOf(entity)
@@ -417,6 +469,12 @@ internal class MuscleLayerStage(
             renderableManager.setLayerMask(entity, LAYER_BIT, LAYER_BIT)
 
             layer.matrices = FloatArray(mesh.jointCount * 16)
+            layer.positionUploads = Array(UPLOAD_RING) {
+                ByteBuffer.allocateDirect(layout.vertexCount * 3 * 4).order(ByteOrder.nativeOrder())
+            }
+            layer.positionFloats = Array(UPLOAD_RING) { index ->
+                layer.positionUploads!![index].asFloatBuffer()
+            }
             layer.palette = ByteBuffer.allocateDirect(mesh.jointCount * 16 * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer()
         } catch (error: Throwable) {
@@ -633,6 +691,33 @@ internal class MuscleLayerStage(
         return colours
     }
 
+    /** The merged partition's authored normals, in the same vertex order as its positions. */
+    private fun mergedNormals(sections: List<MuscleSectionMesh>, layout: MuscleSectionLayout): FloatArray {
+        val normals = FloatArray(layout.vertexCount * 3)
+        for ((index, section) in sections.withIndex()) {
+            section.normals.copyInto(normals, layout.slice(index).vertexOffset * 3)
+        }
+        return normals
+    }
+
+    /**
+     * How much of each vertex is contractile belly rather than tendon, `0..1`.
+     *
+     * Recovered from the exported colour rather than from a second table: the export blends crimson
+     * (green 0.20) into ivory (green 0.80) along the path, so the green channel already carries the
+     * authored origin/insertion gradient of that section. A tendon end therefore never bulges, which
+     * is what keeps the tendon from thickening against the joint it crosses.
+     */
+    private fun bellynessOf(colours: ByteArray): FloatArray {
+        val vertices = colours.size / 4
+        val bellyness = FloatArray(vertices)
+        for (vertex in 0 until vertices) {
+            val green = (colours[vertex * 4 + 1].toInt() and 0xFF) / 255f
+            bellyness[vertex] = ((TENDON_GREEN - green) / (TENDON_GREEN - BELLY_GREEN)).coerceIn(0f, 1f)
+        }
+        return bellyness
+    }
+
     /** The section's authored normal and tangent, packed into snorm16 quaternions. */
     private fun tangentBytes(section: MuscleSectionMesh): ByteArray {
         val quats = ByteBuffer.allocateDirect(section.vertexCount * 4 * 4)
@@ -684,6 +769,34 @@ internal class MuscleLayerStage(
     private fun uploadStream(layer: Layer, slot: Int, bytes: ByteArray) {
         val buffer = layer.bufferObjects.getOrNull(slot) ?: return
         upload(layer, buffer, bytes)
+    }
+
+    /**
+     * Rewrites the moved sections' vertices from a fixed ring of buffers.
+     *
+     * Only the sections whose weight moved are copied and only their byte ranges are handed to
+     * Filament, so an animating pose costs a few kilobytes rather than the partition's whole stream.
+     * `setBuffer` is asynchronous and zero-copy, so the bytes have to outlive the call: a fresh array
+     * per frame is what put the process out of memory in a minute of animation, and three slots is one
+     * being filled plus the two frames the driver may still be reading.
+     */
+    private fun uploadPositions(layer: Layer, dirty: IntArray, count: Int) {
+        val buffer = layer.bufferObjects.getOrNull(POSITION_SLOT) ?: return
+        val ring = layer.positionUploads ?: return
+        val positions = layer.geometry?.positions ?: return
+        val index = layer.positionSlot
+        val floats = layer.positionFloats?.get(index) ?: return
+        val slot = ring[index]
+        layer.positionSlot = (index + 1) % ring.size
+        for (entry in 0 until count) {
+            val slice = layer.slices[dirty[entry]]
+            val from = slice.vertexOffset * 3
+            val length = slice.vertexCount * 3
+            floats.position(from)
+            floats.put(positions, from, length)
+            buffer.setBuffer(engine, slot, from * 4, length * 4)
+        }
+        contractionWrites++
     }
 
     private fun upload(layer: Layer, buffer: BufferObject, bytes: ByteArray) {
@@ -767,7 +880,14 @@ internal class MuscleLayerStage(
         var weights: MuscleSectionWeights? = null
         /** The authored colours and the highlight the COLOR stream mirrors; null until load. */
         var colours: MuscleSectionColors? = null
+        /** The bind vertices and the bulge the POSITION stream mirrors; null until load. */
+        var geometry: MuscleSectionGeometry? = null
         var matrices = FloatArray(0)
+        /** The position stream's upload ring; allocated with the buffer, never per frame. */
+        var positionUploads: Array<ByteBuffer>? = null
+        /** One float view per ring slot, so an upload allocates nothing. */
+        var positionFloats: Array<FloatBuffer>? = null
+        var positionSlot = 0
         var palette: FloatBuffer =
             ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asFloatBuffer()
         /** Slot 3 is the colour stream and slot 6 the weight stream; both are rewritten in place. */
@@ -781,8 +901,16 @@ internal class MuscleLayerStage(
 
     private companion object {
         const val LAYER_BIT = 1
+        const val POSITION_SLOT = 0
+
+        /** Filled slot + the two frames the driver may still be reading, for the position upload. */
+        const val UPLOAD_RING = 3
         const val COLOR_SLOT = 3
         const val BONE_WEIGHTS_SLOT = 6
+
+        /** The export's crimson and ivory greens: the two ends of the belly-to-tendon blend. */
+        const val BELLY_GREEN = 0.20f
+        const val TENDON_GREEN = 0.80f
         const val HIGHLIGHT_PARAMETER = "emissiveFactor"
         const val BASE_COLOR_PARAMETER = "baseColorFactor"
         const val METALLIC_PARAMETER = "metallicFactor"
