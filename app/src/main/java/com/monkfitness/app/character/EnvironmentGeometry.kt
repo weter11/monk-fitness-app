@@ -121,6 +121,8 @@ object EnvironmentGeometry {
             EnvironmentInterior("loft", 7.5f, 7.5f, radial = false, floorY = 0f, ceilingY = 4.5f)
         CharacterEnvironment.OUTDOOR_TERRACE ->
             EnvironmentInterior("deck", 7f, 7f, radial = false, floorY = 0f, ceilingY = 40f)
+        CharacterEnvironment.HIMALAYAN_RIDGE ->
+            EnvironmentInterior("ridge", 8f, 8f, radial = true, floorY = 0f, ceilingY = 40f)
     }
 
     /** Generates [environment] from scratch; two calls return byte-identical streams. */
@@ -128,6 +130,7 @@ object EnvironmentGeometry {
         CharacterEnvironment.STUDIO -> studio(environment)
         CharacterEnvironment.TRAINING_LOFT -> loft(environment)
         CharacterEnvironment.OUTDOOR_TERRACE -> terrace(environment)
+        CharacterEnvironment.HIMALAYAN_RIDGE -> himalayas(environment)
     }
 
     // ---- Studio: a seamless neutral cyc, so nothing in the frame competes with the anatomy ----
@@ -558,6 +561,166 @@ object EnvironmentGeometry {
             }
         }
         return builder.part("Hills", EnvironmentSurface.LIT, roughness = 0.90f)
+    }
+
+    // ---- Himalayan ridge: a stone shelf, a parapet of blocks, sharp peaks and a cold sky ----
+
+    /**
+     * A rock shelf rather than a deck: the same plane at `y = 0`, but the surface's relief is tone
+     * from the height field's own noise, never height — the corpus is posed on the plane, so a slab
+     * with a top face at `y = 0.01` would put every foot inside the floor.
+     */
+    private fun himalayas(environment: CharacterEnvironment): EnvironmentMesh {
+        // Eight metres, not the deck's seven: the eye stands up to 6.6 m out on a square room's
+        // diagonal, so a circular shelf at seven would put the camera past its own edge.
+        val half = 8f
+        val parts = ArrayList<EnvironmentPart>(4)
+        parts += ridgeShelf(half)
+        parts += ridgeParapet(half)
+        parts += ridgePeaks(environment, innerRadius = 8.5f, outerRadius = 40f)
+        parts += terraceSky(environment, radius = 48f)
+        return EnvironmentMesh(environment, parts)
+    }
+
+    private fun ridgeShelf(half: Float): EnvironmentPart {
+        val step = 0.7f
+        val cells = (2 * half / step).toInt()
+        val builder = MeshBuilder()
+        for (i in 0 until cells) {
+            val x0 = -half + i * step
+            val x1 = x0 + step
+            for (j in 0 until cells) {
+                val z0 = -half + j * step
+                val z1 = z0 + step
+                // Clipped to the shelf's own circle: the parapet stands on that edge, so a square
+                // corner poking past it would be a slab floating over the drop.
+                val cx = x0 + step * 0.5f
+                val cz = z0 + step * 0.5f
+                if (sqrt(cx * cx + cz * cz) > half) continue
+                val stone = fractalNoise(x0 * 0.7f, z0 * 0.7f)
+                val tone = 0.28f + stone * 0.085f
+                val red = tone * 1.03f
+                val green = tone
+                val blue = tone * 0.96f
+                builder.quad(
+                    EnvVertex(x0, 0f, z0, 0f, 1f, 0f, red, green, blue, x0, z0),
+                    EnvVertex(x1, 0f, z0, 0f, 1f, 0f, red, green, blue, x1, z0),
+                    EnvVertex(x1, 0f, z1, 0f, 1f, 0f, red, green, blue, x1, z1),
+                    EnvVertex(x0, 0f, z1, 0f, 1f, 0f, red, green, blue, x0, z1)
+                )
+            }
+        }
+        return builder.part("Floor", EnvironmentSurface.LIT, roughness = 0.84f)
+    }
+
+    /**
+     * The parapet: a ring of rubble-stone blocks at the shelf's edge, closing the drop. It is drawn as
+     * one band — inner face, top, outer face — from the same angles at both heights, so neighbouring
+     * blocks meet exactly and no seam shows the sky through.
+     */
+    private fun ridgeParapet(half: Float): EnvironmentPart {
+        val segments = 48
+        val inner = half
+        val outer = half + 0.55f
+        val top = 0.55f
+        val bottom = -0.9f
+        val builder = MeshBuilder()
+        fun block(a0: Float, a1: Float) {
+            val stone = fractalNoise(a0 * 3f, 11f)
+            val shade = 0.30f + stone * 0.075f
+            val topShade = shade * 1.12f
+            // Inner face looks at the shelf, the top looks up, the outer face looks away from it.
+            val ix0 = cos(a0) * inner
+            val iz0 = sin(a0) * inner
+            val ix1 = cos(a1) * inner
+            val iz1 = sin(a1) * inner
+            builder.quad(
+                EnvVertex(ix0, bottom, iz0, -cos(a0), 0f, -sin(a0), shade, shade, shade, 0f, bottom),
+                EnvVertex(ix1, bottom, iz1, -cos(a1), 0f, -sin(a1), shade, shade, shade, 1f, bottom),
+                EnvVertex(ix1, top, iz1, -cos(a1), 0f, -sin(a1), topShade, topShade, topShade, 1f, top),
+                EnvVertex(ix0, top, iz0, -cos(a0), 0f, -sin(a0), topShade, topShade, topShade, 0f, top)
+            )
+            builder.quad(
+                EnvVertex(ix0, top, iz0, 0f, 1f, 0f, topShade, topShade, topShade, 0f, 0f),
+                EnvVertex(ix1, top, iz1, 0f, 1f, 0f, topShade, topShade, topShade, 1f, 0f),
+                EnvVertex(cos(a1) * outer, top, sin(a1) * outer, 0f, 1f, 0f, topShade, topShade, topShade, 1f, 1f),
+                EnvVertex(cos(a0) * outer, top, sin(a0) * outer, 0f, 1f, 0f, topShade, topShade, topShade, 0f, 1f)
+            )
+            builder.quad(
+                EnvVertex(cos(a0) * outer, bottom, sin(a0) * outer, cos(a0), 0f, sin(a0), shade, shade, shade, 0f, bottom),
+                EnvVertex(cos(a1) * outer, bottom, sin(a1) * outer, cos(a1), 0f, sin(a1), shade, shade, shade, 1f, bottom),
+                EnvVertex(cos(a1) * outer, top, sin(a1) * outer, cos(a1), 0f, sin(a1), shade, shade, shade, 1f, top),
+                EnvVertex(cos(a0) * outer, top, sin(a0) * outer, cos(a0), 0f, sin(a0), shade, shade, shade, 0f, top)
+            )
+        }
+        for (segment in 0 until segments) {
+            block(TAU * segment / segments, TAU * (segment + 1) / segments)
+        }
+        return builder.part("Parapet", EnvironmentSurface.LIT, roughness = 0.78f)
+    }
+
+    /**
+     * The ridge itself: a polar height field whose peaks rise faster than the terrace's rolling hills,
+     * so the silhouette reads as rock rather than dunes. Snow is the same field's upper band, and the
+     * haze blends both into the horizon the sky dome starts from.
+     */
+    private fun ridgePeaks(environment: CharacterEnvironment, innerRadius: Float, outerRadius: Float): EnvironmentPart {
+        val segments = 72
+        val rings = 8
+        val builder = MeshBuilder()
+        for (ring in 0 until rings) {
+            val r0 = innerRadius + (outerRadius - innerRadius) * ring / rings
+            val r1 = innerRadius + (outerRadius - innerRadius) * (ring + 1) / rings
+            for (segment in 0 until segments) {
+                val a0 = TAU * segment / segments
+                val a1 = TAU * (segment + 1) / segments
+                builder.quad(
+                    peakVertex(environment, r0, a0), peakVertex(environment, r0, a1),
+                    peakVertex(environment, r1, a1), peakVertex(environment, r1, a0)
+                )
+            }
+        }
+        return builder.part("Peaks", EnvironmentSurface.LIT, roughness = 0.88f)
+    }
+
+    private fun peakVertex(environment: CharacterEnvironment, radius: Float, angle: Float): EnvVertex {
+        val x = cos(angle) * radius
+        val z = sin(angle) * radius
+        val y = ridgeHeight(x, z)
+        val e = 0.4f
+        val dx = (ridgeHeight(x + e, z) - ridgeHeight(x - e, z)) / (2 * e)
+        val dz = (ridgeHeight(x, z + e) - ridgeHeight(x, z - e)) / (2 * e)
+        val length = sqrt(dx * dx + 1f + dz * dz)
+        val rock = fractalNoise(x * 0.055f, z * 0.055f)
+        // Snow above the tree line, bare rock below it: one field, so the band follows the silhouette.
+        val snow = smoothstep(2.6f, 4.4f, y + (rock - 0.5f) * 1.2f)
+        val stone = 0.115f + rock * 0.075f
+        val baseR = lerp(stone * 1.04f, 0.94f, snow)
+        val baseG = lerp(stone, 0.96f, snow)
+        val baseB = lerp(stone * 0.98f, 1.00f, snow)
+        val haze = smoothstep(11f, 38f, radius) * 0.96f
+        return EnvVertex(
+            x, y, z,
+            -dx / length, 1f / length, -dz / length,
+            lerp(baseR, environment.horizonRed, haze),
+            lerp(baseG, environment.horizonGreen, haze),
+            lerp(baseB, environment.horizonBlue, haze),
+            x, z
+        )
+    }
+
+    /**
+     * Rock, not dunes: a ramp that starts beyond the parapet and steepens with radius, with ridged
+     * noise on top for the crests. The near field stays below the shelf, so nothing rises between the
+     * camera — which stands up to 6 m out — and the figure.
+     */
+    private fun ridgeHeight(x: Float, z: Float): Float {
+        val radius = sqrt(x * x + z * z)
+        val shore = smoothstep(9f, 14f, radius)
+        val t = ((radius - 9f) / (38f - 9f)).coerceIn(0f, 1f)
+        val ridged = 1f - abs(2f * fractalNoise(x * 0.045f, z * 0.045f) - 1f)
+        val crest = (ridged - 0.45f) * (0.35f + 7.0f * t * t)
+        return -0.9f * (1f - shore) + shore * (t * t * t * 18f + crest)
     }
 
     private fun hillVertex(environment: CharacterEnvironment, radius: Float, angle: Float): EnvVertex {
