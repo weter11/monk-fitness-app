@@ -1,7 +1,6 @@
 package com.monkfitness.app.character
 
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -68,41 +67,6 @@ internal object RigQuatMath {
         out[o + 1] = vy + w * ty + (z * tx - x * tz)
         out[o + 2] = vz + w * tz + (x * ty - y * tx)
     }
-
-    /**
-     * Rotation vector (`axis * angle`, radians) of [q]: the exponential-map form, which is the
-     * singularity-free representation a bounded clamp needs. Always the shortest turn.
-     */
-    fun rotationVector(out: FloatArray, o: Int, q: FloatArray, qi: Int): Float {
-        var w = q[qi + 3]
-        var x = q[qi]
-        var y = q[qi + 1]
-        var z = q[qi + 2]
-        if (w < 0f) { w = -w; x = -x; y = -y; z = -z }
-        val s = sqrt(x * x + y * y + z * z)
-        if (s < 1e-7f) {
-            out[o] = 0f; out[o + 1] = 0f; out[o + 2] = 0f
-            return 0f
-        }
-        val angle = 2f * atan2(s, w)
-        val k = angle / s
-        out[o] = x * k; out[o + 1] = y * k; out[o + 2] = z * k
-        return angle
-    }
-
-    fun fromRotationVector(out: FloatArray, o: Int, rx: Float, ry: Float, rz: Float) {
-        val angle = sqrt(rx * rx + ry * ry + rz * rz)
-        if (angle < 1e-7f || !angle.isFinite()) {
-            identity(out, o)
-            return
-        }
-        val s = sin(angle * 0.5f) / angle
-        out[o] = rx * s; out[o + 1] = ry * s; out[o + 2] = rz * s; out[o + 3] = cos(angle * 0.5f)
-        normalize(out, o)
-    }
-
-    fun dot(a: FloatArray, ai: Int, b: FloatArray, bi: Int): Float =
-        a[ai] * b[bi] + a[ai + 1] * b[bi + 1] + a[ai + 2] * b[bi + 2] + a[ai + 3] * b[bi + 3]
 
     /** True when every component is finite and the block is unit length within [tolerance]. */
     fun isUnit(q: FloatArray, o: Int, tolerance: Float = 1e-4f): Boolean {

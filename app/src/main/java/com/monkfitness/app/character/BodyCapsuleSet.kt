@@ -21,8 +21,11 @@ class BodyCapsule(
     val evasionWeight: Float
 )
 
-/** A pair of capsules that must not close further than [requiredGap], in metres. */
-class CapsulePair(val a: Int, val b: Int, val requiredGap: Float)
+/**
+ * A pair of capsules whose gap the solver watches. The required gap is measured on the bind stance
+ * by [BodyCapsuleSet.pairsOf], not carried here: it depends on where the pair already sits.
+ */
+class CapsulePair(val a: Int, val b: Int)
 
 /**
  * One preset's capsule set: radii measured off that preset's own body mesh (mid-band radial extent)
@@ -130,7 +133,7 @@ class BodyCapsuleSet(
             for (i in capsules.indices) {
                 for (j in i + 1 until capsules.size) {
                     if (joined(capsules[i], capsules[j])) continue
-                    out += CapsulePair(i, j, CLEARANCE_METRES)
+                    out += CapsulePair(i, j)
                 }
             }
             return out

@@ -35,6 +35,10 @@ class BiomechanicsSolver(
     private val jointReference = IntArray(nodeCount) { -1 }
     private val hingeAxis = FloatArray(nodeCount * 3)
 
+    /** One bone and one anatomical reference per contraction channel per side; `-1` when unnamed. */
+    private val contractionNode = IntArray(ContractionChannel.entries.size * MuscleContraction.SIDE_COUNT)
+    private val contractionReference = IntArray(ContractionChannel.entries.size * MuscleContraction.SIDE_COUNT)
+
     private val capsuleNode = IntArray(capsules.size)
     private val capsuleOffset = FloatArray(capsules.size * BodyCapsuleSet.STRIDE)
     private val evasionNode = IntArray(capsules.size) { -1 }
@@ -100,6 +104,17 @@ class BiomechanicsSolver(
                 JointRom.Axis.Z -> 2
             }
             hingeAxis[node * 3 + axis] = 1f
+        }
+
+        for (channel in ContractionChannel.entries) {
+            // "Spine" has no side pair, so it answers from the bare name on both sides.
+            val plain = rig.nodeByName(channel.bone)
+            for (side in 0 until MuscleContraction.SIDE_COUNT) {
+                val bone = if (plain != null) channel.bone else SIDE_PREFIX[side] + channel.bone
+                val index = channel.ordinal * MuscleContraction.SIDE_COUNT + side
+                contractionNode[index] = rig.nodeByName(bone) ?: -1
+                contractionReference[index] = rom.referenceOf(bone)?.let { rig.nodeByName(it) } ?: -1
+            }
         }
 
         for (c in capsules.capsules.indices) {
@@ -354,7 +369,11 @@ class BiomechanicsSolver(
         for (pass in 0 until CAPSULE_PASSES) {
             updateSegments()
             var resolvedAny = false
-            for ((k, pair) in capsules.pairs.withIndex()) {
+            // Indexed: a `withIndex()`/iterator loop allocates one object per pair per pass, inside
+            // the frame.
+            val pairCount = capsules.pairs.size
+            for (k in 0 until pairCount) {
+                val pair = capsules.pairs[k]
                 val distance = CapsuleGeometry.closest(
                     segments, pair.a * BodyCapsuleSet.STRIDE, pair.b * BodyCapsuleSet.STRIDE, closest
                 )
@@ -460,8 +479,9 @@ class BiomechanicsSolver(
 
     private fun groundPass(): Float {
         var lowest = Float.MAX_VALUE
-        for (probe in FOOT_PROBES) {
-            val node = rig.nodeByName(probe) ?: continue
+        // Indexed over the array: `for (probe in list)` allocates an iterator on every frame.
+        for (index in 0 until FOOT_PROBES.size) {
+            val node = rig.nodeByName(FOOT_PROBES[index]) ?: continue
             RigQuatMath.rotateVector(axisScratch, 0, world, node * 4, 0f, -SOLE_DROP_METRES, 0f)
             val sole = position[node * 3 + 1] + axisScratch[1]
             if (sole < lowest) lowest = sole
@@ -521,8 +541,8 @@ class BiomechanicsSolver(
     fun lowestSole(worldRot: FloatArray, worldPos: Array<FloatArray>): Float {
         loadTransforms(worldRot, worldPos)
         var lowest = Float.MAX_VALUE
-        for (probe in FOOT_PROBES) {
-            val node = rig.nodeByName(probe) ?: continue
+        for (index in 0 until FOOT_PROBES.size) {
+            val node = rig.nodeByName(FOOT_PROBES[index]) ?: continue
             RigQuatMath.rotateVector(axisScratch, 0, world, node * 4, 0f, -SOLE_DROP_METRES, 0f)
             val sole = position[node * 3 + 1] + axisScratch[1]
             if (sole < lowest) lowest = sole
@@ -540,6 +560,31 @@ class BiomechanicsSolver(
             childDirection[1] * parentDirection[1] +
             childDirection[2] * parentDirection[2]).coerceIn(-1f, 1f)
         return acos(dot) * RomProfile.RAD_TO_DEG
+    }
+
+    /**
+     * Per-channel joint angles of the frame last solved, `[channel * sides + side]`, in degrees.
+     *
+     * Reads the solver's own corrected transforms, so a weight can never be driven by a pose the
+     * body was not drawn in. An unnamed bone answers `NaN`, which [MuscleContraction] turns into 0.
+     */
+    fun contractionAngles(out: FloatArray) {
+        val count = ContractionChannel.entries.size * MuscleContraction.SIDE_COUNT
+        require(out.size >= count) { "out must hold $count angles" }
+        for (index in 0 until count) {
+            val node = contractionNode[index]
+            val reference = contractionReference[index]
+            if (node < 0 || reference < 0 || !direction(node, childDirection) ||
+                !direction(reference, parentDirection)
+            ) {
+                out[index] = Float.NaN
+                continue
+            }
+            val dot = (childDirection[0] * parentDirection[0] +
+                childDirection[1] * parentDirection[1] +
+                childDirection[2] * parentDirection[2]).coerceIn(-1f, 1f)
+            out[index] = acos(dot) * RomProfile.RAD_TO_DEG
+        }
     }
 
     /** How far a hinge's bone sits outside its own flexion plane, in degrees. */
@@ -634,6 +679,7 @@ class BiomechanicsSolver(
         const val SETTLE_PASSES = 6
         const val GROUND_TOLERANCE_M = 0.0002f
         const val SOLE_DROP_METRES = 0.0725f
-        val FOOT_PROBES = listOf("LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase")
+        val FOOT_PROBES = arrayOf("LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase")
+        val SIDE_PREFIX = arrayOf("Left", "Right")
     }
 }
