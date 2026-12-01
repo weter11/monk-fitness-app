@@ -147,6 +147,10 @@ internal class MuscleLayerStage(
     /** Which partitions a contraction weight dirtied, so each uploads its positions once. */
     private val dirtyGeometry = BooleanArray(layers.size)
 
+    /** The local sections each partition must re-upload this frame, and how many of them. */
+    private val dirtySections = Array(layers.size) { IntArray(sectionLocal.size) }
+    private val dirtyCounts = IntArray(layers.size)
+
     private val highlightSelection = MuscleHighlightSelection(keys.size, object : MuscleHighlightTarget {
         override fun setHighlight(section: Int, level: MuscleHighlightLevel): Boolean {
             val index = sectionLayer[section]
@@ -211,7 +215,10 @@ internal class MuscleLayerStage(
      */
     fun setContractions(weights: FloatArray): Int {
         if (destroyed) return 0
-        for (index in dirtyGeometry.indices) dirtyGeometry[index] = false
+        for (index in dirtyGeometry.indices) {
+            dirtyGeometry[index] = false
+            dirtyCounts[index] = 0
+        }
         var writes = 0
         val count = minOf(weights.size, keys.size)
         for (section in 0 until count) {
@@ -219,14 +226,12 @@ internal class MuscleLayerStage(
             val geometry = layers[layerIndex].geometry ?: continue
             if (!geometry.setWeight(sectionLocal[section], weights[section])) continue
             dirtyGeometry[layerIndex] = true
+            dirtySections[layerIndex][dirtyCounts[layerIndex]++] = sectionLocal[section]
             writes++
         }
         for (index in dirtyGeometry.indices) {
             if (!dirtyGeometry[index]) continue
-            val layer = layers[index]
-            val geometry = layer.geometry ?: continue
-            uploadStream(layer, POSITION_SLOT, floatBytes(geometry.positions))
-            contractionWrites++
+            uploadPositions(layers[index], dirtySections[index], dirtyCounts[index])
         }
         return writes
     }
@@ -354,6 +359,8 @@ internal class MuscleLayerStage(
             layer.skinningBuffer?.let { engine.destroySkinningBuffer(it) }
             layer.skinningBuffer = null
             layer.geometry = null
+            layer.positionUploads = null
+            layer.positionFloats = null
             layer.jointCount = 0
             layer.matrices = FloatArray(0)
         }
@@ -462,6 +469,12 @@ internal class MuscleLayerStage(
             renderableManager.setLayerMask(entity, LAYER_BIT, LAYER_BIT)
 
             layer.matrices = FloatArray(mesh.jointCount * 16)
+            layer.positionUploads = Array(UPLOAD_RING) {
+                ByteBuffer.allocateDirect(layout.vertexCount * 3 * 4).order(ByteOrder.nativeOrder())
+            }
+            layer.positionFloats = Array(UPLOAD_RING) { index ->
+                layer.positionUploads!![index].asFloatBuffer()
+            }
             layer.palette = ByteBuffer.allocateDirect(mesh.jointCount * 16 * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer()
         } catch (error: Throwable) {
@@ -758,6 +771,34 @@ internal class MuscleLayerStage(
         upload(layer, buffer, bytes)
     }
 
+    /**
+     * Rewrites the moved sections' vertices from a fixed ring of buffers.
+     *
+     * Only the sections whose weight moved are copied and only their byte ranges are handed to
+     * Filament, so an animating pose costs a few kilobytes rather than the partition's whole stream.
+     * `setBuffer` is asynchronous and zero-copy, so the bytes have to outlive the call: a fresh array
+     * per frame is what put the process out of memory in a minute of animation, and three slots is one
+     * being filled plus the two frames the driver may still be reading.
+     */
+    private fun uploadPositions(layer: Layer, dirty: IntArray, count: Int) {
+        val buffer = layer.bufferObjects.getOrNull(POSITION_SLOT) ?: return
+        val ring = layer.positionUploads ?: return
+        val positions = layer.geometry?.positions ?: return
+        val index = layer.positionSlot
+        val floats = layer.positionFloats?.get(index) ?: return
+        val slot = ring[index]
+        layer.positionSlot = (index + 1) % ring.size
+        for (entry in 0 until count) {
+            val slice = layer.slices[dirty[entry]]
+            val from = slice.vertexOffset * 3
+            val length = slice.vertexCount * 3
+            floats.position(from)
+            floats.put(positions, from, length)
+            buffer.setBuffer(engine, slot, from * 4, length * 4)
+        }
+        contractionWrites++
+    }
+
     private fun upload(layer: Layer, buffer: BufferObject, bytes: ByteArray) {
         // Filament reads an upload's bytes until the driver has consumed it, so the descriptor stays
         // reachable from the layer for as long as the buffer object does.
@@ -842,6 +883,11 @@ internal class MuscleLayerStage(
         /** The bind vertices and the bulge the POSITION stream mirrors; null until load. */
         var geometry: MuscleSectionGeometry? = null
         var matrices = FloatArray(0)
+        /** The position stream's upload ring; allocated with the buffer, never per frame. */
+        var positionUploads: Array<ByteBuffer>? = null
+        /** One float view per ring slot, so an upload allocates nothing. */
+        var positionFloats: Array<FloatBuffer>? = null
+        var positionSlot = 0
         var palette: FloatBuffer =
             ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asFloatBuffer()
         /** Slot 3 is the colour stream and slot 6 the weight stream; both are rewritten in place. */
@@ -856,6 +902,9 @@ internal class MuscleLayerStage(
     private companion object {
         const val LAYER_BIT = 1
         const val POSITION_SLOT = 0
+
+        /** Filled slot + the two frames the driver may still be reading, for the position upload. */
+        const val UPLOAD_RING = 3
         const val COLOR_SLOT = 3
         const val BONE_WEIGHTS_SLOT = 6
 
