@@ -38,11 +38,14 @@ jobs:
         echo "character assets packaged: $packaged"
         test "$packaged" -ge 9
 
-    - name: Verify the generated character rig is reproducible
+    - name: Verify the baseline rig is reproducible
       run: |
         python3 scripts/character/generate_humanoid_v2.py --check
-        python3 scripts/character/generate_humanoid_athletic.py --check
-        python3 scripts/character/generate_humanoid_female_athletic.py --check
+        # The two athletic bodies are no longer written by generate_humanoid_*_athletic.py: they are
+        # built by the MPFB2 pipeline (scripts/character/mpfb/generate_body.py + export_glb.py), which
+        # needs Blender and does not run here. Their rig is still gated on the shipped files, by
+        # PresetRigTest (same joint order, rest world transform and inverse binds as humanoid_v2, same
+        # morph targets) and RigAssetContractTest, in the unit tests above.
 
     - name: Verify every preset's muscle assets match their builder
       run: ./gradlew :tools:anatomy-export:checkMuscles
