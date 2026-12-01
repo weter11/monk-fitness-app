@@ -387,6 +387,11 @@ private fun CharacterDiagnostics.describe(request: BackendRequest): String = bui
         }
     }
     if (muscleTubeBuilds > 0) append(" · ").append(muscleTubeBuilds).append(" primitive build(s)")
+    append('\n').append("solver rom=").append(romCorrections)
+    append(" · caps=").append(capsulePasses)
+    append(" · pen=").append(String.format(Locale.US, "%.2f", worstPenetrationMetres * 1000f)).append(" mm")
+    append(" · contraction ").append(contractionSections).append(" sections/")
+    append(contractionWrites).append(" writes")
     error?.let { append('\n').append("error: ").append(it) }
 }
 
@@ -407,6 +412,13 @@ private fun CharacterDiagnostics.telemetry(): String = buildString {
     append(" role=").append(muscleHighlightMode)
     append(" lit=").append(muscleHighlightedSections)
     append(" hidden=").append(muscleHiddenInstances.joinToString(",").ifEmpty { "-" })
+    // The biomechanics pass's own report: range corrections, projection passes and the deepest
+    // capsule overlap, so a live log says what the solver did rather than only that it ran.
+    append(" rom=").append(romCorrections)
+    append(" caps=").append(capsulePasses)
+    append(" pen_mm=").append(fixed(worstPenetrationMetres * 1000f))
+    append(" contract=").append(contractionSections)
+    append(" contract_writes=").append(contractionWrites)
     for (stage in TRACKED_STAGES) {
         val reading = frameStages.firstOrNull { it.stage == stage } ?: continue
         append(' ').append(stage).append('=').append(fixed(reading.p50Ms))

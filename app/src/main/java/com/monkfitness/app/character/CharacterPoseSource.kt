@@ -101,7 +101,17 @@ data class CharacterDiagnostics(
     /** Why a location could not be generated, or null when all three were built. */
     val environmentError: String? = null,
     /** Per-stage p50/p95 over the same window as [frameTimeP95Ms]; empty until a frame ran. */
-    val frameStages: List<FrameStageReading> = emptyList()
+    val frameStages: List<FrameStageReading> = emptyList(),
+    /** Joint-range corrections the biomechanics pass made on the last frame. */
+    val romCorrections: Int = 0,
+    /** Capsule-projection passes the solver ran on the last frame; 0 means it converged at once. */
+    val capsulePasses: Int = 0,
+    /** Deepest capsule overlap the last frame carried, in metres. */
+    val worstPenetrationMetres: Float = 0f,
+    /** Sections whose contraction weight was above the rewrite tolerance on the last frame. */
+    val contractionSections: Int = 0,
+    /** POSITION stream uploads the contraction made; a held pose must leave it still. */
+    val contractionWrites: Int = 0
 )
 
 /**

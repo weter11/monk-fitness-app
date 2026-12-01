@@ -707,7 +707,12 @@ class CharacterSession(
             environmentWrites = environmentSwitch?.writes ?: 0,
             environmentError = listOfNotNull(environmentError, environmentStage?.failure)
                 .distinct().joinToString("; ").ifEmpty { null },
-            frameStages = stageTimings.readings()
+            frameStages = stageTimings.readings(),
+            romCorrections = body?.biomechanics?.report?.romCorrections ?: 0,
+            capsulePasses = body?.biomechanics?.report?.capsulePasses ?: 0,
+            worstPenetrationMetres = body?.biomechanics?.report?.worstPenetrationMetres ?: 0f,
+            contractionSections = body?.activeSections() ?: 0,
+            contractionWrites = body?.muscleStage?.contractionWrites ?: 0
         )
         lastDiagnostics = diagnostics
         return diagnostics
@@ -857,6 +862,15 @@ class CharacterSession(
         var sectionContraction = IntArray(0)
         /** One weight per section, rewritten from this frame's channel weights. */
         var sectionWeights = FloatArray(0)
+
+        /** Sections carrying a contraction weight above the rewrite tolerance this frame. */
+        fun activeSections(): Int {
+            var count = 0
+            for (index in 0 until sectionWeights.size) {
+                if (sectionWeights[index] > MuscleContraction.CHANGE_TOLERANCE) count++
+            }
+            return count
+        }
         var anatomyFrame: AnatomyFrame? = null
         var muscleMesh: ProceduralMuscleMesh? = null
         var sceneFrame: CharacterSceneFrame? = null
