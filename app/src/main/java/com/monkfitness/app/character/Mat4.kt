@@ -37,6 +37,23 @@ object Mat4 {
         )
     }
 
+    /** [compose] over a `[x, y, z, w]` block at [qi], so the per-frame palette allocates no quaternion. */
+    fun compose(t: FloatArray, q: FloatArray, qi: Int, s: FloatArray): FloatArray {
+        val x = q[qi]; val y = q[qi + 1]; val z = q[qi + 2]; val w = q[qi + 3]
+        val xx = x * x; val yy = y * y; val zz = z * z
+        val xy = x * y; val xz = x * z; val yz = y * z
+        val wx = w * x; val wy = w * y; val wz = w * z
+        val m0 = 1f - 2f * (yy + zz); val m1 = 2f * (xy + wz); val m2 = 2f * (xz - wy)
+        val m3 = 2f * (xy - wz); val m4 = 1f - 2f * (xx + zz); val m5 = 2f * (yz + wx)
+        val m6 = 2f * (xz + wy); val m7 = 2f * (yz - wx); val m8 = 1f - 2f * (xx + yy)
+        return floatArrayOf(
+            m0 * s[0], m1 * s[0], m2 * s[0], 0f,
+            m3 * s[1], m4 * s[1], m5 * s[1], 0f,
+            m6 * s[2], m7 * s[2], m8 * s[2], 0f,
+            t[0], t[1], t[2], 1f
+        )
+    }
+
     fun translation(x: Float, y: Float, z: Float): FloatArray {
         val m = identity()
         m[12] = x; m[13] = y; m[14] = z

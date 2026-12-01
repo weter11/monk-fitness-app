@@ -14,7 +14,8 @@ class PoseRetargeter(
     private val rig: GltfRig,
     private val boneByJoint: Map<Joint, Int>,
     private val basis: Quat,
-    private val definition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
+    private val definition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT,
+    private val biomechanics: BiomechanicsSolver? = null
 ) {
     private val jointByNode: Map<Int, Joint> =
         boneByJoint.entries.associate { (joint, node) -> node to joint }
@@ -27,8 +28,13 @@ class PoseRetargeter(
     private val restPelvisY: Float = bindPose.getValue(Joint.PELVIS).y
 
     // Reused across frames: the render path calls this once per frame and never re-enters it.
-    private val worldRotations = Array(rig.nodes.size) { Quat.IDENTITY }
-    private val worldPositions = Array(rig.nodes.size) { FloatArray(3) }
+    /** Per-node world rotation of the frame last walked, `[x, y, z, w]` per node. */
+    internal val worldRotations = FloatArray(rig.nodes.size * 4).also { q ->
+        for (i in 0 until rig.nodes.size) q[i * 4 + 3] = 1f
+    }
+
+    /** Per-node world position of the frame last walked, in the asset's own metres. */
+    internal val worldPositions = Array(rig.nodes.size) { FloatArray(3) }
 
     val mappedJointCount: Int get() = boneByJoint.size
     val unmappedJointCount: Int get() = Joint.entries.size - boneByJoint.size
@@ -49,12 +55,15 @@ class PoseRetargeter(
 
         val root = pelvisNode ?: rig.sceneRoots.firstOrNull()
         if (root != null) walk(root, Quat.IDENTITY, FloatArray(3), pose, unitsPerMetre)
+        // Range limits, self-collision and floor contact run on the walked frame, before the palette
+        // is assembled, so the skin is drawn from the corrected skeleton rather than the raw aim.
+        biomechanics?.solve(worldRotations, worldPositions)
 
         val inverseMesh = Mat4.inverse(meshWorld)
         val unitScale = floatArrayOf(1f, 1f, 1f)
         for (k in 0 until jointCount) {
             val node = rig.jointNodes[k]
-            val jointWorld = Mat4.compose(worldPositions[node], worldRotations[node], unitScale)
+            val jointWorld = Mat4.compose(worldPositions[node], worldRotations, node * 4, unitScale)
             val skinned = Mat4.multiply(jointWorld, rig.inverseBinds[k])
             val bone = Mat4.multiply(inverseMesh, skinned)
             bone.copyInto(result, k * 16)
@@ -132,7 +141,10 @@ class PoseRetargeter(
             }
         }
 
-        worldRotations[index] = world
+        worldRotations[index * 4] = world.x
+        worldRotations[index * 4 + 1] = world.y
+        worldRotations[index * 4 + 2] = world.z
+        worldRotations[index * 4 + 3] = world.w
         node.children.forEach { child -> walk(child, world, position, pose, unitsPerMetre) }
     }
 
