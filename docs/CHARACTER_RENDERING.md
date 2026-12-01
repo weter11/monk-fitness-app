@@ -374,6 +374,48 @@ own preset's body, so the file and the skin it was clamped to cannot drift apart
 asset without a second toolchain, and a change to the atlas, the radius model or a preset's skin clamp
 that is not re-exported fails on the commit that made it.
 
+### 8.2.3 Why this layer, and not Z-Anatomy
+
+Stage 4B was briefed to source musculoskeletal meshes from Z-Anatomy as CC0. They are not CC0:
+`Z-Anatomy/Models-of-human-anatomy` ships a `License.txt` granting **CC BY-SA 4.0**, requires
+attribution to **BodyParts3D (CC BY-SA 2.1 Japan)**, and includes models under **non-commercial**
+terms (the inner ear is CC BY-NC-SA 4.0, the kidney CC BY-NC 4.0); GitHub reports the repository's
+licence as `NOASSERTION`. Baking skinned, colour-baked derivatives of that library into the app would
+make those meshes share-alike derivatives, and the NC parts could not ship at all.
+
+**Decision: the in-house 66-section layer is the canonical Stage 4B asset set.** It is generated from
+`anatomy_v1.json` by code in this repository, carries no third-party licence, and is already the layer
+the tendon gradient, the two-primitive split and the contraction channel below are authored against.
+A future asset stage starts from a source with a verifiable CC0 or permissive grant, not from this one.
+
+### 8.2.4 Pose-space contraction
+
+Nine joint channels — elbow, shoulder, hip, knee and trunk, each with its antagonist — are read from
+`BiomechanicsSolver.contractionAngles()`, which measures the **corrected** frame the skin is drawn in,
+so a weight can never describe a pose the body is not in. The weight is
+
+```
+w = gain · smoothstep((angle − restDegrees) / spanDegrees)   clamped to [0, 1]
+```
+
+with `restDegrees` the bind stance's own angle: 0.0 at full extension, 1.0 at peak concentric flexion,
+monotone in between, and 0 for any `NaN`/`∞` angle, which is what an unnamed bone answers. The
+antagonist carries a smaller gain (0.45–0.6 of its agonist), so a bent limb reads as *bent* rather
+than pumped on both sides — the co-contraction an EMG of a graded flexion shows.
+
+A section's vertices move along their authored normals by
+`w · bellyness · min(clearance, 1.5 mm)`. The 1.5 mm ceiling is the gap the export leaves between a
+section and the skin it was clamped to in §8.2, so the bulge closes that gap and **cannot** cross it:
+no-poke-through is a property of the arithmetic, not of the pose. `bellyness` is recovered from the
+vertex's own `COLOR_0` (green 0.20 crimson → 0.80 ivory), so tendon ends never thicken against the
+joint they cross and the baked gradient still reads as one belly. The consequence, stated plainly:
+this is a surface detail that reads in `skin=xray`; a change to the silhouette needs a body morph
+target, which is the body asset's business, not the muscle layer's.
+
+`MuscleContractionMap` holds the muscle→channel join at the composition root, so `MuscleLayerStage`
+is still handed numbers. One position upload per partition per changed frame, none on a held pose,
+and clearing a weight restores the exported bytes exactly.
+
 ## 8.3 Exercise-driven highlighting and tap picking
 
 The layers now answer two questions the reviewer used to answer by hand: which muscles does *this*
