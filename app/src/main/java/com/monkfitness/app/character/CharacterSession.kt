@@ -900,7 +900,15 @@ class CharacterSession(
                 val rig = GltfRig.parse(bytes)
                 bodyJointNames = rig.jointNodes.map { rig.nodes[it].name }
                 val boneByJoint = MonkJointResolver.resolve(rig)
-                val mapper = PoseRetargeter(rig, boneByJoint, BoneMap.basis, definition)
+                val mapper = PoseRetargeter(
+                    rig, boneByJoint, BoneMap.basis, definition,
+                    BiomechanicsSolver(
+                        rig,
+                        RomProfile.forPreset(preset),
+                        BodyCapsuleSet.forPreset(preset),
+                        floorY = 0f
+                    )
+                )
                 retargeter = mapper
 
                 val instance = loaded.instance

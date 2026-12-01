@@ -184,6 +184,10 @@ private fun runPresetSequence(session: CharacterSession, token: String?) {
 
 private val exercises = listOf(
     ExerciseOption("squat_standard", "Squat"),
+    ExerciseOption("deep_squat_hold", "Deep squat"),
+    ExerciseOption("wall_slide_standard", "Overhead reach"),
+    ExerciseOption("lunge_forward", "Lunge"),
+    ExerciseOption("thoracic_rotations_reps", "Cross-body reach"),
     ExerciseOption("pushup_standard", "Push-up"),
     ExerciseOption("plank_standard", "Plank")
 )
