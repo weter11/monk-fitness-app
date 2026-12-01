@@ -13,10 +13,44 @@ import java.io.File
  */
 class RigAssetContractTest {
 
-    private fun rig(): GltfRig {
-        val file = File("src/main/assets/characters/humanoid_v2.glb")
+    private fun rig(): GltfRig = rig("humanoid_v2.glb")
+
+    private fun rig(name: String): GltfRig {
+        val file = File("src/main/assets/characters/$name")
         assertTrue("generated asset missing: ${file.absolutePath}", file.exists())
         return GltfRig.parse(file.readBytes())
+    }
+
+    @Test
+    fun everyShippedBodyPassesTheContract() {
+        // The athletic skins are the ones the app draws; v2 is the baseline they were reskinned from.
+        for (name in listOf("humanoid_v2.glb", "humanoid_athletic.glb", "humanoid_female_athletic.glb")) {
+            val report = RigAssetValidator.audit(rig(name))
+            assertTrue("$name: ${report.summary()}", report.ok)
+        }
+    }
+
+    @Test
+    fun everyShippedBodyCarriesTheFiveTargetsInOrder() {
+        for (name in listOf("humanoid_athletic.glb", "humanoid_female_athletic.glb")) {
+            val r = rig(name)
+            assertEquals(
+                "$name targets",
+                listOf("ShoulderWidth", "ChestVolume", "WaistWidth", "LimbThickness", "HeadScale"),
+                r.morphTargetNames
+            )
+        }
+    }
+
+    @Test
+    fun theAppearanceAssetsBindTheBodyPalette() {
+        // A hair mesh on a second skeleton deforms silently into garbage; the asset must name ours.
+        val body = BoneMap.byJoint.values.toSet() + BoneMap.VISUAL_ONLY.toSet()
+        for (name in listOf("appearance_athletic.glb", "appearance_female_athletic.glb")) {
+            val asset = AppearanceAsset.read(File("src/main/assets/characters/$name").readBytes())
+            assertEquals("$name joints", body, asset.jointNames.toSet())
+            assertTrue("$name parts", asset.parts.isNotEmpty())
+        }
     }
 
     @Test

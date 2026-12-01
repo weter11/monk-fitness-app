@@ -1,0 +1,911 @@
+#!/usr/bin/env python3
+"""Generate a continuous anatomical body from the MPFB2 base mesh, bound to Monk's 34-bone rig.
+
+Run headless,
+    blender --background --factory-startup --python scripts/character/mpfb/generate_body.py -- \
+        --gender male --out app/src/main/assets/characters/humanoid_athletic.glb --report /tmp/male.json
+
+What is replaced is only the surface: a MakeHuman/MPFB single-manifold skin instead of the union of
+elliptical tubes. Every joint, parent and rest offset is the frozen table below (copied from
+`generate_humanoid_v2`, asserted against the shipped asset) — no second rig is introduced.
+
+The transfer is linear blend skinning written out, not a Blender operator:
+
+    v' = sum_i w_i * T_i(v),   T_i = our frame_i o (mh frame_i)^-1
+
+with the axial part of each residual scaled by (our length / MH length), so joint centres land exactly
+on our rig while limb cross-sections are untouched. Weights merge many-to-one where the MH rig is finer
+than ours (Spine+Spine1 -> Spine, Spine2 -> Chest, three finger segments -> one bone), then prune to the
+four largest and renormalise — the validator's contract.
+"""
+
+import argparse
+import collections
+import json
+import math
+import os
+import sys
+import tempfile
+
+import bpy
+import numpy as np
+from mathutils import Quaternion, Vector
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+
+# --------------------------------------------------------------------------- the frozen skeleton
+# (name, parent, rest offset from the parent) in glTF space: Y up, metres, +Z forward.
+BONES = [
+    ('Hips', None, (-0.0, 0.95, 0.0)),
+    ('Spine', 'Hips', (0.0, 0.0, 0.0)),
+    ('Chest', 'Spine', (0.0, 0.4851064, 0.0)),
+    ('Neck', 'Chest', (0.0, 0.072766, 0.0)),
+    ('Head', 'Neck', (0.0, 0.072766, 0.0)),
+    ('HeadTop_End', 'Head', (0.0, 0.072766, 0.0)),
+    ('LeftShoulder', 'Chest', (0.0, 0.0, 0.0)),
+    ('LeftScapula', 'LeftShoulder', (0.0, 0.0, 0.0)),
+    ('LeftArm', 'LeftScapula', (0.1859574, 0.0, 0.0)),
+    ('LeftForeArm', 'LeftArm', (0.0, -0.3234043, 0.0)),
+    ('LeftHand', 'LeftForeArm', (0.0, -0.2668085, 0.0)),
+    ('LeftHandThumb', 'LeftHand', (0.0202128, -0.0161702, 0.0242553)),
+    ('LeftHandIndex', 'LeftHand', (0.0121277, -0.0485106, 0.0)),
+    ('LeftHandMiddle', 'LeftHand', (0.0040426, -0.0505319, 0.0)),
+    ('LeftHandRing', 'LeftHand', (-0.0040426, -0.0485106, 0.0)),
+    ('LeftHandPinky', 'LeftHand', (-0.0121277, -0.0444681, 0.0)),
+    ('RightShoulder', 'Chest', (0.0, 0.0, 0.0)),
+    ('RightScapula', 'RightShoulder', (0.0, 0.0, 0.0)),
+    ('RightArm', 'RightScapula', (-0.1859574, 0.0, 0.0)),
+    ('RightForeArm', 'RightArm', (0.0, -0.3234043, 0.0)),
+    ('RightHand', 'RightForeArm', (0.0, -0.2668085, 0.0)),
+    ('RightHandThumb', 'RightHand', (0.0202128, -0.0161702, 0.0242553)),
+    ('RightHandIndex', 'RightHand', (0.0121277, -0.0485106, 0.0)),
+    ('RightHandMiddle', 'RightHand', (0.0040426, -0.0505319, 0.0)),
+    ('RightHandRing', 'RightHand', (-0.0040426, -0.0485106, 0.0)),
+    ('RightHandPinky', 'RightHand', (-0.0121277, -0.0444681, 0.0)),
+    ('LeftUpLeg', 'Hips', (0.0889362, 0.0, 0.0)),
+    ('LeftLeg', 'LeftUpLeg', (0.0, -0.452766, 0.0)),
+    ('LeftFoot', 'LeftLeg', (0.0, -0.3961702, 0.0)),
+    ('LeftToeBase', 'LeftFoot', (0.0, 0.0, 0.1004574)),
+    ('RightUpLeg', 'Hips', (-0.0889362, 0.0, 0.0)),
+    ('RightLeg', 'RightUpLeg', (0.0, -0.452766, 0.0)),
+    ('RightFoot', 'RightLeg', (0.0, -0.3961702, 0.0)),
+    ('RightToeBase', 'RightFoot', (0.0, 0.0, 0.1004574)),
+]
+
+# Which MPFB/Mixamo bones feed which of ours, proximal first. An empty list is a bone the engine
+# drives but no skin follows — legal, and what the mannequin also shipped.
+MH_SOURCES = {
+    "Hips": ["Hips"],
+    "Spine": ["Spine", "Spine1"],
+    "Chest": ["Spine2"],
+    "Neck": ["Neck"],
+    "Head": ["Head"],
+    "HeadTop_End": [],
+    "LeftShoulder": [],
+    "LeftScapula": ["LeftShoulder"],
+    "LeftArm": ["LeftArm"],
+    "LeftForeArm": ["LeftForeArm"],
+    "LeftHand": ["LeftHand"],
+    "LeftHandThumb": ["LeftHandThumb1", "LeftHandThumb2", "LeftHandThumb3"],
+    "LeftHandIndex": ["LeftHandIndex1", "LeftHandIndex2", "LeftHandIndex3"],
+    "LeftHandMiddle": ["LeftHandMiddle1", "LeftHandMiddle2", "LeftHandMiddle3"],
+    "LeftHandRing": ["LeftHandRing1", "LeftHandRing2", "LeftHandRing3"],
+    "LeftHandPinky": ["LeftHandPinky1", "LeftHandPinky2", "LeftHandPinky3"],
+    "RightShoulder": [],
+    "RightScapula": ["RightShoulder"],
+    "RightArm": ["RightArm"],
+    "RightForeArm": ["RightForeArm"],
+    "RightHand": ["RightHand"],
+    "RightHandThumb": ["RightHandThumb1", "RightHandThumb2", "RightHandThumb3"],
+    "RightHandIndex": ["RightHandIndex1", "RightHandIndex2", "RightHandIndex3"],
+    "RightHandMiddle": ["RightHandMiddle1", "RightHandMiddle2", "RightHandMiddle3"],
+    "RightHandRing": ["RightHandRing1", "RightHandRing2", "RightHandRing3"],
+    "RightHandPinky": ["RightHandPinky1", "RightHandPinky2", "RightHandPinky3"],
+    "LeftUpLeg": ["LeftUpLeg"],
+    "LeftLeg": ["LeftLeg"],
+    "LeftFoot": ["LeftFoot"],
+    "LeftToeBase": ["LeftToeBase"],
+    "RightUpLeg": ["RightUpLeg"],
+    "RightLeg": ["RightLeg"],
+    "RightFoot": ["RightFoot"],
+    "RightToeBase": ["RightToeBase"],
+}
+
+OUR_BONES = list(MH_SOURCES.keys())
+MAX_INFLUENCES = 4
+
+# Per-bone axis masks on the offset. The clavicle is the one joint our skeleton puts 7 cm behind the
+# real one (every other joint lies within 2 cm of the y=0 plane), so it rises with the shoulder
+# girdle but does not drag the chest backwards.
+OFFSET_AXES = {"LeftScapula": (1.0, 0.0, 1.0), "RightScapula": (1.0, 0.0, 1.0)}
+
+# Athletic presets: the macro targets the app's skins are cut for.
+#
+# `gender` is MPFB's own scale — 0.0 female, 1.0 male. The presets used to carry it inverted, so the
+# asset named `humanoid_athletic` was a female body and `humanoid_female_athletic` a male one; the two
+# differed by a whole silhouette, not by the muscle slider. `cupsize` is inert on a male body and
+# carries the bust on a female one, which is what the muscle atlas is clamped against.
+PRESETS = {
+    "male": dict(gender=1.0, muscle=0.80, weight=0.45, height=0.52, proportions=0.55, cupsize=0.0),
+    "female": dict(gender=0.0, muscle=0.65, weight=0.45, height=0.50, proportions=0.42, cupsize=0.55),
+}
+
+# Beyond the macro blend, per-gender measurement targets. A macro preset alone still leaves both
+# bodies near the average silhouette; these move the measurements the brief names (shoulder span,
+# hip circumference, waist, pectoral mass, bust) and are the reason the two read as two people.
+# `TargetService.set_target_value` only rewrites an existing shape key, so each is loaded as one.
+TARGETS = {
+    "male": (
+        ("measure-shoulder-dist-incr", 0.55),
+        ("measure-hips-circ-decr", 0.40),
+        ("torso-muscle-pectoral-decr", 0.60),
+        ("measure-waist-circ-decr", 0.30),
+    ),
+    "female": (
+        ("measure-shoulder-dist-decr", 0.35),
+        ("measure-waist-circ-decr", 0.50),
+        ("torso-scale-horiz-decr", 0.20),
+        ("measure-bust-circ-incr", 0.30),
+        ("measure-hips-circ-incr", 0.20),
+    ),
+}
+
+
+def gltf_to_blender(v):
+    """glTF (x, y, z) -> Blender (x, -z, y): the exporter's Y-up conversion, inverted."""
+    return Vector((v[0], -v[2], v[1]))
+
+
+def blender_to_gltf(v):
+    return (v[0], v[2], -v[1])
+
+
+def joint_positions():
+    """Absolute rest position of every bone, in glTF space."""
+    pos = {}
+    for name, parent, offset in BONES:
+        base = pos[parent] if parent else (0.0, 0.0, 0.0)
+        pos[name] = (base[0] + offset[0], base[1] + offset[1], base[2] + offset[2])
+    return pos
+
+
+def child_of(name):
+    """The bone whose head is this bone's tail, or None for a leaf."""
+    return next((b[0] for b in BONES if b[1] == name), None)
+
+
+# --------------------------------------------------------------------------- geometry
+def mesh_world_coords(obj):
+    """Evaluated positions, not the basis shape.
+
+    MPFB bakes the macro targets (gender, muscle, weight, height) into shape keys, so `obj.data`
+    still holds the average body: reading it would give a male and a female mesh that differ by
+    less than a tenth of a millimetre. The MASK modifier is switched off for the read so the vertex
+    order keeps matching the vertex groups the weights come from.
+    """
+    hidden = [(m, m.show_viewport) for m in obj.modifiers if m.type == "MASK"]
+    for m, _ in hidden:
+        m.show_viewport = False
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    evaluated = obj.evaluated_get(depsgraph)
+    mesh = evaluated.to_mesh()
+    n = len(mesh.vertices)
+    co = np.empty(n * 3, dtype=np.float64)
+    mesh.vertices.foreach_get("co", co)
+    evaluated.to_mesh_clear()
+    for m, state in hidden:
+        m.show_viewport = state
+    mw = np.array(obj.matrix_world, dtype=np.float64)
+    return co.reshape(n, 3) @ mw[:3, :3].T + mw[:3, 3]
+
+
+def body_vertex_mask(obj, group_name="body"):
+    """The base mesh carries helper geometry the MASK modifier hides; keep the skin only."""
+    group = obj.vertex_groups.get(group_name)
+    if group is None:
+        return np.ones(len(obj.data.vertices), dtype=bool)
+    keep = np.zeros(len(obj.data.vertices), dtype=bool)
+    for v in obj.data.vertices:
+        for g in v.groups:
+            if g.group == group.index and g.weight > 0.5:
+                keep[v.index] = True
+                break
+    return keep
+
+
+def compact_geometry(co, polys, keep):
+    remap = -np.ones(len(co), dtype=np.int64)
+    remap[np.where(keep)[0]] = np.arange(int(keep.sum()))
+    faces = [[int(remap[i]) for i in p] for p in polys if all(keep[i] for i in p)]
+    return co[keep], faces
+
+
+def largest_component_mask(n_verts, faces):
+    """Vertices of the largest edge-connected patch; a body split into patches would tear."""
+    adj = collections.defaultdict(set)
+    for f in faces:
+        for i, a in enumerate(f):
+            b = f[(i + 1) % len(f)]
+            adj[a].add(b)
+            adj[b].add(a)
+    best = set()
+    seen = set()
+    for start in adj:
+        if start in seen:
+            continue
+        comp, stack = set(), [start]
+        while stack:
+            v = stack.pop()
+            if v in comp:
+                continue
+            comp.add(v)
+            stack.extend(adj[v] - comp)
+        seen |= comp
+        best = comp if len(comp) > len(best) else best
+    keep = np.zeros(n_verts, dtype=bool)
+    keep[sorted(best)] = True
+    return keep
+
+
+# --------------------------------------------------------------------------- weights
+def weights_into_our_bones(obj, compact_of):
+    """MH bone weights summed into our 34, on the compacted vertex order."""
+    our_index = {n: i for i, n in enumerate(OUR_BONES)}
+    source = {s: ours for ours, sources in MH_SOURCES.items() for s in sources}
+    groups = {g.index: g.name.split(":")[-1] for g in obj.vertex_groups}
+    W = np.zeros((len(compact_of), len(OUR_BONES)), dtype=np.float64)
+    unmapped = collections.Counter()
+    for v in obj.data.vertices:
+        r = compact_of.get(v.index)
+        if r is None:
+            continue
+        for g in v.groups:
+            bone = groups.get(g.group)
+            ours = source.get(bone) if bone else None
+            if ours is None:
+                if g.weight > 0.01:
+                    unmapped[bone] += 1
+                continue
+            W[r, our_index[ours]] += g.weight
+    return W, unmapped
+
+
+def full_body_weights(obj):
+    """Weights for every vertex of a mesh, no compaction — the shape pose_change wants."""
+    n = len(obj.data.vertices)
+    W, _ = weights_into_our_bones(obj, {v.index: v.index for v in obj.data.vertices})
+    return prune_and_normalise(grow_unweighted(W, np.zeros((n, 3)), joint_positions())[0])
+
+
+def grow_unweighted(W, co, ours_pos):
+    """Vertex the MH rig left unweighted: bind to the nearest joint rather than dropping it."""
+    total = W.sum(axis=1)
+    empty = np.where(total <= 1e-9)[0]
+    if not len(empty):
+        return W, 0
+    heads = np.array([np.array(gltf_to_blender(ours_pos[n])) for n in OUR_BONES])
+    for r in empty:
+        d = np.linalg.norm(heads - co[r], axis=1)
+        W[r, int(np.argmin(d))] = 1.0
+    return W, int(len(empty))
+
+
+def seed_empty_joints(W, co, ours_pos, share=0.02, near=8):
+    """Give a weightless bone a token foothold.
+
+    Blender's glTF exporter omits a joint nothing is weighted to, and the contract needs all 34 in
+    the skin even when (as in the shipped asset) a bone like HeadTop_End drives nothing. A 2 % share
+    of the eight nearest vertices keeps the joint without visibly moving anything.
+    """
+    heads = np.array([np.array(gltf_to_blender(ours_pos[n])) for n in OUR_BONES])
+    seeded = []
+    for j, name in enumerate(OUR_BONES):
+        if W[:, j].sum() > 1e-9:
+            continue
+        nearest = np.argsort(np.linalg.norm(co - heads[j], axis=1))[:near]
+        W[nearest, j] = share
+        seeded.append(name)
+    return W, seeded
+
+
+def prune_and_normalise(W, limit=MAX_INFLUENCES):
+    if W.shape[1] > limit:
+        cut = np.partition(W, -limit, axis=1)[:, -limit][:, None]
+        W = np.where(W >= cut, W, 0.0)
+    total = W.sum(axis=1, keepdims=True)
+    total[total <= 1e-12] = 1.0
+    return W / total
+
+
+# --------------------------------------------------------------------------- skinning transfer
+def tps_fit(centres, values, lam=0.05):
+    """Thin-plate spline: displacements that are C2-smooth, so neighbours never tear apart."""
+    n = len(centres)
+    K = np.linalg.norm(centres[:, None, :] - centres[None, :, :], axis=2)
+    K = np.where(K > 0, K, 1e-9)
+    P = np.hstack([np.ones((n, 1)), centres])
+    A = np.zeros((n + 4, n + 4))
+    A[:n, :n] = K + lam * np.eye(n) * K.mean()
+    A[:n, n:] = P
+    A[n:, :n] = P.T
+    rhs = np.zeros((n + 4, 3))
+    rhs[:n] = values
+    sol = np.linalg.solve(A, rhs)
+    return sol[:n], sol[n:]
+
+
+def tps_eval(points, centres, weights, affine):
+    d = np.linalg.norm(points[:, None, :] - centres[None, :, :], axis=2)
+    P = np.hstack([np.ones((len(points), 1)), points])
+    return P @ affine + d @ weights
+
+
+def bone_direction(head, tail):
+    v = np.asarray(tail, dtype=np.float64) - np.asarray(head, dtype=np.float64)
+    n = np.linalg.norm(v)
+    return v / n if n > 1e-9 else np.array([0.0, 0.0, 1.0])
+
+
+def shortest_arc(a, b):
+    a = a / np.linalg.norm(a)
+    b = b / np.linalg.norm(b)
+    v = np.cross(a, b)
+    c = float(np.dot(a, b))
+    if c < -0.999999:
+        axis = np.cross(a, [1.0, 0.0, 0.0])
+        if np.linalg.norm(axis) < 1e-6:
+            axis = np.cross(a, [0.0, 1.0, 0.0])
+        axis /= np.linalg.norm(axis)
+        return np.array(Quaternion(axis, math.pi).to_matrix())
+    vx = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+    return np.eye(3) + vx + vx @ vx / (1.0 + c)
+
+
+def marker_map(markers):
+    """Mesh joint markers -> our bones.
+
+    Only one source per target: the clavicle and scapula markers are 9 cm apart but our LeftShoulder
+    and LeftScapula sit at the same point, so pinning both would collapse the difference into a tear.
+    """
+    m = {
+        # Spine and Head are deliberately unconstrained: our Spine shares Hips' position, and our
+        # Head bone sits high in the skull, so pinning either would collapse the head or the waist.
+        "Hips": "pelvis", "Chest": "neck", "Neck": "head",  # Head inherits the neck: one marker each
+        "LeftScapula": "l-clavicle", "LeftArm": "l-shoulder", "LeftForeArm": "l-elbow", "LeftHand": "l-hand",
+        "LeftUpLeg": "l-upper-leg", "LeftLeg": "l-knee", "LeftFoot": "l-ankle",
+        "RightScapula": "r-clavicle", "RightArm": "r-shoulder", "RightForeArm": "r-elbow", "RightHand": "r-hand",
+        "RightUpLeg": "r-upper-leg", "RightLeg": "r-knee", "RightFoot": "r-ankle",
+    }
+    # Fingers and toes are not landmarks: the frozen table puts each toe bone 13 cm medial to the
+    # real toe and mirrors the right thumb inward, so pinning them drags the digits across the foot
+    # and palm. Both chains ride the bone above them instead.
+    return m
+
+
+def pose_change(co, W, markers, ours_pos, frames=None):
+    """A-pose -> our arms-down rest pose, propagated down the chain.
+
+    Each bone rotates about the mesh's own joint marker and inherits its parent's rotation, so the
+    hand follows the forearm instead of spinning in place. A bone whose rest direction is degenerate
+    in our rig (Shoulder and Scapula share a position, so their lengths are zero) gets no rotation at
+    all: inventing one is what tears the armpit.
+    """
+    mm = marker_map(markers)
+    parent_of = {name: parent for name, parent, _ in BONES}
+    if frames is not None:
+        return _apply_frames(co, W, frames)
+
+    # Each bone's own world rotation, from its rest direction to ours. Composing locals instead
+    # would double-rotate every child of a rotated bone and fling the hands outward.
+    world = {}
+    for name in OUR_BONES:
+        src = markers.get(mm.get(name))
+        if src is None:
+            world[name] = np.eye(3)
+            continue
+        kid = child_of(name)
+        src_kid = markers.get(mm.get(kid)) if kid else None
+        our_head = np.array(gltf_to_blender(ours_pos[name]))
+        our_tail = (np.array(gltf_to_blender(ours_pos[kid])) if kid
+                    else our_head + np.array([0.0, 0.0, 1.0]))
+        if src_kid is None or np.linalg.norm(our_tail - our_head) < 1e-6:
+            # A leaf has no second joint to define a direction, so it can only ride its parent.
+            parent_of_name = parent_of.get(name)
+            world[name] = world.get(parent_of_name, np.eye(3))
+            continue
+        world[name] = shortest_arc(bone_direction(src["point"], src_kid["point"]),
+                                   bone_direction(our_head, our_tail))
+
+    # Joints ride the chain: a child's joint moves by its parent's rotation about the parent's
+    # joint. A bone with no marker of its own (the fingers) is rigidly attached to its parent —
+    # leaving it at identity is what tore every knuckle open.
+    frames = {}
+    for name in OUR_BONES:
+        src = markers.get(mm.get(name))
+        parent = parent_of.get(name)
+        if src is None:
+            if parent and parent in frames:
+                A_p, joint_p, pivot_p = frames[parent]
+                frames[name] = (A_p, joint_p, pivot_p)
+            else:
+                frames[name] = (np.eye(3), np.zeros(3), np.zeros(3))
+            continue
+        p = np.asarray(src["point"], dtype=np.float64)
+        if parent and parent in frames:
+            A_p, joint_p, pivot_p = frames[parent]
+            # Offset from the parent's own pivot, which is inherited when the parent has no marker.
+            frames[name] = (world[name], joint_p + A_p @ (p - pivot_p), p)
+        else:
+            frames[name] = (world[name], p, p)
+
+    moved, uncovered = _apply_frames(co, W, frames)
+    return moved, frames, uncovered
+
+
+def _apply_frames(co, W, frames):
+    """Blend the per-bone rest frames over one vertex set; shared by the body and every part."""
+    moved = np.zeros_like(co)
+    covered = np.zeros(len(co))
+    for j, name in enumerate(OUR_BONES):
+        w = W[:, j]
+        sel = w > 1e-6
+        if not sel.any():
+            continue
+        if name not in frames:
+            moved[sel] += w[sel, None] * co[sel]
+            covered[sel] += w[sel]
+            continue
+        A, joint, pivot = frames[name]
+        moved[sel] += w[sel, None] * (joint + (co[sel] - pivot) @ A.T)
+        covered[sel] += w[sel]
+    ok = covered > 1e-6
+    moved[ok] /= covered[ok, None]
+    return moved, int((~ok).sum())
+
+
+def warp_to_rig(co, W, frames, constrained, ours_pos, report):
+    """Move each posed bone region onto our joints, blended by the same weights.
+
+    A per-bone offset rather than a global spline: a spline through nineteen landmarks oscillates
+    between the clustered hand/elbow/shoulder joints and shredded the fingers, while a blend of
+    per-bone offsets stays local. Bones without a marker of their own get no offset, so the fingers
+    ride the hand instead of being dragged onto the frozen table's (mirrored) finger positions.
+    """
+    offsets = {}
+    knobs = []
+    parent_of = {name: parent for name, parent, _ in BONES}
+    for name in OUR_BONES:
+        if name not in frames or name not in constrained:
+            # An inherited bone takes its parent's offset too, or a 50/50 toe or knuckle edge
+            # splits in half between a translated bone and an untranslated one.
+            parent = parent_of.get(name)
+            offsets[name] = offsets.get(parent, np.zeros(3))
+            continue
+        joint = frames[name][1]
+        target = np.array(gltf_to_blender(ours_pos[name]))
+        mask = np.array(OFFSET_AXES.get(name, (1.0, 1.0, 1.0)))
+        offsets[name] = (target - joint) * mask
+        knobs.append({"bone": name, "shift_m": round(float(np.linalg.norm(offsets[name])), 4)})
+
+    out = np.zeros_like(co)
+    covered = np.zeros(len(co))
+    for j, name in enumerate(OUR_BONES):
+        w = W[:, j]
+        sel = w > 1e-6
+        if not sel.any():
+            continue
+        # The rotation is already baked in by pose_change; this stage only slides each region
+        # onto its joint. Re-applying the frame here would rotate the arms twice.
+        out[sel] += w[sel, None] * (co[sel] + offsets[name])
+        covered[sel] += w[sel]
+    ok = covered > 1e-6
+    out[ok] /= covered[ok, None]
+    report["warp"] = sorted(knobs, key=lambda k: -k["shift_m"])
+    report["landmarks"] = len(knobs)
+    return out
+
+
+# --------------------------------------------------------------------------- muscle clearance
+def surface_distance(co, faces, points):
+    """Unsigned distance from each point to the triangle soup, chunked over triangles.
+
+    Clamped barycentrics keep the projection stable on the sliver triangles a fan-triangulated
+    subdivided quad produces; unclamped they shoot off to infinity on a near-degenerate face.
+    """
+    tris = np.array([[f[0], f[i], f[i + 1]] for f in faces for i in range(1, len(f) - 1)],
+                    dtype=np.int64)
+    A, B, C = co[tris[:, 0]], co[tris[:, 1]], co[tris[:, 2]]
+    AB, AC = B - A, C - A
+    Q = np.asarray(points, dtype=np.float64)
+    best = np.full(len(Q), np.inf)
+    for start in range(0, len(tris), 2048):
+        sl = slice(start, start + 2048)
+        a, ab, ac, b, c = A[sl], AB[sl], AC[sl], B[sl], C[sl]
+        ap = Q[:, None, :] - a[None, :, :]
+        bp = Q[:, None, :] - b[None, :, :]
+        cp = Q[:, None, :] - c[None, :, :]
+        d1 = np.einsum("ptk,tk->pt", ap, ab)
+        d2 = np.einsum("ptk,tk->pt", ap, ac)
+        d3 = np.einsum("ptk,tk->pt", bp, ab)
+        d4 = np.einsum("ptk,tk->pt", bp, ac)
+        d5 = np.einsum("ptk,tk->pt", cp, ab)
+        d6 = np.einsum("ptk,tk->pt", cp, ac)
+        va = d3 * d6 - d5 * d4
+        vb = d5 * d2 - d1 * d6
+        vc = d1 * d4 - d3 * d2
+        den = va + vb + vc
+        den = np.where(np.abs(den) < 1e-14, 1e-14, den)
+        v = np.clip(vb / den, 0.0, 1.0)
+        w = np.clip(vc / den, 0.0, 1.0)
+        over = v + w > 1.0
+        scale = np.where(over, v + w, 1.0)
+        v = np.where(over, v / scale, v)
+        w = np.where(over, w / scale, w)
+        proj = a[None, :, :] + v[:, :, None] * ab[None, :, :] + w[:, :, None] * ac[None, :, :]
+        proj = np.where((d1 <= 0)[:, :, None], a[None, :, :], proj)
+        proj = np.where(((d3 >= 0) & (d4 <= d3))[:, :, None], b[None, :, :], proj)
+        proj = np.where(((d6 >= 0) & (d5 <= d6))[:, :, None], c[None, :, :], proj)
+        dist = np.linalg.norm(proj - Q[:, None, :], axis=2)
+        best = np.minimum(best, np.nanmin(dist, axis=1))
+    return best
+
+
+def load_clearance():
+    path = os.path.join(HERE, "muscle_clearance.json")
+    if not os.path.exists(path):
+        return None, None
+    d = json.load(open(path))
+    return d["names"], np.array(d["clearance"], dtype=np.float64)
+
+
+# --------------------------------------------------------------------------- morph targets
+def morph_source():
+    """The five target deltas, from the same function the mannequin was generated with."""
+    sys.path.insert(0, os.path.join(REPO, "scripts", "character"))
+    import generate_humanoid_v2 as rig  # noqa: E402
+    return rig.MORPHS, rig.morph_deltas
+
+
+def morph_targets(co_gltf, names, delta_fn):
+    out = [[None] * len(co_gltf) for _ in names]
+    for i, p in enumerate(co_gltf):
+        d = delta_fn((float(p[0]), float(p[1]), float(p[2])))
+        for k in range(len(names)):
+            out[k][i] = d[k] if k < len(d) else (0.0, 0.0, 0.0)
+    return out
+
+
+# --------------------------------------------------------------------------- scene
+def create_human(preset, targets=()):
+    from bl_ext.user_default.mpfb.services.humanservice import HumanService
+    from bl_ext.user_default.mpfb.services.targetservice import TargetService
+    md = dict(preset)
+    md.update({"age": 0.5, "cupsize": preset.get("cupsize", 0.5), "firmness": 0.5,
+               "race": {"asian": 0.25, "caucasian": 0.5, "african": 0.25}})
+    human = HumanService.create_human(macro_detail_dict=md)
+    # Measurement targets are shape keys, not properties: the value has to be loaded with the target
+    # data or it silently reads back zero and the body stays on the average silhouette.
+    for name, value in targets:
+        path = TargetService.target_full_path(name)
+        if path is None:
+            raise RuntimeError("MPFB has no target named " + name)
+        TargetService.load_target(human, path, weight=value)
+    bpy.context.view_layer.update()
+    return human
+
+
+def add_rig(human):
+    from bl_ext.user_default.mpfb.services.humanservice import HumanService
+    arm = HumanService.add_builtin_rig(human, "mixamo", import_weights=True)
+    if arm is None:
+        raise RuntimeError("MPFB could not add the mixamo rig")
+    return arm
+
+
+def build_armature(ours_pos, report):
+    data = bpy.data.armatures.new("MonkArmature")
+    obj = bpy.data.objects.new("Armature", data)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    made = {}
+    for name, parent, _off in BONES:
+        eb = data.edit_bones.new(name)
+        eb.head = gltf_to_blender(ours_pos[name])
+        kid = child_of(name)
+        eb.tail = gltf_to_blender(ours_pos[kid]) if kid else eb.head + Vector((0.0, 0.0, 0.05))
+        eb.roll = 0.0
+        made[name] = eb
+    for name, parent, _off in BONES:
+        if parent:
+            made[name].parent = made[parent]
+    bpy.ops.object.mode_set(mode="OBJECT")
+    report["armature_bones"] = len(data.bones)
+    return obj
+
+
+def build_mesh(co, faces, W, arm_obj):
+    mesh = bpy.data.meshes.new("HumanoidBody")
+    mesh.from_pydata([tuple(v) for v in co], [], faces)
+    mesh.update()
+    obj = bpy.data.objects.new("HumanoidBody", mesh)
+    bpy.context.collection.objects.link(obj)
+    for j, name in enumerate(OUR_BONES):
+        vg = obj.vertex_groups.new(name=name)
+        for i in np.where(W[:, j] > 1e-5)[0]:
+            vg.add([int(i)], float(W[i, j]), "REPLACE")
+    for p in mesh.polygons:
+        p.use_smooth = True
+    mat = bpy.data.materials.new("Skin")
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf:
+        bsdf.inputs["Base Color"].default_value = (0.78, 0.66, 0.58, 1.0)
+        bsdf.inputs["Metallic"].default_value = 0.0
+        bsdf.inputs["Roughness"].default_value = 0.55
+    mesh.materials.append(mat)
+    obj.parent = arm_obj
+    mod = obj.modifiers.new("Armature", "ARMATURE")
+    mod.object = arm_obj
+    mod.use_vertex_groups = True
+    return obj
+
+
+def add_shape_keys(obj, names, targets):
+    obj.shape_key_add(name="Basis", from_mix=False)
+    for k, name in enumerate(names):
+        key = obj.shape_key_add(name=name, from_mix=False)
+        co = np.empty(len(obj.data.vertices) * 3, dtype=np.float64)
+        obj.data.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3)
+        delta = np.array([gltf_to_blender(d) for d in targets[k]])
+        key.data.foreach_set("co", (co + delta).reshape(-1).astype(np.float32))
+    obj.data.update()
+
+
+def export(path, body, arm_obj):
+    bpy.ops.object.select_all(action="DESELECT")
+    body.select_set(True)
+    arm_obj.select_set(True)
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.export_scene.gltf(
+        filepath=path, export_format="GLB", use_selection=True, export_yup=True,
+        export_apply=False, export_skins=True, export_morph=True, export_morph_normal=False,
+        export_tangents=False, export_normals=True, export_texcoords=True,
+        export_materials="EXPORT", export_cameras=False, export_lights=False, export_extras=False,
+    )
+
+
+# --------------------------------------------------------------------------- markers and topology
+def read_joint_markers(obj, co_world):
+    """The base mesh author's own joint positions: 8 helper vertices per `joint-*` group."""
+    out = {}
+    for g in obj.vertex_groups:
+        if not g.name.startswith("joint-"):
+            continue
+        idx = [v.index for v in obj.data.vertices
+               if any(x.group == g.index and x.weight > 0.5 for x in v.groups)]
+        if idx:
+            out[g.name[len("joint-"):]] = {"name": g.name,
+                                           "point": co_world[idx].mean(axis=0)}
+    return out
+
+
+def subdivide_to_budget(obj, z_threshold):
+    """Our validator wants 30k-40k triangles; the MPFB body is ~26.7k. One cut over the head buys
+    the triangles where a body is actually looked at — the face — and nowhere else."""
+    import bmesh
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bm = bmesh.from_edit_mesh(obj.data)
+    for f in bm.faces:
+        f.select = all((obj.matrix_world @ v.co).z > z_threshold for v in f.verts)
+    bmesh.update_edit_mesh(obj.data)
+    bpy.ops.mesh.subdivide(number_cuts=1, smoothness=0.0)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return len(obj.data.polygons)
+
+
+def triangulate(faces):
+    """Fan-triangulate; the GLB writer takes triangles only."""
+    out = []
+    for f in faces:
+        for i in range(1, len(f) - 1):
+            out.append([f[0], f[i], f[i + 1]])
+    return out
+
+
+def weights_from_groups(obj):
+    """Blender interpolated the vertex groups across the subdivision; read them back."""
+    n = len(obj.data.vertices)
+    W = np.zeros((n, len(OUR_BONES)), dtype=np.float64)
+    index = {g.index: i for i, g in enumerate(obj.vertex_groups) if g.name in OUR_BONES}
+    for v in obj.data.vertices:
+        for g in v.groups:
+            j = index.get(g.group)
+            if j is not None:
+                W[v.index, j] = g.weight
+    return prune_and_normalise(W)
+
+
+def reread(obj):
+    n = len(obj.data.vertices)
+    co = np.empty(n * 3)
+    obj.data.vertices.foreach_get("co", co)
+    mw = np.array(obj.matrix_world, dtype=np.float64)
+    co = co.reshape(n, 3) @ mw[:3, :3].T + mw[:3, 3]
+    faces = [list(p.vertices) for p in obj.data.polygons]
+    uv_layer = obj.data.uv_layers.active
+    uv = np.zeros((n, 2), dtype=np.float64)
+    seen = np.zeros(n, dtype=bool)
+    if uv_layer is not None:
+        for poly in obj.data.polygons:
+            for li in poly.loop_indices:
+                vi = obj.data.loops[li].vertex_index
+                if not seen[vi]:
+                    uv[vi] = uv_layer.data[li].uv
+                    seen[vi] = True
+    normals = np.array([v.normal for v in obj.data.vertices], dtype=np.float64)
+    return faces, co, uv, normals
+
+
+# --------------------------------------------------------------------------- verification
+def surface_stats(co, faces):
+    """Closed-surface census that survives mixed quads and triangles after subdivision."""
+    edges = collections.Counter()
+    tris = 0
+    for f in faces:
+        n = len(f)
+        tris += max(0, n - 2)
+        for i in range(n):
+            a, b = f[i], f[(i + 1) % n]
+            edges[(a, b) if a < b else (b, a)] += 1
+    return {
+        "verts": int(len(co)),
+        "faces": int(len(faces)),
+        "triangles": int(tris),
+        "boundary_edges": int(sum(1 for c in edges.values() if c == 1)),
+        "nonmanifold_edges": int(sum(1 for c in edges.values() if c > 2)),
+        "bbox_min": [round(float(x), 4) for x in co.min(axis=0)],
+        "bbox_max": [round(float(x), 4) for x in co.max(axis=0)],
+        "height_m": round(float(co[:, 2].max() - co[:, 2].min()), 4),
+    }
+
+
+def edge_stretch(before, after, faces):
+    """How far the transfer pulled neighbours apart: the tearing/pinching measure."""
+    pairs = set()
+    for f in faces:
+        for i in range(len(f)):
+            a, b = f[i], f[(i + 1) % len(f)]
+            pairs.add((a, b) if a < b else (b, a))
+    idx = np.array(sorted(pairs), dtype=np.int64)
+    a, b = idx[:, 0], idx[:, 1]
+    old = np.linalg.norm(before[a] - before[b], axis=1)
+    new = np.linalg.norm(after[a] - after[b], axis=1)
+    ok = old > 1e-6
+    r = new[ok] / old[ok]
+    return {"max": round(float(r.max()), 3), "p999": round(float(np.percentile(r, 99.9)), 3),
+            "p99": round(float(np.percentile(r, 99)), 3), "min": round(float(r.min()), 4)}
+
+
+def main():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--gender", choices=["male", "female"], required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--report", required=True)
+    ap.add_argument("--subdiv-z", type=float, default=1.545)
+    # The geometry dump is an intermediate: `export_glb.py` reads it and nothing ships it. It defaults
+    # to a temporary directory so a run can never leave 600 kB of it inside the app's asset tree, where
+    # the APK would package it.
+    ap.add_argument("--npz", default=None)
+    args = ap.parse_args(argv)
+
+    report = {"gender": args.gender}
+    # factory settings first: it unregisters add-ons, and an add-on enabled before it loses its
+    # property groups — which silently leaves gender/muscle/weight at their defaults.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.preferences.addon_enable(module="bl_ext.user_default.mpfb")
+
+    human = create_human(PRESETS[args.gender], TARGETS[args.gender])
+    report["phenotype"] = {k: v for k, v in PRESETS[args.gender].items()}
+    report["targets"] = {name: value for name, value in TARGETS[args.gender]}
+    add_rig(human)  # weights only; the MPFB bone positions are not trustworthy enough to warp to
+    mesh = human.data
+    co = mesh_world_coords(human)
+    markers = read_joint_markers(human, co)
+    polys = [list(p.vertices) for p in mesh.polygons]
+    keep = body_vertex_mask(human)
+    co_body, faces = compact_geometry(co, polys, keep)
+    comp = largest_component_mask(len(co_body), faces)
+    co_body, faces = compact_geometry(co_body, faces, comp)
+    report["source"] = {"verts_all": int(len(co)), "verts_body": int(len(co_body)),
+                        "dropped_helpers": int(len(co) - int(keep.sum())),
+                        "dropped_islands": int(comp.size - int(comp.sum()))}
+    report["source"].update(surface_stats(co_body, faces))
+
+    # one index from the original base mesh to the final surface, through both compactions
+    step1 = np.where(keep)[0][np.where(comp)[0]]
+    compact_of = {int(v): i for i, v in enumerate(step1)}
+    W, unmapped = weights_into_our_bones(human, compact_of)
+    report["unmapped_source_bones"] = dict(unmapped)
+
+    ours_pos = joint_positions()
+    W, adopted = grow_unweighted(W, co_body, ours_pos)
+    report["vertices_bound_to_nearest_joint"] = adopted
+    W, seeded = seed_empty_joints(W, co_body, ours_pos)
+    report["seed_joints"] = seeded
+    W = prune_and_normalise(W)
+    report["influences_max"] = int((W > 1e-5).sum(axis=1).max())
+
+    posed, frames, uncovered = pose_change(co_body, W, markers, ours_pos)
+    report["uncovered_vertices"] = uncovered
+    constrained = {n for n in OUR_BONES if markers.get(marker_map(markers).get(n))}
+    warped = warp_to_rig(posed, W, frames, constrained, ours_pos, report)
+
+    # The muscle atlas is regenerated against this body (tools/anatomy-export), so the skin keeps its
+    # anatomical proportions instead of inflating to reach the old tube mannequin's anchors. The
+    # clearance is measured and reported, not corrected here.
+    names_c, required = load_clearance()
+    if names_c is not None:
+        helper_file = json.load(open(os.path.join(
+            REPO, "app", "src", "main", "assets", "anatomy", "helpers_v1.json")))
+        helpers = np.array([gltf_to_blender(p["position"]) for p in helper_file["helpers"]],
+                           dtype=np.float64)
+        achieved = surface_distance(warped, faces, helpers)
+        order = {n: i for i, n in enumerate(names_c)}
+        need = np.array([required[order[p["name"]]] for p in helper_file["helpers"]])
+        report["muscle_clearance"] = {
+            "min_mm": round(float(achieved.min()) * 1000, 2),
+            "median_mm": round(float(np.median(achieved)) * 1000, 2),
+            "under_baseline": int((achieved < need - 1e-4).sum()),
+        }
+
+    names, delta_fn = morph_source()
+    co_gltf = np.array([blender_to_gltf(v) for v in warped])
+    targets = morph_targets(co_gltf, names, delta_fn)
+    report["morphs"] = [{"name": n,
+                         "max_m": round(max(math.sqrt(sum(c * c for c in d)) for d in targets[k]), 4)}
+                        for k, n in enumerate(names)]
+
+    arm_obj = build_armature(ours_pos, report)
+    obj = build_mesh(warped, faces, W, arm_obj)
+    report["pre_subdiv"] = surface_stats(warped, faces)
+    report["subdivided_faces"] = subdivide_to_budget(obj, args.subdiv_z)
+
+    faces, warped, uv, normals = reread(obj)
+    names, delta_fn = morph_source()
+    targets = morph_targets(np.array([blender_to_gltf(v) for v in warped]), names, delta_fn)
+    W_final = weights_from_groups(obj)
+    report["output"] = surface_stats(warped, faces)
+    report["influences_max"] = int((W_final > 1e-5).sum(axis=1).max())
+    report["morphs"] = [{"name": n,
+                         "max_m": round(max(math.sqrt(sum(c * c for c in d)) for d in targets[k]), 4)}
+                        for k, n in enumerate(names)]
+
+    npz = args.npz or os.path.join(
+        tempfile.mkdtemp(prefix="monk-body-"), os.path.basename(args.out).replace(".glb", ".npz"))
+    np.savez_compressed(
+        npz,
+        positions=np.array([blender_to_gltf(v) for v in warped], dtype=np.float32),
+        normals=np.array([blender_to_gltf(n) for n in normals], dtype=np.float32),
+        uv=np.array(uv, dtype=np.float32),
+        faces=np.array(triangulate(faces), dtype=np.int64),
+        weights=W_final.astype(np.float32),
+        targets=np.array(targets, dtype=np.float32),
+        bone_names=np.array(OUR_BONES),
+        morph_names=np.array(names),
+    )
+    report["bytes"] = int(os.path.getsize(npz))
+    report["npz"] = npz
+    with open(args.report, "w") as fh:
+        json.dump(report, fh, indent=1)
+    print("REPORT " + json.dumps({k: report[k] for k in ("source", "output", "bytes")}))
+    print("STATS " + json.dumps({k: report[k] for k in ("output", "pre_subdiv")}))
+
+
+if __name__ == "__main__":
+    main()

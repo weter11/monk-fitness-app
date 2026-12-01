@@ -126,23 +126,18 @@ class AppearanceDefaultsTest {
     }
 
     @Test
-    fun theDefaultGarmentBlendsUnderXrayInsteadOfHidingTheLayer() {
+    fun theDefaultGarmentLeavesTheSceneUnderXray() {
         for (preset in CharacterPreset.entries) {
             val look = AppearanceDefaults.forPreset(preset)
             assertEquals(
                 "an opaque body wears the default garment opaque",
                 ApparelDraw.OPAQUE,
-                apparelDraw(look.apparel, SkinMode.OPAQUE, translucent = true)
+                apparelDraw(look.apparel, SkinMode.OPAQUE)
             )
             assertEquals(
-                "the default garment has to blend under X-ray, or it hides the muscles it was worn over",
-                ApparelDraw.XRAY,
-                apparelDraw(look.apparel, SkinMode.XRAY, translucent = true)
-            )
-            assertEquals(
-                "a body that cannot blend hides the garment rather than blocking all 66 muscles",
+                "X-ray is an anatomy view: no cloth between the eye and the muscle layers",
                 ApparelDraw.HIDDEN,
-                apparelDraw(look.apparel, SkinMode.XRAY, translucent = false)
+                apparelDraw(look.apparel, SkinMode.XRAY)
             )
         }
     }

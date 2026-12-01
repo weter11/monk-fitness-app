@@ -1,0 +1,4 @@
+__pycache__/
+# Fetched by fetch_cc0_garments.py (URL + sha256 live in that script); the generated GLBs are what
+# ships, so the source cloth is not vendored.
+cc0/

@@ -15,6 +15,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -378,12 +379,18 @@ object MuscleMeshBuild {
                 val angle = spin * 2.0 * Math.PI * segment / RING_SEGMENTS
                 val cosA = cos(angle).toFloat()
                 val sinA = sin(angle).toFloat()
+                // Step round the section by equal angle, not by equal ellipse parameter: on a
+                // flattened section the parameter crowds consecutive vertices together at the wide
+                // ends, until the band between two rings there is a sliver whose facing is noise.
+                val parameter = atan2(majorRadius * sinA, minorRadius * cosA)
+                val cosT = cos(parameter).toFloat()
+                val sinT = sin(parameter).toFloat()
                 val across = if (segment % 2 == 0) 1f else 1f - groove
                 val point = FloatArray(3)
                 for (component in 0 until 3) {
                     point[component] = frame.point[component] +
-                        cosA * majorRadius * across * frame.axes[major * 3 + component] +
-                        sinA * minorRadius * frame.axes[minor * 3 + component]
+                        cosT * majorRadius * across * frame.axes[major * 3 + component] +
+                        sinT * minorRadius * frame.axes[minor * 3 + component]
                 }
                 out[segment] = point
             }

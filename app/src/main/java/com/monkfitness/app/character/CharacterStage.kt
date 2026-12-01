@@ -1,6 +1,8 @@
 package com.monkfitness.app.character
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.TextureView
 import android.view.View
@@ -208,6 +210,15 @@ fun CharacterStage(
         attachment.failure?.let(onUnavailable)
     }
     val session = attachment.session
+    // The body the session actually draws, as opposed to the one the last tap asked for. The chips
+    // and the summary read this, so a swap the session refuses cannot leave a `female` chip selected
+    // over the male rig that is still in the scene.
+    var loadedPreset by remember(session) { mutableStateOf(session?.activePreset ?: activePreset) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    DisposableEffect(session) {
+        val remove = session?.observePreset { applied -> mainHandler.post { loadedPreset = applied } }
+        onDispose { remove?.invoke() }
+    }
     // Every one of these is a queue write on the caller's thread; the frame thread applies them before
     // it begins the frame. A rebuild here would be the crash this stage was rebuilt to remove.
     LaunchedEffect(session, poseSource) {
@@ -278,7 +289,7 @@ fun CharacterStage(
                 // The stage itself is full-bleed, so the readout owns the status bar inset it sits under.
                 MuscleDebugOverlay(
                     session = session,
-                    preset = activePreset,
+                    preset = loadedPreset,
                     morphology = activeMorphology,
                     appearance = activeAppearance,
                     environment = activeEnvironment,
@@ -299,7 +310,7 @@ fun CharacterStage(
                 // able to dress the figure and move the room without the diagnostics host.
                 CharacterControlStrip(
                     session = session,
-                    preset = activePreset,
+                    preset = loadedPreset,
                     appearance = activeAppearance,
                     environment = activeEnvironment,
                     camera = activeCamera,

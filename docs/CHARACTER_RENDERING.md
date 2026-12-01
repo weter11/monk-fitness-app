@@ -161,6 +161,18 @@ its two muscle GLBs:
 | `male_athletic` (default) | `characters/humanoid_athletic.glb` | `muscles_sup.glb` / `muscles_deep.glb` | `appearance_athletic.glb` |
 | `female_athletic` | `characters/humanoid_female_athletic.glb` | `muscles_sup_female.glb` / `muscles_deep_female.glb` | `appearance_female_athletic.glb` |
 
+The two bodies are calibrated, not two radii of one mannequin: MPFB's `gender` macro is `1.0` for the
+male preset and `0.0` for the female one — the presets used to carry it inverted, so the asset named
+`humanoid_athletic` was a female body and `humanoid_female_athletic` a male one. Muscle is `0.80`/`0.65`
+and weight `0.45` on both; measurement targets on top of the macro blend give the male broader
+shoulders, a narrower pelvis, a tighter waist and flatter pectorals, and the female a narrower ribcage,
+a defined waist, a bust and a wider pelvis. Measured on the shipped GLBs over torso vertices only:
+
+| Body | Shoulder width | Chest depth | Hip width | Waist ÷ hip |
+| --- | --- | --- | --- | --- |
+| `humanoid_athletic` (male) | 0.308 m | 0.229 m | 0.297 m | 0.980 |
+| `humanoid_female_athletic` | 0.262 m | 0.206 m | 0.346 m | 0.901 |
+
 Both bodies ride the **same 34-joint skeleton**, with the same joint order, rest translations, parent
 chain and inverse binds as `humanoid_v2.glb`, so a preset switch changes no bone, no retarget and no
 pose: it is a load of a different asset, and `CharacterStage` keys the session on it so the switch
@@ -420,15 +432,24 @@ before a vertex reaches the GPU. Only the torso and leg joints carry weight on t
 | `Hair_ShortCrop` | 576 | 325 | `Hair` | `Head` |
 | `Hair_HighPonytail` | 1008 | 585 | `Hair` | `Head` |
 | `Hair_BobCut` | 576 | 325 | `Hair` | `Head` |
-| `Apparel_CompressionSet` | 3,840 | 2,142 | `Apparel` | `Hips`/`Spine`/`Chest`/`Neck`, both `UpLeg`/`Leg`/`Foot` |
+| `Apparel_CompressionSet` | male 2,000 / female 3,000 | male 1,132 / female 1,706 | `Apparel` | `Hips`/`Spine`/`Chest`, both `Shoulder`/`Scapula`, both `UpLeg`/`Leg` |
 
-6,768 triangles and 0.47 MB per preset (`appearance_athletic.glb` 488,880 bytes,
-`appearance_female_athletic.glb` 488,856 — the two differ only in the radii their shells were swept
-at). `scripts/character/generate_character_appearance.py` writes both and pins them with `--check`; it
-asserts the skeleton against the shipped body, that hair and eyes weight `Head` and nothing else, that
-the garment weights no arm or finger joint, that every part declares the body's five morph targets in
-the body's order, and that every garment vertex stands outside the body tube it was swept from — the
-worst station is 5.8 mm off the skin, on the shin.
+8,398 triangles (807,792 bytes) for the male preset and 9,400 (881,136 bytes) for the female one.
+`scripts/character/mpfb/generate_appearance.py` writes the geometry and `export_appearance.py` writes
+the GLB; the checked-in assets are measured by `AppearanceAssetTest`, which asserts the skeleton
+against the shipped body, that hair and eyes weight `Head` and nothing else, that the garment weights
+no arm, finger or foot joint, that every part declares the body's five morph targets in the body's
+order, and that every garment vertex stands outside the body it is drawn on.
+
+The garment is genuine `.mhclo` cloth, not a shell cut from the body: `HumanService.add_mhclo_asset`
+conforms each CC0 asset to the calibrated body, the piece is carried through the same pose change and
+joint offsets the body gets, and the two pieces are merged into one mesh so the set is one renderable.
+The assets and their hashes are pinned in `fetch_cc0_garments.py`. Measured clearance on the shipped
+GLBs: male vertices 1.0–9.7 mm off the skin (median 3.0), female 0.1–36.5 mm (median 3.2); no garment
+vertex is inside the body. Cloth *faces* are coarser than the 38,000-triangle skin, so a face that
+spans the armpit or hip crease can sit behind the nearest skin triangle — 1.2 % of the male faces
+(worst 8.7 mm) and 1.7 % of the female ones (worst 23.3 mm). The generator reports both numbers and
+fails above 5 %; going lower needs more cloth triangles than the 3,000-triangle budget allows.
 
 **Eyes.** The sclera is a vertex-coloured sphere pair: white sclera, a dark iris ring, a black pupil,
 written into `COLOR_0` so the iris costs no texture and no second draw. The iris disc is cut out of
@@ -446,10 +467,12 @@ sheen colour and roughness, so the light catches strands instead of a painted sh
 value, and a colour change is four instance swaps' worth of nothing new — the four instances are built
 at load and a style or colour change selects between them.
 
-**The compression set.** The garment is the body's own tube shells swept at `+9 mm` (torso) and
-`+7 mm` (legs), from the pelvis to the upper chest and from the hip to the ankle, so it is
-silhouette-true by construction: 5.8 mm of clearance at its tightest, and every vertex stands outside
-the tube it was swept from. What it is not is cloth simulation — no wrinkles, no drape, no contact.
+**The compression set.** Two CC0 garments per body: the male preset wears the shorts alone, so the
+torso and its muscle layers stay bare, and the female preset wears the sports bra over the same
+shorts, which leaves the midriff between them. Both are authored cloth with their own hems, fitted by
+MPFB rather than cut from the body's surface, and merged into one skinned mesh — one renderable, one
+matte `Apparel` material. What it is not is cloth simulation: no drape, no contact, and the
+`armpit/hip` faces noted above are the price of 3,000 triangles over a 38,000-triangle body.
 
 **Morphology is shared, not compensated.** Every part carries the body's five morph targets and the
 same delta field (`morph_deltas` is a function of position), so `setMorphWeights` grows the cloth by
@@ -458,13 +481,11 @@ it, and no corrective target is needed. The garment's target deltas never have a
 (`AppearanceAssetTest.noMorphTargetPullsTheGarmentIntoTheBody`), and the head target moves no vertex
 of the garment.
 
-**X-ray.** `apparelDraw(set, mode, translucent)` is the rule: no set draws nothing, an opaque body
-wears an opaque garment, and under X-ray the garment draws through the same blend permutation as the
-skin, at the skin's own 0.30 alpha, so a section behind the thigh stays readable. A body whose blend
-permutation was refused hides the garment rather than drawing it opaque over the muscles the mode was
-turned on to inspect — the layer being legible is the point of the mode. The garment's blended
-instance is built once at load and compared attribute-for-attribute with the opaque one before it is
-adopted, exactly as the skin's is.
+**X-ray.** `apparelDraw(set, mode)` is the rule: no set draws nothing, an opaque body wears an opaque
+garment, and X-ray hides the garment entirely. The mode is an anatomy view — translucent skin, the
+muscle layers and the skeleton — so cloth never stands between the eye and the layers it was opened to
+inspect, and the live skinned renderable count drops by one while the mode is on. There is no blended
+garment instance: the only garment material is the opaque one.
 
 **Skin tone.** `SkinTone` is four presets plus `NATIVE`, which is the body's own authored colour and
 writes nothing. A preset is an opaque instance of the body's own permutation, built on first use and
@@ -495,8 +516,7 @@ preset level.
   rewrites the weights once, and the same `MorphologySwitch` that guards the body guards the cloth.
 
 **What is not proven here.** There is no GPU in the build environment, so the sheen and clear-coat
-permutations, the morphing path and the blended garment are compiled and their assets measured, but
-never drawn. In particular `hasSheen`/`hasClearCoat` produce permutations whose parameter sets are
+permutations and the morphing path are compiled and their assets measured, but never drawn. In particular `hasSheen`/`hasClearCoat` produce permutations whose parameter sets are
 asserted at load (`hasParameter`) and whose required attributes are compared with the part's own
 streams. A provider that ships no sheen lobe falls back to a plain lit hair material and a provider
 without a clear coat falls back to the glossiest plain cornea — both named in the readout's `wardrobe:`
@@ -531,9 +551,9 @@ the overlay cannot disagree.
 
 **One switch for the X-ray layer.** `CharacterLayerController.setMusclesVisible` turns both partitions'
 sculpted meshes on (66 sections) and off again in one call, because a view that makes the body
-translucent without showing its mesh draws nothing while looking broken. Under X-ray the default
-garment blends at the skin's own 0.30 alpha per §8.4's rule, so the sportswear the opening look puts on
-never hides the layer the mode was turned on to inspect.
+translucent without showing its mesh draws nothing while looking broken. Under X-ray the garment leaves
+the scene per §8.4's rule, so the sportswear the opening look puts on never hides the layer the mode was
+turned on to inspect and the live skinned renderable count drops from six to five.
 
 
 ## 8.5 The training locations: generated, not shipped
