@@ -848,6 +848,15 @@ class CharacterSession(
         var morphologySwitch = MorphologySwitch { next -> uploadMorphology(next) }
 
         var anatomySolver: AnatomySolver? = null
+        /** The solved joint angles the contraction weights are read from; null until the body loads. */
+        var biomechanics: BiomechanicsSolver? = null
+        /** This body's contraction weights, one per channel per side; rewritten from the solve. */
+        val contraction = MuscleContraction()
+        val contractionAngles = FloatArray(ContractionChannel.entries.size * MuscleContraction.SIDE_COUNT)
+        /** Which contraction channel each of this layer's sections rides, `channel * sides + side`. */
+        var sectionContraction = IntArray(0)
+        /** One weight per section, rewritten from this frame's channel weights. */
+        var sectionWeights = FloatArray(0)
         var anatomyFrame: AnatomyFrame? = null
         var muscleMesh: ProceduralMuscleMesh? = null
         var sceneFrame: CharacterSceneFrame? = null
@@ -900,14 +909,15 @@ class CharacterSession(
                 val rig = GltfRig.parse(bytes)
                 bodyJointNames = rig.jointNodes.map { rig.nodes[it].name }
                 val boneByJoint = MonkJointResolver.resolve(rig)
+                val biomechanics = BiomechanicsSolver(
+                    rig,
+                    RomProfile.forPreset(preset),
+                    BodyCapsuleSet.forPreset(preset),
+                    floorY = 0f
+                )
+                this@RigBody.biomechanics = biomechanics
                 val mapper = PoseRetargeter(
-                    rig, boneByJoint, BoneMap.basis, definition,
-                    BiomechanicsSolver(
-                        rig,
-                        RomProfile.forPreset(preset),
-                        BodyCapsuleSet.forPreset(preset),
-                        floorY = 0f
-                    )
+                    rig, boneByJoint, BoneMap.basis, definition, biomechanics
                 )
                 retargeter = mapper
 
@@ -1186,6 +1196,10 @@ class CharacterSession(
                 val stage = MuscleLayerStage(engine, scene, materialProvider, assets, partition.keys, sectionAssets)
                 muscleError = stage.prepare()
                 muscleStage = stage
+                sectionContraction = IntArray(partition.size) { section ->
+                    sectionChannel(partition.keys[section])
+                }
+                sectionWeights = FloatArray(partition.size)
             } catch (error: Throwable) {
                 muscleError = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
             }
@@ -1322,6 +1336,20 @@ class CharacterSession(
             val start = System.nanoTime()
             if (!stage.skin(frame, boneMatrices)) return
             val partition = sections.partition
+            run {
+                // Contraction is read from the corrected joints this frame was solved with, so a weight
+                // can never describe a pose the skin is not drawn in.
+                val solver = biomechanics ?: return@run
+                solver.contractionAngles(contractionAngles)
+                contraction.update(contractionAngles)
+                val channelWeights = sectionWeights
+                if (channelWeights.size != partition.size) return@run
+                for (section in 0 until partition.size) {
+                    val channel = if (section < sectionContraction.size) sectionContraction[section] else -1
+                    channelWeights[section] = if (channel < 0) 0f else contraction.weights[channel]
+                }
+                stage.setContractions(channelWeights)
+            }
             for (section in 0 until partition.size) {
                 // A head the solve refused leaves its instance hidden rather than drawing its bind pose
                 // over the body; the mask returns on the frame that head solves again.
@@ -1338,6 +1366,12 @@ class CharacterSession(
     private companion object {
         /** The tag a device run greps for: one line per completed rig swap. */
         const val TAG = "CharacterSession"
+
+        /**
+         * Which contraction channel a section key rides, `channel * sides + side`, or `-1` for a group
+         * no joint drives. The table itself is [MuscleContractionMap]; this is the call site.
+         */
+        fun sectionChannel(key: String): Int = MuscleContractionMap.sectionIndexOf(key)
 
         const val FRAME_SAMPLE_COUNT = 120
 
