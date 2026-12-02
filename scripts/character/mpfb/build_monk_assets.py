@@ -355,9 +355,8 @@ def ring_at(centre, radii, angles, axes):
                      for t in angles])
 
 
-def build_robe(npz, eye_asset):
+def build_robe(npz):
     positions = npz["positions"].astype(np.float64)
-    top = float(positions[:, 1].max())
     parts = {}
 
     angles = np.linspace(0.0, 2 * math.pi, 24, endpoint=False)
@@ -623,26 +622,6 @@ def add_png(buf, image):
     return buf.add(np.frombuffer(image, dtype=np.uint8), 5121, "SCALAR", len(image))
 
 
-def node_tree(joint_names, offsets, skin_order):
-    """Flat node list: every joint in skin order, plus an Armature root and the mesh nodes."""
-    index_of = {}
-    nodes = []
-
-    def add(name):
-        node = {"name": name, "translation": [float(v) for v in offsets[name]]}
-        nodes.append(node)
-        index_of[name] = len(nodes) - 1
-        return len(nodes) - 1
-
-    add("Armature")
-    for name in skin_order:
-        add(name)
-    # Parent after creation so a single pass suffices; children are attached in skin order.
-    for name in skin_order:
-        parent = offsets[name][3] if len(offsets[name]) > 3 else None
-    return nodes, index_of
-
-
 def build_body(npz, textures, out_path):
     positions = npz["positions"].astype(np.float32)
     normals = npz["normals"].astype(np.float32)
@@ -836,9 +815,6 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
                        "primitives": [{"attributes": attributes, "indices": indices,
                                        "material": 2, "mode": 4, "targets": garment_targets}]})
 
-    for name, parent, offset in CLOTH_BONES:
-        pass  # the cloth bones are the body asset's; the garment only indexes them
-
     offsets = {}
     pos_of = joint_positions()
     for name in SKIN_ORDER:
@@ -938,7 +914,7 @@ def main():
     iris = build_eye_texture()
     linen = build_linen_textures()
 
-    robe = build_robe(npz, None)
+    robe = build_robe(npz)
 
     os.makedirs(args.out_dir, exist_ok=True)
     body_path = os.path.join(args.out_dir, "humanoid_monk.glb")
