@@ -33,7 +33,13 @@ enum class CharacterPreset(
      * pelvis subtree so a squat cannot move it: one more entity beside the figure is what faults this
      * driver's render pass, while one more primitive costs a draw range.
      */
-    val groundAnchored: Boolean = false
+    val groundAnchored: Boolean = false,
+    /**
+     * Whether this preset is a whole look rather than a body: its own garment family and its baked
+     * skin. The athlete garments are cut for the athlete assets and the monk's skin maps are the
+     * surface itself, so a body switch may only carry over what the target can actually draw.
+     */
+    val ownLook: Boolean = false
 ) {
     MALE_ATHLETIC(
         id = "male_athletic",
@@ -65,7 +71,8 @@ enum class CharacterPreset(
         deepAssetPath = "characters/muscles_deep.glb",
         appearanceAssetPath = "characters/appearance_monk.glb",
         clothBones = 10,
-        groundAnchored = true
+        groundAnchored = true,
+        ownLook = true
     );
 
     /** Every joint the asset carries: the 52 the pose drives, then the cloth and floor roots. */

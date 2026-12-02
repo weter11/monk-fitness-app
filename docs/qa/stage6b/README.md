@@ -1,81 +1,84 @@
-# Stage 6B device evidence — the monk, his cloth, and the terrace probe
+# Stage 6B device evidence — the monk, his cloth, and the skinned floor
 
 Captured on the Motorola Edge 50 Ultra over wireless ADB (`adb connect 127.0.0.1:40543`), debug build
-with the character on (`FILAMENT_CHARACTER_ENABLED = true`), `-Pmonk.filamentCharacter` untouched.
+with the character on (`FILAMENT_CHARACTER_ENABLED = true`).
 
 | Field | Value |
 | --- | --- |
-| APK `sha256` | `e56b655f02aac3a891451fd6a49e1271ad8d898767b2feaf1f27ce6ed2e3c374` (floor probe build; the shipped build differs only in the probe gate) |
+| APK `sha256` | `420350a644222ba4e9c400765244c3fc9015af3c73ef48c8b8ba99c9110c5379` (final; 61 972 868 B, +108 689 B on the pre-change build) |
 | Backend | `vulkan` (Filament 1.81), Adreno 735, `vk_api 1.3.0` |
 | Display | 1220×2712 portrait, `presDeadline 16666666` ns |
-| Battery | 30 °C before the windows, 73 %, charging idle |
+| Battery | 30–34 °C across the windows |
 
 ## What the monk draws
 
-`preset=monk`, `skin=opaque`, one 24-sample window (frames 878 → 1571, ~11.9 s):
+`preset=monk`, `skin=opaque`, a 60 s window sampled at 2 Hz (120 telemetry records):
 
 | Reading | Value |
 | --- | --- |
-| frames/s over the window | **58.2** (693 frames / 11.9 s) |
-| `fps=` on every sample (24 of 24) | **59** |
-| frame p95, median | **2.18 ms** |
-| `skinned=` | **5** (body, two muscle partitions, eyes, robe) |
-| `spring=` | **4 chains**, worst particle displacement 11.1 mm |
-| `pen_mm=` worst capsule overlap | **0.00** |
-| capsule pushes observed | 0–2 per sample (a squat swings the hem into the thigh once) |
-| `drawn=62 bones · 5 morphs` | readout confirms the 52 rig joints + 10 cloth bones |
+| telemetry records over 60 s | **120** (2 per second, none missing) |
+| `skinned=` | **5** normal (body, two muscle partitions, eyes, robe) / **4** x-ray |
+| `fps=` | 59 on every sample, p95 1.94–2.01 ms |
+| `spring=` | 4 chains, 5–10 mm worst particle displacement, `pen_mm=0.00` |
 
 The robe is one merged skinned renderable (`Apparel_ShaolinRobe`) holding the tunic, both trouser
-legs, the sash band and both sash tails, so the wardrobe costs one draw of the renderable budget.
+legs, the sash band and both sash tails. The floor is **primitive 1 of the body's own
+`HumanoidBody` mesh** — not a second entity — skinned rigidly to a `Ground` root at the origin that
+hangs off the `Armature`, so the retargeter's walk (which starts at the pelvis) never moves it.
 
-## The terrace floor: a fault, and what it rules out
+## Swaps and the render pass
 
-PR #438's `RoomProbe` recorded static geometry beside up to six skinned renderables running clean.
-With the monk dressed, the same scene does **not** survive: switching the location to `terrace` with
-the deck in the scene kills the process 9 ms after the location is applied.
+20 in-session body swaps (`presetSequence 20`, one body per 400 ms) followed by the 60 s monk window:
 
 ```
-Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x4
-#04 pc … libfilament-jni.so (Java_com_google_android_filament_Renderer_nRender+24)
-BuildId 831f673f590c30fce635baf49cd029339febce3c
-dumpsys activity exit-info → reason=5 (APP CRASH(NATIVE)), pid unchanged until the fault
+presetSequence step=20 of=20 preset=female_athletic rig=1
+CharacterDevice … preset=monk … frames=… skinned=5
+dumpsys activity exit-info → newest exit is the tester's own force-stop (reason=10)
 ```
 
-Two builds were measured:
+0 crashes, 0 tombstones, no `nRender` in logcat. The pre-change build faulted the render pass as
+soon as a *static* generated part shared the scene with the body (PR #438/#440 measurements); the
+floor rides the skinned renderable instead, and the deck that used to fault stays behind
+`RoomProbe.enabled` (off).
 
-| Build | Floor part | `receiveShadows` | Result |
-| --- | --- | --- | --- |
-| A | `Deck`, 5 636 tris, in the scene | true | crash in `nRender`, fault `0x4`, 9 ms after apply |
-| B | `Deck`, in the scene | **false** | crash in `nRender`, fault `0x4`, 9 ms after apply |
+## Waist coverage (shipped asset, measured)
 
-So the trigger is the static part's presence beside five skinned renderables, not the shadow pass:
-the shadow-receiving variant is not what fails. The floor therefore ships **behind the probe**
-(`RoomProbe.enabled`), and `EnvironmentStage` draws the location's floor part only when the probe is
-on. The probe flag stays off, as it was before this stage.
+The trouser tubes were centred on the median of a leg window that sits on the outer side of the leg,
+so each tube measured 0.238 m from the midline — 40 mm outside the tunic — and its open top edge sat
+80 mm below the sash. The axis is now the middle of the leg's own x extent, the waist reaches
+1.010 m inside the sash band, and the tunic's hem is floored at a 0.146 m half depth.
 
-What *is* enabled in the product build: `View.setShadowingEnabled(true)` with PCF and soft-shadow
-options, `castShadows` on the body's own skinned renderables, and the key light as the only caster.
-The body's own asset carries no ground quad on the monk (the athletic bodies do), so nothing in the
-default scene receives a shadow yet — the catcher the shadow needs is the part that faults.
+| Worst trouser vertex | Before | After |
+| --- | --- | --- |
+| inside the sash (`(x/a)² + (z/b)²`) | below the band | **0.751** |
+| inside the tunic above the hem | **1.372** | **0.920** |
+
+(`MonkCharacterTest.theTrouserWaistIsClosedUnderTheSashAndInsideTheTunic` prints these two numbers
+on every run.)
 
 ## Screenshots
 
 | File | What it shows |
 | --- | --- |
-| `stage6b-monk-terrace.png` | The diagnostics host on the terrace, `preset=monk`, `spring=4`, 59 fps, p95 2.18 ms |
-| `stage6b-monk-portrait.png` | Authored asset, upper body: skin shade, shaved scalp, brown iris and pupil, linen tunic and sash |
-| `stage6b-monk-fullbody.png` | Authored asset, full body: tunic, waist sash with two hanging tails, two wide trouser legs |
-
-The diagnostics host covers most of its viewport with its own readout, and it has no camera preset
-that frames a face, so the close-ups are Blender renders of the shipped `.glb` (Cycles, CPU) rather
-than device captures. They show the asset; the numbers above are the runtime.
+| `stage6b-monk-card.png` | The exercise-detail hero, `monk` selected in one tap from the always-visible preset row; the stone floor and the figure's cast shadow are in frame |
+| `stage6b-monk-nohud.png` | The same viewport with the strip and the readout folded away — the eye button in the corner is all that is left |
+| `stage6b-monk-fullbody.png` | Authored asset, front: tunic, waist sash, trouser legs, and a closed waist (Blender, Cycles CPU) |
+| `stage6b-monk-portrait.png` | Authored asset, upper body: skin shade, shaved scalp, iris and pupil, linen tunic and sash |
+| `stage6b-monk-terrace.png` | The diagnostics host on the terrace (`preset=monk`, `spring=4`, 59 fps) — this host's own panel covers most of its viewport, so it is a number capture, not a picture of the lighting |
 
 ## What the robe is, and what it is not
 
 The tunic is a sleeveless loft from the hem at 0.735 m to the shoulder at 1.452 m with armholes that
-dip at the sides; the sash is a five-ring band with two three-joint tails; the trousers are two
-tapered tubes. Between the sash band and the trouser legs there are open gaps at the hip and the
-crotch: the leg tubes are separate lofts, so the cloth reads as a robe over wide trousers rather than
-as a fitted garment. The weave, its normal map and its roughness map are real (baked 1 024², packed
-in the `.glb`), but the silhouette is coarse at arm's length and a further pass is needed before it
-reads as cloth rather than as panels.
+dip at the sides; the sash is a six-ring band over the tunic with two three-joint tails; the trousers
+are two tapered tubes whose waist now reaches up under the sash. Between the sash band and the
+trouser legs there is **no open edge**: the trouser top is inside the sash where the two overlap and
+inside the tunic's hem below it (the table above).
+
+The weave, its normal map and its roughness map are real (baked 1 024², packed in the `.glb`). The
+silhouette is still coarse at arm's length, and in the **deepest squat frames the thighs punch
+through the skirt**: the robe is skinned to the torso, pelvis and hem bones with no cloth-to-body
+collision, so a 90° hip flexion moves skin into the space the cloth occupies. The waist and hip
+geometry this change touches is strictly larger (hem depth +40 mm) and tighter (trouser tubes −64 mm
+at the hip) than before, which removes clearance violations rather than adding them; the shoulder,
+chest and armhole region is untouched. A fitted-garment pass with per-limb collision is the work
+that would close it, and it is not in this PR.
