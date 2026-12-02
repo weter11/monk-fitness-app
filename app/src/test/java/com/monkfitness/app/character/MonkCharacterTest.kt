@@ -10,6 +10,7 @@ import java.io.File
 import java.lang.reflect.Method
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 
 /**
  * The monk preset: the athletic surface on the shared rig, ten cloth bones after it, and a spring
@@ -34,19 +35,28 @@ class MonkCharacterTest {
     private fun jointNames(rig: GltfRig): List<String> = rig.jointNodes.map { rig.nodes[it].name }
 
     @Test
-    fun theBodyIsTheSharedRigPlusItsOwnClothBones() {
+    fun theBodyIsTheSharedRigPlusItsOwnClothBonesAndTheGroundRoot() {
         val body = rig()
         val names = jointNames(body)
         val athletic = jointNames(GltfRig.parse(bytes(CharacterPreset.MALE_ATHLETIC.bodyAssetPath)))
         assertEquals("the monk declares its cloth bones", preset.clothBones, 10)
-        assertEquals("the monk's joint count", CharacterPreset.BASE_JOINTS + 10, names.size)
+        assertEquals("the monk's joint count", CharacterPreset.BASE_JOINTS + 11, names.size)
         assertEquals("the shared rig is untouched and in order", athletic, names.take(CharacterPreset.BASE_JOINTS))
         assertEquals(
             "the cloth bones are the ones the chains name",
             listOf("Sash_L1", "Sash_L2", "Sash_L3", "Sash_R1", "Sash_R2", "Sash_R3",
                    "Hem_F1", "Hem_F2", "Hem_B1", "Hem_B2"),
-            names.drop(CharacterPreset.BASE_JOINTS)
+            names.subList(CharacterPreset.BASE_JOINTS, CharacterPreset.BASE_JOINTS + 10)
         )
+        // The floor's root is last and outside the pelvis subtree, so the retargeter's walk never
+        // reaches it: a squat must not lift the ground with the hips.
+        assertEquals("the stationary floor root", "Ground", names.last())
+        val ground = requireNotNull(body.nodeByName("Ground")) { "the ground root is not a bone of the asset" }
+        assertEquals("the ground hangs off the armature, not the pelvis", 0, body.nodes[ground].parent)
+        val rest = body.restWorldTranslations()[ground]
+        assertEquals("the ground root sits at the origin", 0f, rest[0], 1e-6f)
+        assertEquals("the ground root sits at the origin", 0f, rest[1], 1e-6f)
+        assertEquals("the ground root sits at the origin", 0f, rest[2], 1e-6f)
     }
 
     @Test
@@ -89,6 +99,121 @@ class MonkCharacterTest {
         assertEquals("a closed surface has no boundary edge", 0, census.boundary)
         assertEquals("no edge is shared by more than two triangles", 0, census.nonManifold)
         assertTrue("the census must have walked a real surface", census.total > 30_000)
+    }
+
+    @Test
+    fun theGroundIsASkinnedQuadOnTheStationaryRoot() {
+        // The floor is a primitive of the body's own skinned renderable, not a second entity: one more
+        // entity beside the figure is what faults this driver's render pass. This is the gate that keeps
+        // it that way, and keeps it on the ground at y = 0.
+        val doc = GlbDoc(bytes(preset.bodyAssetPath))
+        val primitive = doc.primitive(1, "HumanoidBody")
+        val attributes = primitive.getJSONObject("attributes")
+        val indices = doc.ints(primitive.getInt("indices"))
+        assertEquals("a quad is two triangles", 6, indices.size)
+        assertEquals("the quad never shares a vertex with the body", "[0, 2, 1, 0, 3, 2]", indices.toList().toString())
+
+        val positions = doc.floats(attributes.getInt("POSITION"))
+        assertEquals("four vertices", 12, positions.size)
+        for (vertex in 0 until 4) {
+            assertEquals("the floor lies at y = 0", 0f, positions[vertex * 3 + 1], 1e-6f)
+            assertEquals("the floor reaches the camera's stand-off", 8f, abs(positions[vertex * 3]), 1e-5f)
+            assertEquals("the floor reaches the camera's stand-off", 8f, abs(positions[vertex * 3 + 2]), 1e-5f)
+        }
+        val normals = doc.floats(attributes.getInt("NORMAL"))
+        for (vertex in 0 until 4) {
+            assertEquals("the quad faces the sky", 1f, normals[vertex * 3 + 1], 1e-5f)
+        }
+
+        // a ubyte4 accessor, one row per vertex: values 0..62, so the raw bytes are the joint slots.
+        val joints = doc.bytes(attributes.getInt("JOINTS_0"))
+        val weights = doc.floats(attributes.getInt("WEIGHTS_0"))
+        val ground = jointNames(rig()).indexOf("Ground")
+        assertTrue("the ground is a joint of the body's skin", ground >= 0)
+        for (vertex in 0 until 4) {
+            assertEquals("vertex $vertex rides the ground root", ground, joints[vertex * 4].toInt() and 0xFF)
+            assertEquals("vertex $vertex is fully bound to the root", 1f, weights[vertex * 4], 1e-6f)
+            assertEquals("vertex $vertex has no second influence", 0f, weights[vertex * 4 + 1], 1e-6f)
+        }
+        // Every morph target is declared, with no delta: a target count that differed between the two
+        // primitives makes gltfio refuse the mesh, and a non-zero delta would lift the floor with the body.
+        val targets = primitive.getJSONArray("targets")
+        assertEquals("the floor declares the body's own morph count", 5, targets.length())
+        for (index in 0 until targets.length()) {
+            val delta = doc.floats(targets.getJSONObject(index).getInt("POSITION"))
+            assertTrue("morph $index leaves the floor alone", delta.all { it == 0f })
+        }
+    }
+
+    @Test
+    fun theTrouserWaistIsClosedUnderTheSashAndInsideTheTunic() {
+        // The open top edge of a trouser tube was visible between the tunic's hem and the sash. This
+        // measures the two surfaces that have to cover it, from the shipped asset's own vertices.
+        val doc = GlbDoc(bytes(preset.appearanceAssetPath))
+        val robe = doc.mesh("Apparel_ShaolinRobe")
+        val ranges = robe.getJSONObject("extras").getJSONObject("parts")
+        val positions = doc.floats(
+            robe.getJSONArray("primitives").getJSONObject(0).getJSONObject("attributes").getInt("POSITION")
+        )
+        fun part(name: String): List<FloatArray> {
+            val range = ranges.getJSONArray(name)
+            val start = range.getInt(0)
+            val count = range.getInt(1)
+            return (start until start + count).map {
+                floatArrayOf(positions[it * 3], positions[it * 3 + 1], positions[it * 3 + 2])
+            }
+        }
+
+        val sash = part("Sash_Band")
+        val trousers = part("Trousers_L") + part("Trousers_R")
+        val tunic = part("Tunic")
+        val sashBottom = sash.minOf { it[1] }
+        val sashTop = sash.maxOf { it[1] }
+        val trouserTop = trousers.maxOf { it[1] }
+        val tunicHem = tunic.minOf { it[1] }
+
+        assertTrue(
+            "the trouser waist must reach into the sash band: top $trouserTop, band $sashBottom..$sashTop",
+            trouserTop in (sashBottom + 0.02f)..sashTop
+        )
+
+        // A ring is 24 vertices; the surfaces are lofted, so the radius at a height is the two nearest
+        // rings' own half extents, interpolated.
+        fun ringsOf(part: List<FloatArray>): List<List<FloatArray>> = part.chunked(RING)
+        fun radiiAt(rings: List<List<FloatArray>>, y: Float): Pair<Float, Float> {
+            var above = rings.first()
+            var below = rings.first()
+            for (ring in rings) {
+                val ringY = ring.sumOf { it[1].toDouble() }.toFloat() / ring.size
+                if (ringY <= y) below = ring
+                if (ringY >= y) { above = ring; break }
+            }
+            fun half(ring: List<FloatArray>, axis: Int): Float =
+                (ring.maxOf { it[axis] } - ring.minOf { it[axis] }) / 2f
+            val belowY = below.sumOf { it[1].toDouble() }.toFloat() / below.size
+            val aboveY = above.sumOf { it[1].toDouble() }.toFloat() / above.size
+            val span = (aboveY - belowY).takeIf { it > 1e-6f }
+            val t = if (span == null) 0f else ((y - belowY) / span).coerceIn(0f, 1f)
+            return (half(below, 0) + (half(above, 0) - half(below, 0)) * t) to
+                (half(below, 2) + (half(above, 2) - half(below, 2)) * t)
+        }
+
+        var worstSash = 0f
+        var worstTunic = 0f
+        for (vertex in trousers) {
+            val (x, y, z) = Triple(vertex[0], vertex[1], vertex[2])
+            if (y >= sashBottom) {
+                val (a, b) = radiiAt(ringsOf(sash), y)
+                worstSash = maxOf(worstSash, (x / a) * (x / a) + (z / b) * (z / b))
+            }
+            if (y >= tunicHem) {
+                val (a, b) = radiiAt(ringsOf(tunic), y)
+                worstTunic = maxOf(worstTunic, (x / a) * (x / a) + (z / b) * (z / b))
+            }
+        }
+        println("waist coverage: sash $worstSash tunic $worstTunic")
+        assertTrue("the trouser waist is inside the sash where the two overlap ($worstSash)", worstSash <= 1f)
+        assertTrue("the tunic hem covers the trousers down to $tunicHem ($worstTunic)", worstTunic <= 1f)
     }
 
     @Test
@@ -223,11 +348,36 @@ class MonkCharacterTest {
         }
 
         fun primitive(index: Int, meshName: String? = null): JSONObject {
-            val meshes = json.getJSONArray("meshes")
-            val mesh = if (meshName == null) meshes.getJSONObject(0)
-            else (0 until meshes.length()).map { meshes.getJSONObject(it) }
-                .first { it.optString("name") == meshName }
+            val mesh = if (meshName == null) json.getJSONArray("meshes").getJSONObject(0)
+            else mesh(meshName)
             return mesh.getJSONArray("primitives").getJSONObject(index)
+        }
+
+        fun mesh(name: String): JSONObject {
+            val meshes = json.getJSONArray("meshes")
+            return (0 until meshes.length()).map { meshes.getJSONObject(it) }
+                .first { it.optString("name") == name }
+        }
+
+        /** Every float of a `VECn`/`SCALAR` accessor, in vertex order. */
+        fun floats(accessorIndex: Int): FloatArray {
+            val entry = json.getJSONArray("accessors").getJSONObject(accessorIndex)
+            check(entry.getInt("componentType") == 5126) { "accessor $accessorIndex is not float" }
+            val components = when (entry.getString("type")) {
+                "SCALAR" -> 1
+                "VEC2" -> 2
+                "VEC3" -> 3
+                "VEC4" -> 4
+                else -> error("accessor $accessorIndex has type ${entry.getString("type")}")
+            }
+            val (base, length) = accessor(accessorIndex)
+            val out = FloatArray(entry.getInt("count") * components)
+            check(out.size * 4 == length) { "accessor $accessorIndex is ${length}B for ${out.size} floats" }
+            val copy = bin.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            copy.position(base)
+            val floats = copy.asFloatBuffer()
+            floats.get(out, 0, out.size)
+            return out
         }
 
         private fun accessor(index: Int): Pair<Int, Int> {
@@ -240,6 +390,9 @@ class MonkCharacterTest {
         fun hash(accessorIndex: Int): String =
             java.security.MessageDigest.getInstance("SHA-256").digest(slice(accessorIndex))
                 .joinToString("") { "%02x".format(it) }.take(16)
+
+        /** The accessor's own bytes, for attributes whose components are not one of [ints]' shapes. */
+        fun bytes(accessorIndex: Int): ByteArray = slice(accessorIndex)
 
         fun slice(accessorIndex: Int): ByteArray {
             val (base, length) = accessor(accessorIndex)
@@ -305,5 +458,7 @@ class MonkCharacterTest {
     private companion object {
         const val WINDOWS = 3
         const val MEASURED = 500
+        /** Every lofts in the generator emit a 24-vertex ring. */
+        const val RING = 24
     }
 }

@@ -104,7 +104,7 @@ class RigAssetContractTest {
             )
             assertEquals(
                 "$name declares only its own cloth bones past the shared rig",
-                preset.clothBones,
+                preset.appendedBones,
                 names.size - CharacterPreset.BASE_JOINTS
             )
         }

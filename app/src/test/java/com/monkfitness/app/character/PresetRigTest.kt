@@ -66,7 +66,7 @@ class PresetRigTest {
             )
             assertEquals(
                 "${preset.id} declares the cloth bones it owns",
-                preset.clothBones,
+                preset.appendedBones,
                 names.size - CharacterPreset.BASE_JOINTS
             )
         }

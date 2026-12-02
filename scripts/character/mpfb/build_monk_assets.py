@@ -52,7 +52,19 @@ CLOTH_BONES = [
     ("Hem_B2", "Hem_B1", (0.0, -0.115, -0.010)),
 ]
 CLOTH_ORDER = [b[0] for b in CLOTH_BONES]
-SKIN_JOINTS = SKIN_ORDER + CLOTH_ORDER
+
+# A stationary root at the asset's origin. The floor is skinned to it, so the ground is a primitive of
+# the body's own renderable instead of a second entity: one more entity beside the figure is what faults
+# this driver's render pass, while one more primitive costs a draw range.
+GROUND_BONE = "Ground"
+SKIN_JOINTS = SKIN_ORDER + CLOTH_ORDER + [GROUND_BONE]
+GROUND_JOINT = SKIN_JOINTS.index(GROUND_BONE)
+
+# Half extent of the floor quad, metres. The camera stands up to six metres out, so the ground has to
+# reach past it or the figure reads as floating at the frame's lower edge.
+FLOOR_HALF_EXTENT = 8.0
+FLOOR_HALF_EXTENT_METRES_PER_TILE = 2.0
+STONE_SIZE = 256
 
 TEXTURE_SIZE = 2048
 EYE_TEXTURE_SIZE = 1024
@@ -292,6 +304,40 @@ def build_linen_textures(size=LINEN_SIZE):
     return albedo, srgb(normal * 0.5 + 0.5), srgb(roughness)[..., None]
 
 
+def build_stone_texture(size=STONE_SIZE):
+    """A grey flagstone tile: mottled face, darker grout at the tile edge, one texture reused at 2 m."""
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    rng = np.random.default_rng(53)
+    mottle = smooth_noise((size, size), 10, rng, 3)
+    grain = smooth_noise((size, size), 3, rng, 2)
+    # Grout: the tile edge, wrapped so the seam tiles without a visible repeat.
+    edge = np.minimum(np.minimum(xx, size - 1 - xx), np.minimum(yy, size - 1 - yy))
+    grout = np.clip(1.0 - edge / (size * 0.035), 0, 1)
+    tone = 0.42 + 0.20 * mottle + 0.06 * grain - 0.16 * grout
+    rgb = np.stack([tone * 0.98, tone * 0.97, tone * 0.94], axis=-1)
+    return srgb(np.clip(rgb, 0, 1))
+
+
+def build_floor():
+    """The shadow catcher: one quad at y = 0, skinned rigidly to the stationary root.
+
+    Two triangles and four vertices, so the floor costs one primitive's worth of draw and no vertex
+    budget worth counting, and it rides the body's own skinned renderable rather than a second one.
+    """
+    half = FLOOR_HALF_EXTENT
+    vertices = np.array([[-half, 0.0, -half], [half, 0.0, -half],
+                         [half, 0.0, half], [-half, 0.0, half]], np.float32)
+    normals = np.tile(np.array([[0.0, 1.0, 0.0]], np.float32), (4, 1))
+    uv = vertices[:, [0, 2]] / FLOOR_HALF_EXTENT_METRES_PER_TILE
+    tangent = np.tile(np.array([[1.0, 0.0, 0.0, 1.0]], np.float32), (4, 1))
+    joints = np.zeros((4, 4), np.uint8)
+    joints[:, 0] = GROUND_JOINT
+    weights = np.tile(np.array([[1.0, 0.0, 0.0, 0.0]], np.float32), (4, 1))
+    # Counter-clockwise seen from +Y, so the face points at the sky and the shadow lands on it.
+    indices = np.array([0, 2, 1, 0, 3, 2], np.uint16)
+    return vertices, normals, uv, tangent, joints, weights, indices
+
+
 # --------------------------------------------------------------------------- robe geometry
 def profile_at(points, y):
     """Interpolate a `(height, half_width, half_depth)` profile at [y]."""
@@ -380,6 +426,12 @@ def build_robe(npz):
         half_depth = float(np.percentile(np.abs(torso[:, 2]), 97)) if len(torso) else 0.10
         clearance = 0.034 if knot < 1.30 else 0.026
         profile.append((knot, half_width + clearance, half_depth + clearance))
+    # The skirt has to be deeper than the trouser legs it covers: a window measured between the
+    # shoulders and the hem reads the torso, and the legs are what set the depth down there.
+    profile = [
+        (knot, half_width, max(half_depth, 0.146) if knot <= 0.90 else half_depth)
+        for (knot, half_width, half_depth) in profile
+    ]
     count = 20
     rings = []
     for i in range(count):
@@ -399,37 +451,49 @@ def build_robe(npz):
     tunic = loft(rings, True, 1.35, 0.10)
 
     # ---- trousers: one tapered tube per leg, off the leg's own measured radius
+    #
+    # The axis is the middle of the leg's own x extent, not the median of a window: the median sits on
+    # the outer side of the leg, which pushed each tube 40 mm past the tunic and left the tube's open
+    # top edge exposed under the sash. The waist reaches to 1.010, inside the sash band, so the top edge
+    # is under the wrap and the hem of the tunic covers the hip.
     for side, sign in (("L", 1.0), ("R", -1.0)):
         leg = positions[(positions[:, 0] * sign > 0.02) & (np.abs(positions[:, 0]) < 0.16) &
                         (positions[:, 1] < 0.905) & (positions[:, 1] > 0.06)]
         if len(leg) < 50:
             continue
-        axis_x = float(np.median(leg[:, 0]))
+        axis_x = 0.5 * float(leg[:, 0].min() + leg[:, 0].max())
         knots = []
         for y in (0.905, 0.80, 0.70, 0.55, 0.45, 0.30, 0.12, 0.075):
             window = leg[np.abs(leg[:, 1] - y) < 0.045]
             if len(window) < 12:
                 continue
-            # A window that reaches into the pelvis measures the hip, not the thigh; the leg's own
-            # radius is bounded by what a leg is.
-            knots.append((y,
-                          min(0.090, float(np.percentile(np.abs(window[:, 0] - axis_x), 95))),
-                          min(0.105, float(np.percentile(np.abs(window[:, 2]), 95)))))
+            # Half of the leg's own extent, plus clearance, capped so the two tubes cannot cross the
+            # midline: a tube whose inner wall passes x = 0 draws through the other leg.
+            half_x = min(0.090, 0.5 * float(window[:, 0].max() - window[:, 0].min()))
+            half_z = min(0.105, 0.5 * float(window[:, 2].max() - window[:, 2].min()))
+            knots.append((y, min(half_x, axis_x - 0.008), half_z))
         knots.sort(key=lambda k: k[0])
         rings = []
-        steps = 13
+        steps = 15
+        waist_top = 1.010
         for i in range(steps):
-            y = 0.905 - (0.905 - 0.070) * i / (steps - 1)
+            y = waist_top - (waist_top - 0.070) * i / (steps - 1)
             a, b = profile_at(knots, y)
             t = i / (steps - 1)
-            clearance = 0.020 + 0.026 * t
+            clearance = 0.020 + 0.026 * max(0.0, (0.905 - y) / 0.835)
+            if y > 0.905:
+                # The waistband folds in to sit inside the sash rather than flaring over it.
+                fold = min(1.0, (y - 0.905) / 0.050)
+                a = a * (1.0 - fold) + 0.066 * fold
+                b = b * (1.0 - fold) + 0.086 * fold
             rings.append(ring_at(np.array([axis_x, y, 0.0]), (a + clearance, b + clearance), angles, axes))
         parts["Trousers_" + side] = loft(rings, True, 0.62, 0.095)
 
     # ---- sash: a banded wrap over the tunic, then two hanging ends
+    # The band starts below the tunic's waist knot so it visibly overlaps the trouser waist it covers.
     sash_rings = []
-    for i in range(5):
-        y = 0.985 + 0.030 * i
+    for i in range(6):
+        y = 0.955 + 0.030 * i
         a, b = profile_at(profile, y)
         sash_rings.append(ring_at(np.array([0.0, y, 0.004]),
                                   (a + 0.010 + 0.002 * i, b + 0.014 + 0.002 * i), angles, axes))
@@ -664,10 +728,11 @@ def build_body(npz, textures, out_path):
         target_list.append({"POSITION": buf.add(delta, 5126, "VEC3", len(positions), 34962,
                                                 delta.min(axis=0), delta.max(axis=0))})
 
-    albedo, normal_map, rough_gray = textures
+    albedo, normal_map, rough_gray, stone = textures
     image_accessors = [add_png(buf, png_bytes(albedo)),
                        add_png(buf, png_bytes(normal_map)),
-                       add_png(buf, png_bytes(rough_gray, gray=True))]
+                       add_png(buf, png_bytes(rough_gray, gray=True)),
+                       add_png(buf, png_bytes(stone))]
 
     offsets = {}
     pos_of = joint_positions()
@@ -676,9 +741,13 @@ def build_body(npz, textures, out_path):
     for name, parent, offset in CLOTH_BONES:
         base = offsets[parent]
         offsets[name] = (base[0] + offset[0], base[1] + offset[1], base[2] + offset[2])
+    # The stationary root: at the asset's origin, outside the pelvis subtree, so the retargeter's walk
+    # never moves it and the floor keeps its authored height through every squat.
+    offsets[GROUND_BONE] = (0.0, 0.0, 0.0)
 
     parent_of = {b[0]: b[1] for b in BONES}
     parent_of.update({b[0]: b[1] for b in CLOTH_BONES})
+    parent_of[GROUND_BONE] = None
 
     nodes, index_of = [], {}
     nodes.append({"name": "Armature"})
@@ -706,12 +775,31 @@ def build_body(npz, textures, out_path):
         ibm.extend([1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, -x, -y, -z, 1.0])
     ibm_accessor = buf.add(np.array(ibm, np.float32), 5126, "MAT4", len(SKIN_JOINTS))
 
+    # The floor rides the body's mesh: a primitive, never a second entity, and every morph target is
+    # declared so gltfio sees one target count across the renderable.
+    floor_v, floor_n, floor_uv, floor_t, floor_j, floor_w, floor_i = build_floor()
+    floor_attributes = {
+        "POSITION": buf.add(floor_v, 5126, "VEC3", len(floor_v), 34962,
+                            floor_v.min(axis=0), floor_v.max(axis=0)),
+        "NORMAL": buf.add(floor_n, 5126, "VEC3", len(floor_n), 34962),
+        "TEXCOORD_0": buf.add(floor_uv, 5126, "VEC2", len(floor_uv), 34962),
+        "TANGENT": buf.add(floor_t, 5126, "VEC4", len(floor_t), 34962),
+        "JOINTS_0": buf.add(floor_j, 5121, "VEC4", len(floor_j), 34962),
+        "WEIGHTS_0": buf.add(floor_w, 5126, "VEC4", len(floor_w), 34962),
+    }
+    floor_indices = buf.add(floor_i, 5123, "SCALAR", floor_i.size, 34963)
+    floor_targets = []
+    for _ in range(len(morph_names)):
+        delta = np.zeros((len(floor_v), 3), np.float32)
+        floor_targets.append({"POSITION": buf.add(delta, 5126, "VEC3", len(floor_v), 34962,
+                                                 delta.min(axis=0), delta.max(axis=0))})
+
     while len(buf.data) % 4:
         buf.data.append(0)
 
     doc = {
         "asset": {"version": "2.0",
-                  "generator": "monk-fitness mpfb monk generator (MPFB2 base mesh, 52 rig joints + 10 cloth bones)",
+                  "generator": "monk-fitness mpfb monk generator (MPFB2 base mesh, 52 rig joints + 10 cloth bones + ground)",
                   "copyright": "MPFB2/MakeHuman CC0 base mesh and CC0 skin masks; generated for the Monk Fitness runtime."},
         "scene": 0,
         "scenes": [{"name": "Humanoid", "nodes": [0, mesh_node]}],
@@ -720,8 +808,12 @@ def build_body(npz, textures, out_path):
                    "inverseBindMatrices": ibm_accessor, "skeleton": by_name["Hips"]}],
         "meshes": [{"name": "HumanoidBody", "weights": [0.0] * len(morph_names),
                     "extras": {"targetNames": morph_names},
-                    "primitives": [{"attributes": attributes, "indices": indices,
-                                    "material": 0, "mode": 4, "targets": target_list}]}],
+                    "primitives": [
+                        {"attributes": attributes, "indices": indices,
+                         "material": 0, "mode": 4, "targets": target_list},
+                        {"attributes": floor_attributes, "indices": floor_indices,
+                         "material": 1, "mode": 4, "targets": floor_targets},
+                    ]}],
         "materials": [{
             "name": "Skin",
             "pbrMetallicRoughness": {
@@ -731,10 +823,17 @@ def build_body(npz, textures, out_path):
                 "roughnessFactor": 1.0,
             },
             "normalTexture": {"index": 1},
+        }, {
+            "name": "Ground",
+            "pbrMetallicRoughness": {
+                "baseColorTexture": {"index": 3},
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.92,
+            },
         }],
-        "textures": [{"sampler": 0, "source": i} for i in range(3)],
+        "textures": [{"sampler": 0, "source": i} for i in range(4)],
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}],
-        "images": [{"bufferView": image_accessors[i], "mimeType": "image/png"} for i in range(3)],
+        "images": [{"bufferView": image_accessors[i], "mimeType": "image/png"} for i in range(4)],
         "accessors": buf.accessors,
         "bufferViews": buf.views,
         "buffers": [{"byteLength": len(buf.data)}],
@@ -777,6 +876,7 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
 
     joint_index = {name: i for i, name in enumerate(SKIN_JOINTS)}
     merged = {"vertices": [], "normals": [], "faces": [], "uvs": [], "joints": [], "weights": []}
+    ranges = {}
     base = 0
     for name, (vertices, normals, faces, uvs) in robe_parts.items():
         joints, weights = robe_weights(name, vertices, joint_index)
@@ -786,6 +886,7 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
         merged["faces"].append(faces + base)
         merged["joints"].append(joints)
         merged["weights"].append(weights)
+        ranges[name] = [base, len(vertices)]
         base += len(vertices)
     garment = (np.concatenate(merged["vertices"]), np.concatenate(merged["normals"]),
                np.concatenate(merged["faces"]), np.concatenate(merged["uvs"]),
@@ -811,7 +912,7 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
                           deltas.min(axis=0), deltas.max(axis=0))
             garment_targets.append({"POSITION": acc})
         meshes.append({"name": name, "weights": [0.0] * len(morph_names),
-                       "extras": {"targetNames": morph_names},
+                       "extras": {"targetNames": morph_names, "parts": ranges},
                        "primitives": [{"attributes": attributes, "indices": indices,
                                        "material": 2, "mode": 4, "targets": garment_targets}]})
 
@@ -822,8 +923,10 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
     for name, parent, offset in CLOTH_BONES:
         base = offsets[parent]
         offsets[name] = (base[0] + offset[0], base[1] + offset[1], base[2] + offset[2])
+    offsets[GROUND_BONE] = (0.0, 0.0, 0.0)
     parent_of = {b[0]: b[1] for b in BONES}
     parent_of.update({b[0]: b[1] for b in CLOTH_BONES})
+    parent_of[GROUND_BONE] = None
 
     nodes = [{"name": "Armature"}]
     by_name = {}
@@ -913,23 +1016,26 @@ def main():
     albedo, normal_map, rough_gray, covered = build_skin_textures(npz, masks)
     iris = build_eye_texture()
     linen = build_linen_textures()
+    stone = build_stone_texture()
 
     robe = build_robe(npz)
 
     os.makedirs(args.out_dir, exist_ok=True)
     body_path = os.path.join(args.out_dir, "humanoid_monk.glb")
     appearance_path = os.path.join(args.out_dir, "appearance_monk.glb")
-    body_bytes, joint_count = build_body(npz, (albedo, normal_map, rough_gray), body_path)
+    body_bytes, joint_count = build_body(npz, (albedo, normal_map, rough_gray, stone), body_path)
     appearance_bytes = build_appearance(robe, (eyes_positions, eyes_normals, eyes_uv, eyes_joints,
                                                eyes_weights, eye_primitives),
                                         (linen[0], linen[1], linen[2], iris),
                                         [str(x) for x in npz["morph_names"]], npz, appearance_path)
 
     report = {
-        "body": {"bytes": body_bytes, "joints": joint_count},
+        "body": {"bytes": body_bytes, "joints": joint_count, "ground": GROUND_BONE,
+                 "floor_half_extent_m": FLOOR_HALF_EXTENT},
         "appearance": {"bytes": appearance_bytes,
                        "parts": {name: int(len(part[0])) for name, part in robe.items()}},
-        "textures": {"skin": int(albedo.nbytes), "linen": int(linen[0].nbytes)},
+        "textures": {"skin": int(albedo.nbytes), "linen": int(linen[0].nbytes),
+                     "stone": int(stone.nbytes)},
     }
     with open(args.report, "w") as handle:
         json.dump(report, handle, indent=1)

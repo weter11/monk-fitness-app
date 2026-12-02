@@ -25,7 +25,15 @@ enum class CharacterPreset(
      * They ride the same skin as the body so the wardrobe shares one palette upload; a body that
      * declares none is a body whose garment cannot swing.
      */
-    val clothBones: Int = 0
+    val clothBones: Int = 0,
+    /**
+     * Whether the asset also carries the stationary floor root the ground quad rides.
+     *
+     * The floor is a primitive of the body's own skinned renderable, and the root is outside the
+     * pelvis subtree so a squat cannot move it: one more entity beside the figure is what faults this
+     * driver's render pass, while one more primitive costs a draw range.
+     */
+    val groundAnchored: Boolean = false
 ) {
     MALE_ATHLETIC(
         id = "male_athletic",
@@ -56,11 +64,15 @@ enum class CharacterPreset(
         superficialAssetPath = "characters/muscles_sup.glb",
         deepAssetPath = "characters/muscles_deep.glb",
         appearanceAssetPath = "characters/appearance_monk.glb",
-        clothBones = 10
+        clothBones = 10,
+        groundAnchored = true
     );
 
-    /** Every joint the asset carries: the 52 the pose drives, then the cloth bones the springs drive. */
-    val jointCount: Int get() = BASE_JOINTS + clothBones
+    /** Every joint the asset carries: the 52 the pose drives, then the cloth and floor roots. */
+    val jointCount: Int get() = BASE_JOINTS + appendedBones
+
+    /** Bones past the shared rig: the cloth chains, then the stationary floor root when it has one. */
+    val appendedBones: Int get() = clothBones + if (groundAnchored) 1 else 0
 
     /** The GLB that skins [layer] for this preset: each partition is exported under the 255-bone limit. */
     fun muscleAssetPath(layer: MuscleLayer): String = when (layer) {
