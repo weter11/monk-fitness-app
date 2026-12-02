@@ -661,10 +661,60 @@ def build_armature(ours_pos, report):
     return obj
 
 
-def build_mesh(co, faces, W, arm_obj):
+def split_by_uv(mesh, co, faces, W, uv):
+    """Rebuild the surface with one vertex per UV corner, so a chart seam stays a seam.
+
+    Averaging a seam vertex's two UVs tears the texture across the head: the atlas' frame and the
+    face's do not meet, and every feature painted near the seam smears. Duplicating the vertex at the
+    seam costs vertices and changes nothing about the surface — the copies sit on the same point.
+    """
+    if uv is None:
+        return co, faces, W, None
+    layer = mesh.uv_layers.active
+    corners = {}
+    out_co, out_uv, out_w, out_faces = [], [], [], []
+    for poly in mesh.polygons:
+        face_verts = []
+        for loop_index in poly.loop_indices:
+            source = mesh.loops[loop_index].vertex_index
+            u, v = layer.data[loop_index].uv
+            key = (source, round(u, 5), round(v, 5))
+            index = corners.get(key)
+            if index is None:
+                index = len(out_co)
+                corners[key] = index
+                out_co.append(co[source])
+                out_uv.append((u, v))
+                out_w.append(W[source])
+            face_verts.append(index)
+        out_faces.append(face_verts)
+    return np.array(out_co), out_faces, np.array(out_w), np.array(out_uv)
+
+
+def vertex_uvs(mesh):
+    """Per-vertex UV, averaged over the loops that share the vertex, or None without a UV layer."""
+    layer = mesh.uv_layers.active
+    if layer is None:
+        return None
+    total = np.zeros((len(mesh.vertices), 2))
+    count = np.zeros(len(mesh.vertices))
+    for loop in mesh.loops:
+        index = loop.vertex_index
+        total[index] += np.array(layer.data[loop.index].uv)
+        count[index] += 1.0
+    count[count == 0] = 1.0
+    return total / count[:, None]
+
+
+def build_mesh(co, faces, W, arm_obj, uv=None):
     mesh = bpy.data.meshes.new("HumanoidBody")
     mesh.from_pydata([tuple(v) for v in co], [], faces)
     mesh.update()
+    if uv is not None:
+        layer = mesh.uv_layers.new(name="UVMap")
+        for loop in mesh.loops:
+            u, v = uv[loop.vertex_index]
+            layer.data[loop.index].uv = (u, v)
     obj = bpy.data.objects.new("HumanoidBody", mesh)
     bpy.context.collection.objects.link(obj)
     for j, name in enumerate(OUR_BONES):
@@ -869,6 +919,9 @@ def main():
     W, unmapped = weights_into_our_bones(human, compact_of)
     report["unmapped_source_bones"] = dict(unmapped)
 
+    uv_orig = vertex_uvs(mesh)
+    uv_body = uv_orig[step1] if uv_orig is not None else None
+
     ours_pos = joint_positions()
     W, adopted = grow_unweighted(W, co_body, ours_pos)
     report["vertices_bound_to_nearest_joint"] = adopted
@@ -908,7 +961,7 @@ def main():
                         for k, n in enumerate(names)]
 
     arm_obj = build_armature(ours_pos, report)
-    obj = build_mesh(warped, faces, W, arm_obj)
+    obj = build_mesh(warped, faces, W, arm_obj, uv_body)
     report["pre_subdiv"] = surface_stats(warped, faces)
     report["subdivided_faces"] = subdivide_to_budget(obj, args.subdiv_z)
 

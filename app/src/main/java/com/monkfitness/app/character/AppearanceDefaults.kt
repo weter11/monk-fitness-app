@@ -24,15 +24,34 @@ object AppearanceDefaults {
 
     val APPAREL: ApparelSet = ApparelSet.COMPRESSION_SET
 
-    /** The haircut cut for [preset]: a short crop on the male skin, a high ponytail on the female one. */
+    /**
+     * The haircut cut for [preset]: a short crop on the male skin, a high ponytail on the female one,
+     * and none at all on the monk — his head is shaved, and a scalp texel is what proves it.
+     */
     fun hairFor(preset: CharacterPreset): HairStyle = when (preset) {
         CharacterPreset.MALE_ATHLETIC -> HairStyle.SHORT_CROP
         CharacterPreset.FEMALE_ATHLETIC -> HairStyle.HIGH_PONYTAIL
+        CharacterPreset.MONK -> HairStyle.NONE
     }
 
-    /** The complete look [preset] wears when nothing has been chosen: hair, tone and sportswear. */
+    /** The garment set cut for [preset]: sportswear on the athletes, the training robe on the monk. */
+    fun apparelFor(preset: CharacterPreset): ApparelSet = when (preset) {
+        CharacterPreset.MONK -> ApparelSet.SHAOLIN_ROBE
+        else -> APPAREL
+    }
+
+    /**
+     * The skin tone [preset] starts on. The monk's body ships with its own baked skin maps, so
+     * `NATIVE` is the only tone that draws them — a flat preset colour would paint over the texture.
+     */
+    fun toneFor(preset: CharacterPreset): SkinTone = when (preset) {
+        CharacterPreset.MONK -> SkinTone.NATIVE
+        else -> SKIN_TONE
+    }
+
+    /** The complete look [preset] wears when nothing has been chosen: hair, tone and clothing. */
     fun forPreset(preset: CharacterPreset): Appearance =
-        Appearance(hairFor(preset), HAIR_COLOR, APPAREL, SKIN_TONE)
+        Appearance(hairFor(preset), HAIR_COLOR, apparelFor(preset), toneFor(preset))
 
     /**
      * The look a body switch produces: the new body's own haircut unless the user picked one, and
