@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import com.google.android.filament.Engine
 import com.google.android.filament.Filament
 import com.google.android.filament.gltfio.Gltfio
@@ -145,13 +146,24 @@ class BackendSelector<T>(private val create: (Engine.Backend) -> Creation<T>) {
 
 object FilamentEngines {
 
-    /** Creates the engine for [request]; a rejected backend throws and the selector falls back. */
-    fun create(request: BackendRequest): BackendSelection<Engine> =
-        BackendSelector { backend ->
+    /**
+     * Creates the engine for [request] and records what it is drawing through. The reading is taken
+     * after `Engine.create` because that is the only point at which the backend is a fact: the
+     * request says what was asked for, the engine says what answered.
+     */
+    fun create(request: BackendRequest, context: Context): BackendSelection<Engine> {
+        val selection = BackendSelector { backend ->
             Filament.init()
             // gltfio ships its own JNI library; Filament.init() does not load it, and the first
             // UbershaderProvider call throws UnsatisfiedLinkError without it.
             Gltfio.init()
             Creation(Engine.create(backend))
         }.select(request)
+        DriverRuntime.record(GraphicsProbe.read(context))
+        Log.i(
+            "CharacterDriver",
+            "engine backend=${selection.value?.backend} ${DriverRuntime.telemetry()}"
+        )
+        return selection
+    }
 }

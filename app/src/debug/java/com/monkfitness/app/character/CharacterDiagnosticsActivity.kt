@@ -65,6 +65,8 @@ class CharacterDiagnosticsActivity : ComponentActivity() {
         val requested = intent.getStringExtra(EXTRA_BACKEND)
             ?.let { name -> BackendRequest.entries.firstOrNull { it.name == name } }
             ?: BackendPolicy.production
+        RoomProbe.enabled =
+            intent.getStringExtra(EXTRA_ROOM)?.toBoolean() ?: RoomProbe.enabled
         command.value = DebugCommand.parse(intent, 0)
         setContent {
             MaterialTheme {
@@ -81,6 +83,7 @@ class CharacterDiagnosticsActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_BACKEND = "backend"
+        const val EXTRA_ROOM = "room"
 
         fun intent(context: Context, request: BackendRequest): Intent =
             Intent(context, CharacterDiagnosticsActivity::class.java)
@@ -232,6 +235,8 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             "environment" -> CharacterEnvironment.of(instruction.instance.orEmpty()) != null
             "sequence" -> true
             "presetSequence" -> true
+            "room" -> true
+            "muscles" -> true
             "meshes", "tubes", "pause", "resume", "step", "overlay" -> true
             else -> false
         }
@@ -252,6 +257,16 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
                 ?.let { target.layers.toggleLayer(CharacterLayerId.of(it)) }
             "sequence" -> runSequence(target, instruction.instance)
             "presetSequence" -> runPresetSequence(target, instruction.instance)
+            // The room only joins the scene at session build, so the switch is applied by a rebuild.
+            "room" -> {
+                RoomProbe.enabled = !instruction.instance.equals("off", ignoreCase = true)
+                activity?.recreate()
+            }
+            // The viewport's own X-ray switch: both partitions plus their sculpted meshes, which is
+            // the state `skin=xray` telemetry reports, so a run enters it the same way a user does.
+            "muscles" -> target.layers.setMusclesVisible(
+                !instruction.instance.equals("off", ignoreCase = true)
+            )
             "meshes" -> target.layers.toggleMeshes()
             "tubes" -> target.layers.toggleTubes()
             "overlay" -> overlay = !overlay
@@ -344,8 +359,10 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
                     Text("Recreate activity", fontSize = 12.sp)
                 }
                 Button(onClick = {
-                    activity?.startActivity(CharacterDiagnosticsActivity.intent(activity, request))
-                    activity?.finish()
+                    if (activity != null) {
+                        activity.startActivity(CharacterDiagnosticsActivity.intent(activity, request))
+                        activity.finish()
+                    }
                 }) {
                     Text("Rebuild engine", fontSize = 12.sp)
                 }
@@ -357,6 +374,7 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
 private fun CharacterDiagnostics.describe(request: BackendRequest): String = buildString {
     append("requested ").append(request.label)
     append(" → active ").append(backendToken)
+    append(" · ").append(DriverRuntime.summary())
     if (attempts.size > 1) {
         append(" (fallback: ")
         attempts.dropLast(1).forEach { append(it.backend).append(" failed: ").append(it.failure).append("; ") }
@@ -398,6 +416,9 @@ private fun CharacterDiagnostics.describe(request: BackendRequest): String = bui
 /** One machine-readable line per poll: the readings a device run transcribes into the record. */
 private fun CharacterDiagnostics.telemetry(): String = buildString {
     append("backend=").append(backendToken)
+    // What the engine is drawing through, read back after Engine.create: the backend, the GPU and
+    // the Vulkan version are the facts a comparison would have to be filed under.
+    append(' ').append(DriverRuntime.telemetry())
     append(" preset=").append(preset)
     append(" morph=").append(morphology)
     append(" skin=").append(skinMode).append(if (skinError == null) "" else "(refused)")

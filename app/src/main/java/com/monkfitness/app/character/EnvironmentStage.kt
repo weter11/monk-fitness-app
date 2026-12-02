@@ -24,7 +24,7 @@ import java.nio.ByteOrder
  * its own sky, for all three presets at once.
  *
  * Every preset is built once, at load, and a location change costs one light write per light, one
- * `scene.indirectLight` assignment, one clear colour, one lens — and, when [DRAWS_ROOM] is on, one
+ * `scene.indirectLight` assignment, one clear colour, one lens — and, when [RoomProbe.DRAWS_ROOM] is on, one
  * `scene.addEntity`/`remove` per part. Nothing here is skinned: the parts are rigid static geometry, so
  * the live skinned renderable count the Adreno 735 cares about is unchanged, and there is no per-frame
  * upload path to write into at all.
@@ -32,7 +32,9 @@ import java.nio.ByteOrder
 internal class EnvironmentStage(
     private val engine: Engine,
     private val scene: Scene,
-    private val renderer: Renderer
+    private val renderer: Renderer,
+    /** Whether the generated parts join the scene; see [RoomProbe]. */
+    private val drawsRoom: Boolean = RoomProbe.enabled
 ) : EnvironmentTarget {
 
     private class BuiltPart(
@@ -320,7 +322,7 @@ internal class EnvironmentStage(
     }
 
     private fun enter(environment: CharacterEnvironment) {
-        if (!DRAWS_ROOM) return
+        if (!drawsRoom) return
         val next = built[environment] ?: return
         for (part in next.parts) setShown(part, true)
     }
@@ -455,14 +457,6 @@ internal class EnvironmentStage(
         /** A bounding box with a zero extent is a hard precondition, so a flat pane keeps a sliver. */
         const val MIN_HALF_EXTENT = 1e-3f
 
-        /**
-         * Whether the generated parts join the scene. Off because the render pass faults on this
-         * handset as soon as one of them shares a frame with the body — one triangle of a part is
-         * enough — whatever the material, the stream binding, culling or the shadow flags. The
-         * geometry, its build and its tests ship; drawing it waits on a driver that survives it.
-         */
-        const val DRAWS_ROOM = false
-
         fun floatBytes(values: FloatArray): ByteArray {
             val buffer = ByteBuffer.allocate(values.size * 4).order(ByteOrder.nativeOrder())
             buffer.asFloatBuffer().put(values)
@@ -502,4 +496,24 @@ internal class EnvironmentStage(
         fun direct(bytes: ByteArray): ByteBuffer =
             ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).put(bytes).apply { rewind() }
     }
+}
+
+/**
+ * The diagnostic-only switch behind the static-renderable probe.
+ *
+ * Off is the shipped behaviour, and the reason it was off is now only partly true. The flag was
+ * recorded as "the render pass faults on this handset as soon as one generated part shares a frame
+ * with the body". A device run on the current build put the generated location geometry in the scene
+ * beside the skinned body — up to six skinned renderables, `parts=10` — and ran 2,900 frames with zero
+ * faults, zero tombstones and no `nRender` in logcat, on the proprietary Adreno driver
+ * (`docs/qa/turnip-driver-benchmark.md` §5).
+ *
+ * It stays off until that is tested through the workout viewport and not only the diagnostics host:
+ * the probe ran the diagnostics host with a framed camera, which is not the same scene load.
+ */
+object RoomProbe {
+
+    const val DRAWS_ROOM = false
+
+    @Volatile var enabled: Boolean = DRAWS_ROOM
 }
