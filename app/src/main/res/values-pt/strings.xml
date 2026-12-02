@@ -1274,6 +1274,8 @@
     <string name="character_debug_preset_female">mulher</string>
     <string name="character_fullscreen_enter">Ecrã inteiro</string>
     <string name="character_fullscreen_exit">Sair do ecrã inteiro</string>
+    <string name="character_hud_hide">Ocultar controlos</string>
+    <string name="character_hud_show">Mostrar controlos</string>
     <string name="character_debug_morph_mass">massa</string>
     <string name="character_debug_morph_fat">gordura</string>
     <string name="character_debug_morph_build">porte</string>

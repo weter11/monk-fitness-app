@@ -1274,6 +1274,8 @@
     <string name="character_debug_preset_female">жена</string>
     <string name="character_fullscreen_enter">Цял екран</string>
     <string name="character_fullscreen_exit">Изход от цял екран</string>
+    <string name="character_hud_hide">Скрий контролите</string>
+    <string name="character_hud_show">Покажи контролите</string>
     <string name="character_debug_morph_mass">маса</string>
     <string name="character_debug_morph_fat">мазнина</string>
     <string name="character_debug_morph_build">телосложение</string>

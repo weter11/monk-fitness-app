@@ -97,20 +97,24 @@ internal fun CharacterControlStrip(
             }
             StripChip(if (paused) "play" else "pause", selected = paused, onClick = onTogglePause)
         }
-        if (!open) return@Column
-
+        // The body is one tap away on every layout: it is the first thing a viewer changes, and a
+        // chip behind the fold meant the monk could only be reached with two taps or a debug intent.
         ChipRow {
             CharacterPreset.entries.forEach { candidate ->
                 StripChip(candidate.label, candidate == preset) { onPreset(candidate) }
             }
+        }
+        if (!open) return@Column
+
+        ChipRow {
             CameraPreset.entries.forEach { candidate ->
                 StripChip(candidate.id, candidate == camera) { onCamera(candidate) }
             }
-        }
-        ChipRow {
             CharacterEnvironment.entries.forEach { candidate ->
                 StripChip(candidate.id, candidate == environment) { onEnvironment(candidate) }
             }
+        }
+        ChipRow {
             HairStyle.entries.forEach { style ->
                 StripChip(style.id, style == appearance.hairStyle) { onHairStyle(style) }
             }

@@ -1267,6 +1267,8 @@
     <string name="character_debug_preset_female">женский</string>
     <string name="character_fullscreen_enter">Полный экран</string>
     <string name="character_fullscreen_exit">Выйти из полноэкранного режима</string>
+    <string name="character_hud_hide">Скрыть элементы управления</string>
+    <string name="character_hud_show">Показать элементы управления</string>
     <string name="character_debug_morph_mass">масса</string>
     <string name="character_debug_morph_fat">жир</string>
     <string name="character_debug_morph_build">телосложение</string>

@@ -176,6 +176,9 @@ fun CharacterStage(
     var activeEnvironment by remember { mutableStateOf(environment) }
     var activeCamera by remember { mutableStateOf(CameraPreset.DEFAULT) }
     var paused by remember { mutableStateOf(false) }
+    // The viewport can be cleared for inspection: the strip and the debug readout both fold away, and
+    // one corner button brings them back, so a device build shows the body without a panel over it.
+    var hudVisible by remember { mutableStateOf(true) }
     // The card folds its secondary controls away so the body is not covered; fullscreen opens them.
     val controlsState = remember { CharacterControlsState(expanded = fullscreen) }
 
@@ -285,7 +288,7 @@ fun CharacterStage(
                         }
                     }
             )
-            if (debugLayers && CharacterFeature.isEnabled) {
+            if (debugLayers && CharacterFeature.isEnabled && hudVisible) {
                 // The stage itself is full-bleed, so the readout owns the status bar inset it sits under.
                 MuscleDebugOverlay(
                     session = session,
@@ -305,7 +308,7 @@ fun CharacterStage(
                         .statusBarsPadding()
                 )
             }
-            if (controls) {
+            if (controls && hudVisible) {
                 // Mounted with the viewport and not with the debug flag: a device build has to be
                 // able to dress the figure and move the room without the diagnostics host.
                 CharacterControlStrip(
@@ -349,6 +352,16 @@ fun CharacterStage(
                         .padding(8.dp)
                 )
             }
+            // Below the fullscreen target when both exist, so neither hides the other; the last
+            // control on screen once the strip and the readout have folded away.
+            HudToggle(
+                visible = hudVisible,
+                onToggle = { hudVisible = !hudVisible },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = if (onToggleFullscreen != null) 60.dp else 8.dp, end = 8.dp)
+            )
         }
     }
 }
@@ -712,6 +725,31 @@ private fun rememberCharacterAttachment(
         }
     }
     return attachment
+}
+
+/** The HUD's own corner target: folds the strip and the readout away, and brings them back. */
+@Composable
+private fun HudToggle(
+    visible: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val label = stringResource(if (visible) R.string.character_hud_hide else R.string.character_hud_show)
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(Color(0xB30B0F14))
+            .clickable(onClickLabel = label) { onToggle() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(if (visible) R.drawable.ic_hud_visible else R.drawable.ic_hud_hidden),
+            contentDescription = label,
+            tint = Color(0xFFE6EDF5),
+            modifier = Modifier.size(24.dp)
+        )
+    }
 }
 
 /** The stage's own expand/collapse target: one 48 dp button, in both layouts, in the same corner. */
