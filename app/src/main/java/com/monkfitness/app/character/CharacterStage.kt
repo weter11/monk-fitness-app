@@ -407,6 +407,7 @@ private fun MuscleDebugOverlay(
                                 when (candidate) {
                                     CharacterPreset.MALE_ATHLETIC -> R.string.character_debug_preset_male
                                     CharacterPreset.FEMALE_ATHLETIC -> R.string.character_debug_preset_female
+                                    CharacterPreset.MONK -> R.string.character_debug_preset_monk
                                 }
                             ),
                             fontSize = 11.sp

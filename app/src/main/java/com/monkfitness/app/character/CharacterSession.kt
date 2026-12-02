@@ -395,13 +395,22 @@ class CharacterSession(
     }
 
     /**
-     * Installs or removes the rig's spring chains. Chains are the debug host's anatomy lesson: a
-     * shipped body declares none, so this is a no-op outside a device session.
+     * Installs the rig's spring chains: the ones the preset's own cloth declares, plus the debug
+     * host's finger chains when it asks for them.
+     *
+     * A shipped rig that declares cloth chains gets them in production — the secondary pass is not a
+     * debug-only layer, and a robe whose hem cannot move is a static skirt.
      */
-    private fun applySecondary(body: RigBody?) {
+    private fun applySecondary(body: RigBody?, target: CharacterPreset = preset) {
         val mapper = body?.retargeter ?: return
         val rig = body.rig ?: return
-        mapper.springs = if (secondaryDemo) SpringBoneSolver(rig, SpringChains.digits(rig)) else null
+        // The preset is passed in, not read from the field: a body is built before the session adopts
+        // it, so the field still names the body being replaced when the chains are installed.
+        val declared = SpringChains.forPreset(target, rig)
+        val chains = if (secondaryDemo) declared + SpringChains.digits(rig) else declared
+        mapper.springs = if (chains.isEmpty()) null else SpringBoneSolver(rig, chains)
+        mapper.springCapsules = if (chains.isEmpty()) null else
+            SpringCapsules(rig, BodyCapsuleSet.forPreset(target))
     }
 
     /** Re-derives the camera for the surface it is drawing on; a zero size is not a frame yet. */
@@ -486,6 +495,14 @@ class CharacterSession(
         environmentError = stage.prepareLights()
 
         view.setShadowType(View.ShadowType.PCF)
+        // Grounded shadows: the key light is the caster, the drawn floor the receiver. Enabled here
+        // rather than per location, because a view that never turns shadowing on draws every frame as
+        // if the figure were floating.
+        view.setShadowingEnabled(true)
+        view.setSoftShadowOptions(View.SoftShadowOptions().apply {
+            penumbraScale = 2.0f
+            penumbraRatioScale = 1.6f
+        })
         view.setAntiAliasing(View.AntiAliasing.FXAA)
         // A view with no scene draws nothing at all: the surface keeps its default black and even
         // the clear colour never lands.
@@ -964,7 +981,7 @@ class CharacterSession(
                     rig, boneByJoint, BoneMap.basis, definition, biomechanics
                 )
                 retargeter = mapper
-                applySecondary(this@RigBody)
+                applySecondary(this@RigBody, preset)
 
                 val instance = loaded.instance
                 jointCount = if (instance.skinCount > 0) instance.getJointCountAt(0) else 0
@@ -979,6 +996,10 @@ class CharacterSession(
                 skinnedRenderables = loaded.renderableEntities
                     .filter { loaded.getName(it) in skinnedNames }.toIntArray()
                 if (skinnedRenderables.isEmpty()) return "$assetPath has no skinned renderable"
+                // The figure is what casts onto the terrace; the room's own parts never cast.
+                for (entity in skinnedRenderables) {
+                    engine.renderableManager.setCastShadows(entity, true)
+                }
 
                 morphTargetsByRenderable = skinnedRenderables.associateWith { entity ->
                     loaded.getMorphTargetNames(entity)?.size ?: 0

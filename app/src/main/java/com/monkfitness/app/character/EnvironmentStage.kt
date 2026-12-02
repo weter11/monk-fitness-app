@@ -193,6 +193,10 @@ internal class EnvironmentStage(
         part: EnvironmentPart,
         provider: UbershaderProvider
     ): BuiltPart {
+        // The floor is the only part a drawn location leaves under the figure, and the only one that
+        // has to catch the figure's shadow.
+        // Shadow catcher for the one part a location leaves under the figure.
+        val receivesShadow = part.name == environment.floorPart && RoomProbe.enabled
         val instance = when (part.surface) {
             EnvironmentSurface.GLOW -> glow ?: throw IllegalStateException("no glow material")
             EnvironmentSurface.LIT -> {
@@ -278,8 +282,9 @@ internal class EnvironmentStage(
             // faults inside the render pass.
             .culling(false)
             .castShadows(false)
-            // The room neither casts nor receives a shadow; the figure's own material keeps its own.
-            .receiveShadows(false)
+            // A drawn floor is the shadow catcher: it is the only part in the scene that a grounded
+            // figure has to land on, and a room that receives nothing hides the contact.
+            .receiveShadows(receivesShadow)
             .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vertexBuffer, indexBuffer, 0, part.indices.size)
             .material(0, instance)
             .build(engine, entity)
@@ -322,9 +327,16 @@ internal class EnvironmentStage(
     }
 
     private fun enter(environment: CharacterEnvironment) {
-        if (!drawsRoom) return
         val next = built[environment] ?: return
-        for (part in next.parts) setShown(part, true)
+        if (!drawsRoom && !environment.drawsFloor) return
+        for (part in next.parts) {
+            // A location that draws its floor alone keeps the walls out of the scene entirely: the
+            // probe's own limit is what the render pass tolerates, not what the room would like.
+            // The terrace deck is the probe's: with the monk's five skinned renderables in the frame,
+            // a generated static part faults the render pass on this driver (see docs/qa/stage6b).
+            val show = drawsRoom || (RoomProbe.enabled && part.name == environment.floorPart)
+            setShown(part, show)
+        }
     }
 
     /**

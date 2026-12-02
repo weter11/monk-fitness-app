@@ -1269,6 +1269,8 @@
     <string name="character_debug_highlight_auto">auto</string>
     <string name="character_debug_highlight_manual">manual</string>
     <string name="character_debug_preset_male">homem</string>
+
+    <string name="character_debug_preset_monk">monge</string>
     <string name="character_debug_preset_female">mulher</string>
     <string name="character_fullscreen_enter">Ecrã inteiro</string>
     <string name="character_fullscreen_exit">Sair do ecrã inteiro</string>

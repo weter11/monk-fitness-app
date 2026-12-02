@@ -58,6 +58,9 @@ internal class AppearanceStage(
     private val uploads = ArrayList<Any>(32)
 
     private var apparelOpaque: MaterialInstance? = null
+
+    /** The uploaded linen and iris maps; owned here so the stage's teardown frees them. */
+    private var textures: CharacterTextures? = null
     private var eyeInstances: List<MaterialInstance> = emptyList()
 
     private var prepared = false
@@ -150,20 +153,31 @@ internal class AppearanceStage(
             hairInstances[color] = instance
         }
 
-        val opaque = materialProvider.createMaterialInstance(apparelKey(), intArrayOf(0, 0), "apparel", null)
-            ?: throw IllegalStateException("the provider has no material for the garment")
-        opaque.setParameter(BASE_COLOR, APPAREL_RED, APPAREL_GREEN, APPAREL_BLUE, 1f)
+        val textureStore = CharacterTextures(engine)
+        textures = textureStore
+        val apparelSlots = asset.textures[APPAREL_MATERIAL] ?: MaterialTextureIndices()
+        val opaque = materialProvider.createMaterialInstance(
+            apparelKey(apparelSlots), intArrayOf(0, 0), "apparel", null
+        ) ?: throw IllegalStateException("the provider has no material for the garment")
+        // A map multiplies the factor, so a textured garment draws with a white factor and lets the
+        // linen's own colour through; the flat colour is the fallback when the asset ships none.
+        if (apparelSlots.baseColor >= 0) opaque.setParameter(BASE_COLOR, 1f, 1f, 1f, 1f)
+        else opaque.setParameter(BASE_COLOR, APPAREL_RED, APPAREL_GREEN, APPAREL_BLUE, 1f)
         opaque.setParameter(METALLIC, APPAREL_METALLIC)
         opaque.setParameter(ROUGHNESS, APPAREL_ROUGHNESS)
         setSheen(opaque, APPAREL_SHEEN_RED, APPAREL_SHEEN_GREEN, APPAREL_SHEEN_BLUE, APPAREL_SHEEN_ROUGHNESS)
+        bindSlots(opaque, apparelSlots, textureStore)
         ownedInstances += opaque
         apparelOpaque = opaque
 
-        val sclera = materialProvider.createMaterialInstance(eyeKey(clearCoat = false), intArrayOf(0, 0), "eye", null)
-            ?: throw IllegalStateException("the provider has no material for the eye")
+        val eyeSlots = asset.textures[EYE_MATERIAL] ?: MaterialTextureIndices()
+        val sclera = materialProvider.createMaterialInstance(
+            eyeKey(clearCoat = false, texture = eyeSlots.baseColor >= 0), intArrayOf(0, 0), "eye", null
+        ) ?: throw IllegalStateException("the provider has no material for the eye")
         sclera.setParameter(BASE_COLOR, 1f, 1f, 1f, 1f)
         sclera.setParameter(METALLIC, 0f)
         sclera.setParameter(ROUGHNESS, SCLERA_ROUGHNESS)
+        bindSlots(sclera, eyeSlots, textureStore)
         ownedInstances += sclera
         val cornea = corneaInstance(materialProvider)
         ownedInstances += cornea
@@ -554,6 +568,8 @@ internal class AppearanceStage(
         skinningBuffers.clear()
         for (instance in ownedInstances) engine.destroyMaterialInstance(instance)
         ownedInstances.clear()
+        textures?.destroy()
+        textures = null
         hairInstances.clear()
         eyeInstances = emptyList()
         apparelOpaque = null
@@ -565,16 +581,56 @@ internal class AppearanceStage(
         hasSheen = sheen
     }
 
-    private fun apparelKey(): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
-        hasVertexColors = false
-        doubleSided = true
-        hasSheen = true
-    }
+    private fun apparelKey(slots: MaterialTextureIndices = MaterialTextureIndices()): MaterialProvider.MaterialKey =
+        MaterialProvider.MaterialKey().apply {
+            hasVertexColors = false
+            doubleSided = true
+            hasSheen = true
+            if (slots.baseColor >= 0) {
+                hasBaseColorTexture = true
+                baseColorUV = 0
+            }
+            if (slots.normal >= 0) {
+                hasNormalTexture = true
+                normalUV = 0
+            }
+            if (slots.metallicRoughness >= 0) {
+                hasMetallicRoughnessTexture = true
+                metallicRoughnessUV = 0
+            }
+        }
 
-    private fun eyeKey(clearCoat: Boolean): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
-        hasVertexColors = true
-        doubleSided = false
-        hasClearCoat = clearCoat
+    private fun eyeKey(clearCoat: Boolean, texture: Boolean = false): MaterialProvider.MaterialKey =
+        MaterialProvider.MaterialKey().apply {
+            hasVertexColors = true
+            doubleSided = false
+            hasClearCoat = clearCoat
+            if (texture) {
+                hasBaseColorTexture = true
+                baseColorUV = 0
+            }
+        }
+
+    /**
+     * Uploads and binds the maps [slots] names. A map that fails to decode is a fallback, not a
+     * failure: the garment keeps its flat colour and the readout says which slot degraded.
+     */
+    private fun bindSlots(instance: MaterialInstance, slots: MaterialTextureIndices, store: CharacterTextures) {
+        if (!slots.any) return
+        val bindings = arrayOf(
+            Triple("baseColorMap", slots.baseColor, true),
+            Triple("normalMap", slots.normal, false),
+            Triple("metallicRoughnessMap", slots.metallicRoughness, false)
+        )
+        for ((name, image, srgb) in bindings) {
+            if (image < 0 || image >= asset.images.size) continue
+            try {
+                val decoded = CharacterImage.decode(asset.images[image])
+                if (!store.bind(instance, name, store.upload(decoded, srgb))) degraded += name
+            } catch (error: Throwable) {
+                degraded += name
+            }
+        }
     }
 
     private class Stream(

@@ -38,7 +38,14 @@ enum class CharacterEnvironment(
     val fill: EnvironmentLight,
     val rim: EnvironmentLight,
     val sky: EnvironmentSky,
-    val exposure: EnvironmentExposure
+    val exposure: EnvironmentExposure,
+    /**
+     * The part of this location that is drawn on its own, or null for a location that draws nothing.
+     *
+     * Only the floor, never the walls: the deck is the one place where a shadow on the ground is what
+     * makes a jump read as landing, and it is also the one room whose floor is a single part.
+     */
+    val floorPart: String? = null
 ) {
 
     /** Clean neutral cyc: high-key and soft, so nothing in the room competes with an X-ray inspection. */
@@ -83,7 +90,8 @@ enum class CharacterEnvironment(
             groundRed = 0.20f, groundGreen = 0.22f, groundBlue = 0.17f,
             lux = 30_000f
         ),
-        exposure = EnvironmentExposure(aperture = 16f, shutterSpeed = 1f / 160f, sensitivity = 100f)
+        exposure = EnvironmentExposure(aperture = 16f, shutterSpeed = 1f / 160f, sensitivity = 100f),
+        floorPart = "Deck"
     ),
 
     /**
@@ -103,6 +111,9 @@ enum class CharacterEnvironment(
         ),
         exposure = EnvironmentExposure(aperture = 16f, shutterSpeed = 1f / 200f, sensitivity = 100f)
     );
+
+    /** Whether this location leaves its floor under the figure. */
+    val drawsFloor: Boolean get() = floorPart != null
 
     /** The horizon the sky fades to and the colour a view clears to beyond the geometry. */
     val horizonRed: Float get() = sky.horizonRed
