@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a continuous anatomical body from the MPFB2 base mesh, bound to Monk's 34-bone rig.
+"""Generate a continuous anatomical body from the MPFB2 base mesh, bound to Monk's 52-bone rig.
 
 Run headless,
     blender --background --factory-startup --python scripts/character/mpfb/generate_body.py -- \
@@ -53,6 +53,15 @@ BONES = [
     ('LeftHandMiddle', 'LeftHand', (0.0040426, -0.0505319, 0.0)),
     ('LeftHandRing', 'LeftHand', (-0.0040426, -0.0485106, 0.0)),
     ('LeftHandPinky', 'LeftHand', (-0.0121277, -0.0444681, 0.0)),
+    ('LeftHandThumb2', 'LeftHandThumb', (-0.07077, 0.00612, 0.08231)),
+    ('LeftHandIndex2', 'LeftHandIndex', (-0.02433, -0.02534, 0.0841)),
+    ('LeftHandIndex3', 'LeftHandIndex2', (-0.01383, -0.02159, 3e-05)),
+    ('LeftHandMiddle2', 'LeftHandMiddle', (-0.00561, -0.03311, 0.04861)),
+    ('LeftHandMiddle3', 'LeftHandMiddle2', (-0.01383, -0.02642, -0.00426)),
+    ('LeftHandRing2', 'LeftHandRing', (0.0137, -0.02561, 0.02369)),
+    ('LeftHandRing3', 'LeftHandRing2', (-0.01092, -0.02389, -0.00757)),
+    ('LeftHandPinky2', 'LeftHandPinky', (0.02468, -0.01041, 0.00232)),
+    ('LeftHandPinky3', 'LeftHandPinky2', (-0.0079, -0.01346, -0.00719)),
     ('RightShoulder', 'Chest', (0.0, 0.0, 0.0)),
     ('RightScapula', 'RightShoulder', (0.0, 0.0, 0.0)),
     ('RightArm', 'RightScapula', (-0.1859574, 0.0, 0.0)),
@@ -63,6 +72,15 @@ BONES = [
     ('RightHandMiddle', 'RightHand', (0.0040426, -0.0505319, 0.0)),
     ('RightHandRing', 'RightHand', (-0.0040426, -0.0485106, 0.0)),
     ('RightHandPinky', 'RightHand', (-0.0121277, -0.0444681, 0.0)),
+    ('RightHandThumb2', 'RightHandThumb', (0.03034, 0.00612, 0.08231)),
+    ('RightHandIndex2', 'RightHandIndex', (7e-05, -0.02534, 0.0841)),
+    ('RightHandIndex3', 'RightHandIndex2', (0.01383, -0.02159, 3e-05)),
+    ('RightHandMiddle2', 'RightHandMiddle', (-0.00248, -0.03311, 0.04861)),
+    ('RightHandMiddle3', 'RightHandMiddle2', (0.01383, -0.02642, -0.00426)),
+    ('RightHandRing2', 'RightHandRing', (-0.00561, -0.02561, 0.02369)),
+    ('RightHandRing3', 'RightHandRing2', (0.01092, -0.02389, -0.00757)),
+    ('RightHandPinky2', 'RightHandPinky', (-0.00042, -0.01041, 0.00232)),
+    ('RightHandPinky3', 'RightHandPinky2', (0.0079, -0.01346, -0.00719)),
     ('LeftUpLeg', 'Hips', (0.0889362, 0.0, 0.0)),
     ('LeftLeg', 'LeftUpLeg', (0.0, -0.452766, 0.0)),
     ('LeftFoot', 'LeftLeg', (0.0, -0.3961702, 0.0)),
@@ -87,21 +105,39 @@ MH_SOURCES = {
     "LeftArm": ["LeftArm"],
     "LeftForeArm": ["LeftForeArm"],
     "LeftHand": ["LeftHand"],
-    "LeftHandThumb": ["LeftHandThumb1", "LeftHandThumb2", "LeftHandThumb3"],
-    "LeftHandIndex": ["LeftHandIndex1", "LeftHandIndex2", "LeftHandIndex3"],
-    "LeftHandMiddle": ["LeftHandMiddle1", "LeftHandMiddle2", "LeftHandMiddle3"],
-    "LeftHandRing": ["LeftHandRing1", "LeftHandRing2", "LeftHandRing3"],
-    "LeftHandPinky": ["LeftHandPinky1", "LeftHandPinky2", "LeftHandPinky3"],
+    "LeftHandThumb": ["LeftHandThumb1"],
+    "LeftHandIndex": ["LeftHandIndex1"],
+    "LeftHandMiddle": ["LeftHandMiddle1"],
+    "LeftHandRing": ["LeftHandRing1"],
+    "LeftHandPinky": ["LeftHandPinky1"],
+    "LeftHandThumb2": ["LeftHandThumb2", "LeftHandThumb3"],
+    "LeftHandIndex2": ["LeftHandIndex2"],
+    "LeftHandIndex3": ["LeftHandIndex3"],
+    "LeftHandMiddle2": ["LeftHandMiddle2"],
+    "LeftHandMiddle3": ["LeftHandMiddle3"],
+    "LeftHandRing2": ["LeftHandRing2"],
+    "LeftHandRing3": ["LeftHandRing3"],
+    "LeftHandPinky2": ["LeftHandPinky2"],
+    "LeftHandPinky3": ["LeftHandPinky3"],
     "RightShoulder": [],
     "RightScapula": ["RightShoulder"],
     "RightArm": ["RightArm"],
     "RightForeArm": ["RightForeArm"],
     "RightHand": ["RightHand"],
-    "RightHandThumb": ["RightHandThumb1", "RightHandThumb2", "RightHandThumb3"],
-    "RightHandIndex": ["RightHandIndex1", "RightHandIndex2", "RightHandIndex3"],
-    "RightHandMiddle": ["RightHandMiddle1", "RightHandMiddle2", "RightHandMiddle3"],
-    "RightHandRing": ["RightHandRing1", "RightHandRing2", "RightHandRing3"],
-    "RightHandPinky": ["RightHandPinky1", "RightHandPinky2", "RightHandPinky3"],
+    "RightHandThumb": ["RightHandThumb1"],
+    "RightHandIndex": ["RightHandIndex1"],
+    "RightHandMiddle": ["RightHandMiddle1"],
+    "RightHandRing": ["RightHandRing1"],
+    "RightHandPinky": ["RightHandPinky1"],
+    "RightHandThumb2": ["RightHandThumb2", "RightHandThumb3"],
+    "RightHandIndex2": ["RightHandIndex2"],
+    "RightHandIndex3": ["RightHandIndex3"],
+    "RightHandMiddle2": ["RightHandMiddle2"],
+    "RightHandMiddle3": ["RightHandMiddle3"],
+    "RightHandRing2": ["RightHandRing2"],
+    "RightHandRing3": ["RightHandRing3"],
+    "RightHandPinky2": ["RightHandPinky2"],
+    "RightHandPinky3": ["RightHandPinky3"],
     "LeftUpLeg": ["LeftUpLeg"],
     "LeftLeg": ["LeftLeg"],
     "LeftFoot": ["LeftFoot"],
@@ -250,7 +286,7 @@ def largest_component_mask(n_verts, faces):
 
 # --------------------------------------------------------------------------- weights
 def weights_into_our_bones(obj, compact_of):
-    """MH bone weights summed into our 34, on the compacted vertex order."""
+    """MH bone weights summed into our 52, on the compacted vertex order."""
     our_index = {n: i for i, n in enumerate(OUR_BONES)}
     source = {s: ours for ours, sources in MH_SOURCES.items() for s in sources}
     groups = {g.index: g.name.split(":")[-1] for g in obj.vertex_groups}
@@ -294,7 +330,7 @@ def grow_unweighted(W, co, ours_pos):
 def seed_empty_joints(W, co, ours_pos, share=0.02, near=8):
     """Give a weightless bone a token foothold.
 
-    Blender's glTF exporter omits a joint nothing is weighted to, and the contract needs all 34 in
+    Blender's glTF exporter omits a joint nothing is weighted to, and the contract needs all 52 in
     the skin even when (as in the shipped asset) a bone like HeadTop_End drives nothing. A 2 % share
     of the eight nearest vertices keeps the joint without visibly moving anything.
     """

@@ -97,8 +97,18 @@ object MuscleMeshBuild {
                 skeleton: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
             ): Input {
                 val rig = GltfRig.parse(rigBytes)
-                require(rig.jointNodes.size == atlas.skinJoints) {
+                // The palette binds the rig's first `skinJoints` joints: the body's original 34, which
+                // carry every muscle. A later joint may be appended (the distal digits are), but never
+                // inserted before the palette, because the skin indexes them by position.
+                require(rig.jointNodes.size >= atlas.skinJoints) {
                     "the rig skins ${rig.jointNodes.size} joints, the binds assume ${atlas.skinJoints}"
+                }
+                val driven = BoneMap.byJoint.values.toSet()
+                for (index in atlas.skinJoints until rig.jointNodes.size) {
+                    val name = rig.nodes[rig.jointNodes[index]].name
+                    require(name !in driven) {
+                        "joint $name sits past the muscle palette but the engine drives it"
+                    }
                 }
                 val unitsPerMetre = X1Bind.unitsPerMetre(skeleton)
                 val bindJoints = Array(Joint.entries.size) { Vector3() }

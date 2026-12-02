@@ -50,12 +50,12 @@ class AppearanceAssetTest {
         positionsCache.getOrPut(preset.bodyAssetPath) { positions(preset.bodyAssetPath) }
 
     @Test
-    fun everyPresetDressesItsOwnBodyOnTheFrozenThirtyFourJoints() {
+    fun everyPresetDressesItsOwnBodyOnEveryJointTheBodyCarries() {
         for (preset in CharacterPreset.entries) {
             val rig = body(preset)
             val worn = appearance(preset)
             val bodyJoints = rig.jointNodes.map { rig.nodes[it].name }
-            assertEquals("the body is the 34-joint contract", 34, bodyJoints.size)
+            assertEquals("the body carries the articulated rig", 52, bodyJoints.size)
             assertEquals(
                 "${preset.id} appearance must skin the body's own joints in the body's own order",
                 bodyJoints,

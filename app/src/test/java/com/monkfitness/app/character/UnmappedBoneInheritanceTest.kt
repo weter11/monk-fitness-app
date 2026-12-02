@@ -11,6 +11,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.sqrt
@@ -23,6 +24,9 @@ class UnmappedBoneInheritanceTest {
 
     private val rig = RetargetFixtures.assetRig()
     private val boneByJoint = RetargetFixtures.boneByJoint(rig)
+
+    /** The baseline rig predates the articulated digits, so only the bones it carries are checked. */
+    private val visualOnly: List<String> = BoneMap.VISUAL_ONLY.filter { rig.nodeByName(it) != null }
 
     @Test
     fun rigidFrameCarriesAllElevenVisualOnlyBones() {
@@ -51,7 +55,7 @@ class UnmappedBoneInheritanceTest {
             worst < 1e-4f
         )
 
-        for (name in BoneMap.VISUAL_ONLY) {
+        for (name in visualOnly) {
             val child = RetargetFixtures.worldRotation(bone(matrices, name))
             val parent = RetargetFixtures.worldRotation(parentBone(matrices, name))
             val carried = angleRadians(parent.conjugate() * child)
@@ -65,6 +69,45 @@ class UnmappedBoneInheritanceTest {
     }
 
     @Test
+    fun everyArticulatedDigitRidesItsProximalParentOnTheDrawnBody() {
+        val expanded = GltfRig.parse(
+            File("src/main/assets/characters/humanoid_athletic.glb").readBytes()
+        )
+        assertEquals(
+            "the drawn body must carry every declared visual-only bone",
+            BoneMap.VISUAL_ONLY.size,
+            BoneMap.VISUAL_ONLY.count { expanded.nodeByName(it) != null }
+        )
+        val rotation = RetargetFixtures.axisAngle(Vector3(0f, 0f, 1f), 24f)
+        val pose = RetargetFixtures.rigidPose(
+            rotation, Vector3(0.02f, -0.01f, 0f), RetargetFixtures.bind.getValue(Joint.PELVIS)
+        )
+        val retargeter = PoseRetargeter(
+            expanded,
+            RetargetFixtures.boneByJoint(expanded),
+            BoneMap.basis,
+            RetargetFixtures.definition
+        )
+        val matrices = retargeter.boneMatrices(pose, RetargetFixtures.unitsPerMetre)
+        for (name in BoneMap.VISUAL_ONLY) {
+            val node = requireNotNull(expanded.nodeByNormalizedName(name)) { "no node $name" }
+            val parent = expanded.nodes[node].parent
+            val childIndex = expanded.jointNodes.indexOf(node)
+            val parentIndex = expanded.jointNodes.indexOf(parent)
+            assertTrue("$name is not skinned", childIndex >= 0)
+            assertTrue("the parent of $name is not skinned", parentIndex >= 0)
+            val child = RetargetFixtures.worldRotation(
+                matrices.copyOfRange(childIndex * 16, childIndex * 16 + 16)
+            )
+            val carried = RetargetFixtures.worldRotation(
+                matrices.copyOfRange(parentIndex * 16, parentIndex * 16 + 16)
+            )
+            val slip = angleRadians(carried.conjugate() * child)
+            assertTrue("$name does not ride its parent (off by $slip rad)", slip <= 1e-5f)
+        }
+    }
+
+    @Test
     fun unmappedChildLocalRotationRemainsUnchangedUnderArticulatedPoses() {
         val retargeter = RetargetFixtures.retargeter(rig)
         for ((id, progress) in ARTICULATED) {
@@ -72,7 +115,7 @@ class UnmappedBoneInheritanceTest {
             assertMoved(id, pose)
             val matrices = retargeter.boneMatrices(pose, RetargetFixtures.unitsPerMetre)
 
-            for (name in BoneMap.VISUAL_ONLY) {
+            for (name in visualOnly) {
                 val child = RetargetFixtures.worldRotation(bone(matrices, name))
                 val parent = RetargetFixtures.worldRotation(parentBone(matrices, name))
                 val local = angleRadians(parent.conjugate() * child)
@@ -95,7 +138,7 @@ class UnmappedBoneInheritanceTest {
         val matrices = RetargetFixtures.retargeter(rig).boneMatrices(pose, RetargetFixtures.unitsPerMetre)
 
         var fingers = 0
-        for (name in BoneMap.VISUAL_ONLY) {
+        for (name in visualOnly) {
             val parentJoint = parentJointOf(name) ?: continue
             if (parentJoint != Joint.HAND_A && parentJoint != Joint.HAND_P) continue
             fingers++

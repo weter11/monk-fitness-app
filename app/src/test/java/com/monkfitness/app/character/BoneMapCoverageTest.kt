@@ -70,8 +70,16 @@ class BoneMapCoverageTest {
 
     @Test
     fun theVisualOnlyBonesAreListedAndDriveNoEngineJoint() {
-        assertEquals("a crown and five single-segment fingers per hand", 11, BoneMap.VISUAL_ONLY.size)
-        assertEquals("34 skin joints = 23 driven + visual-only", 34, BoneMap.byJoint.size + BoneMap.VISUAL_ONLY.size)
+        assertEquals(
+            "the crown plus the articulated digit chains of both hands",
+            29,
+            BoneMap.VISUAL_ONLY.size
+        )
+        assertEquals(
+            "52 skin joints = 23 driven + the visual-only bones",
+            52,
+            BoneMap.byJoint.size + BoneMap.VISUAL_ONLY.size
+        )
         val mapped = BoneMap.byJoint.values.map { GltfRig.normalizeName(it) }.toSet()
         val alsoMapped = BoneMap.VISUAL_ONLY.filter { GltfRig.normalizeName(it) in mapped }
         assertTrue("visual-only bones are also mapped: $alsoMapped", alsoMapped.isEmpty())

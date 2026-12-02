@@ -307,8 +307,11 @@ class RigAlignmentResidualTest {
     fun theMappedJointCountIsTheMapNotTheSkin() {
         assertEquals("23 engine joints carry a bone", 23, BoneMap.byJoint.size)
         assertEquals("10 engine joints are declared undrivable", 10, BoneMap.UNMAPPED.size)
-        assertEquals("11 bones are visual-only", 11, BoneMap.VISUAL_ONLY.size)
-        assertEquals("the asset's skin carries 34 joints", 34, rig.jointNodes.size)
+        assertEquals(
+            "every unmapped skin joint is a declared visual-only bone and every declared bone is skinned",
+            rig.jointNodes.size,
+            BoneMap.byJoint.size + BoneMap.VISUAL_ONLY.count { rig.nodeByName(it) != null }
+        )
         assertEquals(
             "every mapped joint resolves on this rig, so no row is silently missing",
             BoneMap.byJoint.size,

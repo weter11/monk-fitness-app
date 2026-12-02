@@ -67,11 +67,40 @@ class RigAssetContractTest {
     }
 
     @Test
-    fun theElevenVisualOnlyJointsAreReportedNotFailed() {
-        val report = RigAssetValidator.audit(rig())
-        assertEquals("23 mapped + 11 visual-only skin joints", 34, report.jointCount)
-        assertEquals(BoneMap.VISUAL_ONLY.toSet(), report.visualOnly.toSet())
-        assertTrue("a visual-only joint must never be a failure", report.ok)
+    fun everyShippedBodyDeclaresItsJointsAndTheExpandedRigIsTheDrawnOne() {
+        // The frozen baseline the athletic skins were reskinned from is still a 34-joint rig; the two
+        // bodies the app draws carry the articulated digits and must name every one of them.
+        val baseline = RigAssetValidator.audit(rig())
+        assertEquals("the frozen baseline stays a 34-joint rig", 34, baseline.jointCount)
+        assertEquals(
+            "every baseline visual-only joint is declared",
+            BoneMap.VISUAL_ONLY.filter { rig().nodeByName(it) != null }.toSet(),
+            baseline.visualOnly.toSet()
+        )
+        for (name in listOf("humanoid_athletic.glb", "humanoid_female_athletic.glb")) {
+            val report = RigAssetValidator.audit(rig(name))
+            assertEquals("$name joints", 52, report.jointCount)
+            assertEquals("$name visual-only bones", BoneMap.VISUAL_ONLY.toSet(), report.visualOnly.toSet())
+            assertTrue("$name: ${report.summary()}", report.ok)
+        }
+    }
+
+    @Test
+    fun theDigitJointsAreAppendedSoTheExistingPalettePrefixIsUnchanged() {
+        // The muscle skin and the wardrobe upload the rig's first 34 matrices by position; a distal
+        // joint inserted before them would silently shift every one of those uploads.
+        val baseline = rig()
+        val baselineNames = baseline.jointNodes.map { baseline.nodes[it].name }
+        for (name in listOf("humanoid_athletic.glb", "humanoid_female_athletic.glb")) {
+            val body = rig(name)
+            val names = body.jointNodes.map { body.nodes[it].name }
+            assertEquals("$name keeps the frozen palette prefix", baselineNames, names.take(baseline.jointNodes.size))
+            assertEquals(
+                "$name appends exactly the new digit joints",
+                BoneMap.VISUAL_ONLY.filterNot { it in baselineNames }.toSet(),
+                names.drop(baseline.jointNodes.size).toSet()
+            )
+        }
     }
 
     @Test

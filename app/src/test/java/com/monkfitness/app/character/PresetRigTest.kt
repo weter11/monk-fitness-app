@@ -10,9 +10,9 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 
 /**
- * Every preset is a reskin of `humanoid_v2`, never a second rig: each body carries the same 34 joints,
- * in the same order, with the same rest transforms and inverse binds, and differs only in the surface
- * the skin draws. A preset that re-authored a bone would retarget differently under all 66 exercise
+ * Every preset is a reskin of `humanoid_v2`, never a second rig: each body carries the same 34 frozen
+ * joints first, then the same articulated digit joints, with the same rest transforms and inverse
+ * binds, and differs only in the surface the skin draws. A preset that re-authored a bone would retarget differently under all 66 exercise
  * animations, and the failure would look like a broken pose rather than a broken asset.
  */
 class PresetRigTest {
@@ -33,7 +33,7 @@ class PresetRigTest {
             val body = rig(preset.bodyAssetPath)
             val report = RigAssetValidator.audit(body)
             assertTrue("${preset.id} rig contract failures: ${report.summary()}", report.ok)
-            assertEquals("${preset.id} joint count", 34, report.jointCount)
+            assertEquals("${preset.id} joint count", 52, report.jointCount)
             assertEquals("${preset.id} visual-only bones", BoneMap.VISUAL_ONLY.toSet(), report.visualOnly.toSet())
             assertTrue(
                 "${preset.id} must not be the baseline under a new name",
@@ -51,7 +51,18 @@ class PresetRigTest {
         for (preset in CharacterPreset.entries) {
             val body = rig(preset.bodyAssetPath)
             val names = body.jointNodes.map { body.nodes[it].name }
-            assertEquals("${preset.id} joint order", baseNames, names)
+            assertEquals(
+                "${preset.id} must start with the frozen joint list the retargeter drives",
+                baseNames,
+                names.take(baseNames.size)
+            )
+            assertEquals(
+                "${preset.id} appends the same articulated digits",
+                rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).jointNodes
+                    .map { rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).nodes[it].name }
+                    .drop(baseNames.size),
+                names.drop(baseNames.size)
+            )
         }
     }
 
@@ -62,7 +73,8 @@ class PresetRigTest {
         for (preset in CharacterPreset.entries) {
             val body = rig(preset.bodyAssetPath)
             val world = body.restWorldTransforms()
-            for (index in body.jointNodes.indices) {
+            // The baseline predates the articulated digits, so only the shared prefix is comparable.
+            for (index in 0 until minOf(base.jointNodes.size, body.jointNodes.size)) {
                 val name = body.nodes[body.jointNodes[index]].name
                 val expected = baseWorld[base.jointNodes[index]]
                 val actual = world[body.jointNodes[index]]
