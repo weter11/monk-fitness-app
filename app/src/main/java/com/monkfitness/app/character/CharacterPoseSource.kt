@@ -115,7 +115,13 @@ data class CharacterDiagnostics(
     /** Sections whose contraction weight was above the rewrite tolerance on the last frame. */
     val contractionSections: Int = 0,
     /** POSITION stream uploads the contraction made; a held pose must leave it still. */
-    val contractionWrites: Int = 0
+    val contractionWrites: Int = 0,
+    /** Secondary-motion chains the active rig is simulating; 0 for every shipped body. */
+    val springChains: Int = 0,
+    /** How far the furthest spring particle sat from its rest target on the last frame, metres. */
+    val springDisplacementMetres: Float = 0f,
+    /** Capsule pushes the spring pass made on the last frame. */
+    val springCapsulePushes: Int = 0
 )
 
 /**

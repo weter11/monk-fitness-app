@@ -107,6 +107,9 @@ class CharacterSession(
         CharacterFrameProducer(pipeline, initialPose.builder.metadata, initialPose.source)
     private var cameraPreset: CameraPreset = CameraPreset.DEFAULT
     private var paused = false
+
+    /** Whether the debug host has asked for the rig's secondary-motion chains; off in production. */
+    private var secondaryDemo = false
     private var heldPose: SkeletonPose? = null
     private var highlightResolver: StageHighlightResolver = { MuscleHighlightPlan.NONE }
 
@@ -267,6 +270,9 @@ class CharacterSession(
 
     fun submitPaused(paused: Boolean) = commands.submitPaused(paused)
 
+    /** Turns the rig's secondary-motion chains on or off; a shipped body declares none. */
+    fun submitSecondary(enabled: Boolean) = commands.submitSecondary(enabled)
+
     /** Adopts the roles the active exercise resolves to; re-resolved after every rig load. */
     fun submitHighlight(resolver: StageHighlightResolver) = commands.submitHighlight(resolver)
 
@@ -382,6 +388,20 @@ class CharacterSession(
             applyHighlight()
         }
         update.paused?.let { paused = it }
+        update.secondary?.let { enabled ->
+            secondaryDemo = enabled
+            applySecondary(active)
+        }
+    }
+
+    /**
+     * Installs or removes the rig's spring chains. Chains are the debug host's anatomy lesson: a
+     * shipped body declares none, so this is a no-op outside a device session.
+     */
+    private fun applySecondary(body: RigBody?) {
+        val mapper = body?.retargeter ?: return
+        val rig = body.rig ?: return
+        mapper.springs = if (secondaryDemo) SpringBoneSolver(rig, SpringChains.digits(rig)) else null
     }
 
     /** Re-derives the camera for the surface it is drawing on; a zero size is not a frame yet. */
@@ -716,7 +736,10 @@ class CharacterSession(
             capsulePasses = body?.biomechanics?.report?.capsulePasses ?: 0,
             worstPenetrationMetres = body?.biomechanics?.report?.worstPenetrationMetres ?: 0f,
             contractionSections = body?.activeSections() ?: 0,
-            contractionWrites = body?.muscleStage?.contractionWrites ?: 0
+            contractionWrites = body?.muscleStage?.contractionWrites ?: 0,
+            springChains = body?.retargeter?.springs?.chainCount ?: 0,
+            springDisplacementMetres = body?.retargeter?.springs?.report?.maxDisplacementMetres ?: 0f,
+            springCapsulePushes = body?.retargeter?.springs?.report?.capsuleCorrections ?: 0
         )
         lastDiagnostics = diagnostics
         return diagnostics
@@ -850,6 +873,8 @@ class CharacterSession(
         var unitsPerMetre = 1f
 
         var retargeter: PoseRetargeter? = null
+        /** The parsed asset this body animates; the spring chains are built over its own bones. */
+        var rig: GltfRig? = null
         /** One upload buffer per asset target count, allocated at load and rewritten in place. */
         var morphUpload = FloatArray(0)
         var morphWeights: MorphWeightSet? = null
@@ -925,6 +950,7 @@ class CharacterSession(
                 }
 
                 val rig = GltfRig.parse(bytes)
+                this@RigBody.rig = rig
                 bodyJointNames = rig.jointNodes.map { rig.nodes[it].name }
                 val boneByJoint = MonkJointResolver.resolve(rig)
                 val biomechanics = BiomechanicsSolver(
@@ -938,6 +964,7 @@ class CharacterSession(
                     rig, boneByJoint, BoneMap.basis, definition, biomechanics
                 )
                 retargeter = mapper
+                applySecondary(this@RigBody)
 
                 val instance = loaded.instance
                 jointCount = if (instance.skinCount > 0) instance.getJointCountAt(0) else 0
