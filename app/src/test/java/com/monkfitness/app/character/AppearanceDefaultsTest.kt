@@ -46,15 +46,26 @@ class AppearanceDefaultsTest {
     fun everyPresetStartsInAFullLookItsOwnAssetCanDraw() {
         for (preset in CharacterPreset.entries) {
             val look = AppearanceDefaults.forPreset(preset)
-            assertNotEquals("${preset.id} must not open bare-headed", HairStyle.NONE, look.hairStyle)
             assertNotEquals("${preset.id} must not open undressed", ApparelSet.NONE, look.apparel)
-            assertTrue("${preset.id} must open on an authored tone", look.skinTone.authored)
+            // A shaved head is an authored look, so NONE is allowed — but only when the asset ships
+            // no haircut to draw, and a preset whose asset does ship one must wear it.
+            val styles = HairStyle.entries.filter { it.meshName != null }
+            if (look.hairStyle == HairStyle.NONE) {
+                assertTrue(
+                    "${preset.id} opens bare-headed, so its asset must ship no haircut",
+                    styles.none { asset(preset).part(it.meshName) != null }
+                )
+            }
+            assertTrue(
+                "${preset.id} must open on an authored tone or on its own baked maps",
+                look.skinTone.authored || look.skinTone == SkinTone.NATIVE
+            )
 
             val worn = asset(preset)
-            assertNotNull(
-                "${preset.id} cannot draw its default haircut ${look.hairStyle.id}",
-                worn.part(look.hairStyle.meshName)
-            )
+            // A bare-headed look names no part; a style it does name has to be in the asset.
+            look.hairStyle.meshName?.let {
+                assertNotNull("${preset.id} cannot draw its default haircut ${look.hairStyle.id}", worn.part(it))
+            }
             assertNotNull(
                 "${preset.id} cannot draw its default garment ${look.apparel.id}",
                 worn.part(look.apparel.meshName)

@@ -33,7 +33,7 @@ class PresetRigTest {
             val body = rig(preset.bodyAssetPath)
             val report = RigAssetValidator.audit(body)
             assertTrue("${preset.id} rig contract failures: ${report.summary()}", report.ok)
-            assertEquals("${preset.id} joint count", 52, report.jointCount)
+            assertEquals("${preset.id} joint count", preset.jointCount, report.jointCount)
             assertEquals("${preset.id} visual-only bones", BoneMap.VISUAL_ONLY.toSet(), report.visualOnly.toSet())
             assertTrue(
                 "${preset.id} must not be the baseline under a new name",
@@ -56,12 +56,18 @@ class PresetRigTest {
                 baseNames,
                 names.take(baseNames.size)
             )
+            // Every preset shares the 52 rig joints exactly; a preset with cloth appends bones of its
+            // own after them, which the muscle palette's 34-joint prefix and the wardrobe never see.
             assertEquals(
-                "${preset.id} appends the same articulated digits",
+                "${preset.id} appends past the shared rig",
                 rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).jointNodes
-                    .map { rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).nodes[it].name }
-                    .drop(baseNames.size),
-                names.drop(baseNames.size)
+                    .map { rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).nodes[it].name },
+                names.take(CharacterPreset.BASE_JOINTS)
+            )
+            assertEquals(
+                "${preset.id} declares the cloth bones it owns",
+                preset.clothBones,
+                names.size - CharacterPreset.BASE_JOINTS
             )
         }
     }

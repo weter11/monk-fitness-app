@@ -96,7 +96,9 @@ class AppearanceTest {
             for (set in ApparelSet.entries - ApparelSet.NONE) add(base.withApparel(set))
             for (tone in SkinTone.entries - SkinTone.NATIVE) add(base.withSkin(tone))
         }
-        assertEquals("every look away from the default is its own value", 11, variants.size)
+        val expected = (HairStyle.entries.size - 1) + (HairColor.entries.size - 1) +
+            (ApparelSet.entries.size - 1) + (SkinTone.entries.size - 1)
+        assertEquals("every look away from the default is its own value", expected, variants.size)
         assertTrue("no variant may equal the default", variants.none { it == base })
         assertEquals("every distinct setting has a distinct token", variants.size, variants.map { it.id }.toSet().size)
         assertNotEquals(base, base.withApparel(ApparelSet.COMPRESSION_SET))
