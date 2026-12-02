@@ -35,11 +35,14 @@ class StageUpdate(
     val environment: CharacterEnvironment? = null,
     val highlight: StageHighlightResolver? = null,
     val camera: CameraPreset? = null,
-    val paused: Boolean? = null
+    val paused: Boolean? = null,
+    /** Enables the rig's secondary-motion chains; null means unchanged, like every other field. */
+    val secondary: Boolean? = null
 ) {
     val isEmpty: Boolean
         get() = pose == null && preset == null && morphology == null && appearance == null &&
-            environment == null && highlight == null && camera == null && paused == null
+            environment == null && highlight == null && camera == null && paused == null &&
+            secondary == null
 
     internal fun mergedWith(newer: StageUpdate): StageUpdate = StageUpdate(
         pose = newer.pose ?: pose,
@@ -49,7 +52,8 @@ class StageUpdate(
         environment = newer.environment ?: environment,
         highlight = newer.highlight ?: highlight,
         camera = newer.camera ?: camera,
-        paused = newer.paused ?: paused
+        paused = newer.paused ?: paused,
+        secondary = newer.secondary ?: secondary
     )
 
     companion object {
@@ -97,6 +101,8 @@ class StageCommandQueue {
     fun submitCamera(camera: CameraPreset) = post(StageUpdate(camera = camera))
 
     fun submitPaused(paused: Boolean) = post(StageUpdate(paused = paused))
+
+    fun submitSecondary(enabled: Boolean) = post(StageUpdate(secondary = enabled))
 
     /** Everything asked for since the last drain, in one immutable bundle. Never null. */
     fun drain(): StageUpdate = synchronized(lock) {

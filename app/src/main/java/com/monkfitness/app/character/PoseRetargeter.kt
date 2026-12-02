@@ -17,6 +17,14 @@ class PoseRetargeter(
     private val definition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT,
     private val biomechanics: BiomechanicsSolver? = null
 ) {
+    /**
+     * Secondary motion for the rig's spring chains, or null when it declares none. Installed by the
+     * session after a load and driven from [boneMatrices], one branch per frame when absent.
+     */
+    var springs: SpringBoneSolver? = null
+
+    private val noCapsules = FloatArray(0)
+
     private val jointByNode: Map<Int, Joint> =
         boneByJoint.entries.associate { (joint, node) -> node to joint }
     private val restWorldRotations: Array<Quat> = rig.restWorldRotations()
@@ -58,6 +66,12 @@ class PoseRetargeter(
         // Range limits, self-collision and floor contact run on the walked frame, before the palette
         // is assembled, so the skin is drawn from the corrected skeleton rather than the raw aim.
         biomechanics?.solve(worldRotations, worldPositions)
+        // Secondary motion runs on the frame the body was just drawn in, so a chain is pushed out of
+        // the capsules the pose actually produced rather than out of the bind stance.
+        springs?.advance(
+            System.nanoTime(), worldRotations, worldPositions,
+            biomechanics?.springCapsuleSegments ?: noCapsules
+        )
 
         val inverseMesh = Mat4.inverse(meshWorld)
         val unitScale = floatArrayOf(1f, 1f, 1f)

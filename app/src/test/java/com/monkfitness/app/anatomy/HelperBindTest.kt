@@ -232,8 +232,16 @@ class HelperBindTest {
         // must be the rig's, matrix for matrix: any edit there would move the whole body.
         for (layer in layers) {
             val body = layer.body
-            assertEquals("${layer.name} prefixes the rig's ${body.jointNodes.size} joints", layer.binds.skinJoints, body.jointNodes.size)
-            for (index in 0 until body.jointNodes.size) {
+            assertTrue(
+                "${layer.name} prefixes the rig's ${body.jointNodes.size} joints",
+                body.jointNodes.size >= layer.binds.skinJoints
+            )
+            assertEquals(
+                "${layer.name} binds exactly its own palette prefix",
+                layer.binds.skinJoints,
+                layer.asset.joints.take(layer.binds.skinJoints).size
+            )
+            for (index in 0 until layer.binds.skinJoints) {
                 val expected = body.inverseBinds[index]
                 val actual = layer.asset.inverseBinds[index]
                 var delta = 0.0

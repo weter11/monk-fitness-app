@@ -238,6 +238,8 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             "room" -> true
             "muscles" -> true
             "meshes", "tubes", "pause", "resume", "step", "overlay" -> true
+            // Secondary motion is a session write, and `off` turns it back off for an A/B.
+            "springs" -> true
             else -> false
         }
         when (instruction.action) {
@@ -269,6 +271,9 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             )
             "meshes" -> target.layers.toggleMeshes()
             "tubes" -> target.layers.toggleTubes()
+            "springs" -> target.submitSecondary(
+                !instruction.instance.equals("off", ignoreCase = true)
+            )
             "overlay" -> overlay = !overlay
             // A paused session keeps its last frame on screen, so two screenshots can be taken of the
             // same pose and a material change is not confused with the pose moving. [step] runs a
@@ -408,6 +413,9 @@ private fun CharacterDiagnostics.describe(request: BackendRequest): String = bui
     append('\n').append("solver rom=").append(romCorrections)
     append(" · caps=").append(capsulePasses)
     append(" · pen=").append(String.format(Locale.US, "%.2f", worstPenetrationMetres * 1000f)).append(" mm")
+    append("\nsprings ").append(springChains).append(" chains · ")
+    append(String.format(Locale.US, "%.1f", springDisplacementMetres * 1000f)).append(" mm · ")
+    append(springCapsulePushes).append(" capsule pushes")
     append(" · contraction ").append(contractionSections).append(" sections/")
     append(contractionWrites).append(" writes")
     error?.let { append('\n').append("error: ").append(it) }
@@ -439,6 +447,9 @@ private fun CharacterDiagnostics.telemetry(): String = buildString {
     append(" rom=").append(romCorrections)
     append(" caps=").append(capsulePasses)
     append(" pen_mm=").append(fixed(worstPenetrationMetres * 1000f))
+    append(" spring=").append(springChains)
+    append('/').append(fixed(springDisplacementMetres * 1000f))
+    append("mm/").append(springCapsulePushes)
     append(" contract=").append(contractionSections)
     append(" contract_writes=").append(contractionWrites)
     for (stage in TRACKED_STAGES) {

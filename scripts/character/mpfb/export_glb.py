@@ -4,7 +4,7 @@
 Blender's glTF exporter is not used: it drops zero-length bones (Hips and both shoulders are
 zero-length by construction here, because our rig puts the girdle bones on top of their parents) and
 it writes a rotation on every joint, where the engine's rest orientation is translation-only. This
-writer emits exactly what `generate_humanoid_v2` emits — 34 translation-only joint nodes, pure
+writer emits exactly what `generate_humanoid_v2` emits — 52 translation-only joint nodes, pure
 translation inverse binds, one skinned renderable, five morph targets — and asserts the bind contract
 before it writes.
 
@@ -42,6 +42,15 @@ BONES = [
     ('LeftHandMiddle', 'LeftHand', (0.0040426, -0.0505319, 0.0)),
     ('LeftHandRing', 'LeftHand', (-0.0040426, -0.0485106, 0.0)),
     ('LeftHandPinky', 'LeftHand', (-0.0121277, -0.0444681, 0.0)),
+    ('LeftHandThumb2', 'LeftHandThumb', (-0.07077, 0.00612, 0.08231)),
+    ('LeftHandIndex2', 'LeftHandIndex', (-0.02433, -0.02534, 0.0841)),
+    ('LeftHandIndex3', 'LeftHandIndex2', (-0.01383, -0.02159, 3e-05)),
+    ('LeftHandMiddle2', 'LeftHandMiddle', (-0.00561, -0.03311, 0.04861)),
+    ('LeftHandMiddle3', 'LeftHandMiddle2', (-0.01383, -0.02642, -0.00426)),
+    ('LeftHandRing2', 'LeftHandRing', (0.0137, -0.02561, 0.02369)),
+    ('LeftHandRing3', 'LeftHandRing2', (-0.01092, -0.02389, -0.00757)),
+    ('LeftHandPinky2', 'LeftHandPinky', (0.02468, -0.01041, 0.00232)),
+    ('LeftHandPinky3', 'LeftHandPinky2', (-0.0079, -0.01346, -0.00719)),
     ('RightShoulder', 'Chest', (0.0, 0.0, 0.0)),
     ('RightScapula', 'RightShoulder', (0.0, 0.0, 0.0)),
     ('RightArm', 'RightScapula', (-0.1859574, 0.0, 0.0)),
@@ -52,6 +61,15 @@ BONES = [
     ('RightHandMiddle', 'RightHand', (0.0040426, -0.0505319, 0.0)),
     ('RightHandRing', 'RightHand', (-0.0040426, -0.0485106, 0.0)),
     ('RightHandPinky', 'RightHand', (-0.0121277, -0.0444681, 0.0)),
+    ('RightHandThumb2', 'RightHandThumb', (0.03034, 0.00612, 0.08231)),
+    ('RightHandIndex2', 'RightHandIndex', (7e-05, -0.02534, 0.0841)),
+    ('RightHandIndex3', 'RightHandIndex2', (0.01383, -0.02159, 3e-05)),
+    ('RightHandMiddle2', 'RightHandMiddle', (-0.00248, -0.03311, 0.04861)),
+    ('RightHandMiddle3', 'RightHandMiddle2', (0.01383, -0.02642, -0.00426)),
+    ('RightHandRing2', 'RightHandRing', (-0.00561, -0.02561, 0.02369)),
+    ('RightHandRing3', 'RightHandRing2', (0.01092, -0.02389, -0.00757)),
+    ('RightHandPinky2', 'RightHandPinky', (-0.00042, -0.01041, 0.00232)),
+    ('RightHandPinky3', 'RightHandPinky2', (0.0079, -0.01346, -0.00719)),
     ('LeftUpLeg', 'Hips', (0.0889362, 0.0, 0.0)),
     ('LeftLeg', 'LeftUpLeg', (0.0, -0.452766, 0.0)),
     ('LeftFoot', 'LeftLeg', (0.0, -0.3961702, 0.0)),
@@ -70,6 +88,14 @@ SKIN_ORDER = [
     "LeftLeg", "LeftFoot", "LeftToeBase", "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase",
     "HeadTop_End", "LeftHandThumb", "LeftHandIndex", "LeftHandMiddle", "LeftHandRing", "LeftHandPinky",
     "RightHandThumb", "RightHandIndex", "RightHandMiddle", "RightHandRing", "RightHandPinky",
+    # The distal digit joints are appended, never interleaved: the first 34 slots stay the palette
+    # every existing consumer uploads, and the muscle atlas keeps binding that prefix.
+    "LeftHandThumb2",
+    "LeftHandIndex2", "LeftHandIndex3", "LeftHandMiddle2", "LeftHandMiddle3",
+    "LeftHandRing2", "LeftHandRing3", "LeftHandPinky2", "LeftHandPinky3",
+    "RightHandThumb2",
+    "RightHandIndex2", "RightHandIndex3", "RightHandMiddle2", "RightHandMiddle3",
+    "RightHandRing2", "RightHandRing3", "RightHandPinky2", "RightHandPinky3",
 ]
 
 MIN_TRIANGLES = 30_000
@@ -209,7 +235,7 @@ def build(npz_path, out_path, gender, check):
 
     gltf = {
         "asset": {"version": "2.0",
-                  "generator": "monk-fitness mpfb body generator (MPFB2 base mesh, Monk 34-bone rig)",
+                  "generator": "monk-fitness mpfb body generator (MPFB2 base mesh, Monk 52-bone rig)",
                   "copyright": "MPFB2/MakeHuman CC0 base mesh; generated for the Monk Fitness runtime."},
         "scene": 0,
         "scenes": [{"name": "Humanoid", "nodes": [armature_index, mesh_index, ground_index]}],

@@ -64,13 +64,21 @@ object BoneMap {
     )
 
     /**
-     * Bones a character may carry that no engine joint drives: the crown and five single-segment
-     * fingers per hand, which ride their mapped parent rigidly.
+     * Bones a character may carry that no engine joint drives: the crown and the articulated digit
+     * chains of each hand. The proximal finger joints are the same bones the 34-joint rig shipped;
+     * the middle and distal joints are the Stage 6A expansion and ride their proximal parent rigidly
+     * until a secondary-motion pass or a grip pose moves them.
      */
     val VISUAL_ONLY: List<String> = listOf(
         "HeadTop_End",
         "LeftHandThumb", "LeftHandIndex", "LeftHandMiddle", "LeftHandRing", "LeftHandPinky",
-        "RightHandThumb", "RightHandIndex", "RightHandMiddle", "RightHandRing", "RightHandPinky"
+        "RightHandThumb", "RightHandIndex", "RightHandMiddle", "RightHandRing", "RightHandPinky",
+        "LeftHandThumb2",
+        "LeftHandIndex2", "LeftHandIndex3", "LeftHandMiddle2", "LeftHandMiddle3",
+        "LeftHandRing2", "LeftHandRing3", "LeftHandPinky2", "LeftHandPinky3",
+        "RightHandThumb2",
+        "RightHandIndex2", "RightHandIndex3", "RightHandMiddle2", "RightHandMiddle3",
+        "RightHandRing2", "RightHandRing3", "RightHandPinky2", "RightHandPinky3"
     )
 
     /** Applies to every unmapped bone until a character declares otherwise. */

@@ -50,6 +50,12 @@ class BiomechanicsSolver(
     private val childDirection = FloatArray(3)
     private val parentDirection = FloatArray(3)
     private val segments = FloatArray(capsules.size * BodyCapsuleSet.STRIDE)
+
+    /**
+     * The same segments with each capsule's radius appended, which is the shape the spring pass
+     * projects against: a chain needs the surface it must stay outside, not just the core axis.
+     */
+    val springCapsuleSegments = FloatArray(capsules.size * SpringBoneSolver.CAPSULE_STRIDE)
     private val closest = FloatArray(2)
     private val quatA = FloatArray(4)
     private val quatB = FloatArray(4)
@@ -472,6 +478,9 @@ class BiomechanicsSolver(
                 capsuleOffset[o + 3], capsuleOffset[o + 4], capsuleOffset[o + 5]
             )
             for (axis in 0..2) segments[o + 3 + axis] += position[node * 3 + axis]
+            val s = c * SpringBoneSolver.CAPSULE_STRIDE
+            for (axis in 0..5) springCapsuleSegments[s + axis] = segments[o + axis]
+            springCapsuleSegments[s + 6] = capsules.capsules[c].radius
         }
     }
 

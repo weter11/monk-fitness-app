@@ -84,7 +84,20 @@ class RomProfile(
                 "LeftHandPinky" to JointRom(0f),
                 "RightHandThumb" to JointRom(0f), "RightHandIndex" to JointRom(0f),
                 "RightHandMiddle" to JointRom(0f), "RightHandRing" to JointRom(0f),
-                "RightHandPinky" to JointRom(0f)
+                "RightHandPinky" to JointRom(0f),
+                // The distal digit joints have no engine joint and no reference bone: a 0-degree row
+                // names them (so coverage can tell "undeclared" from "unmapped") without clamping a
+                // grip pose the spring pass writes into them.
+                "LeftHandThumb2" to JointRom(0f),
+                "LeftHandIndex2" to JointRom(0f), "LeftHandIndex3" to JointRom(0f),
+                "LeftHandMiddle2" to JointRom(0f), "LeftHandMiddle3" to JointRom(0f),
+                "LeftHandRing2" to JointRom(0f), "LeftHandRing3" to JointRom(0f),
+                "LeftHandPinky2" to JointRom(0f), "LeftHandPinky3" to JointRom(0f),
+                "RightHandThumb2" to JointRom(0f),
+                "RightHandIndex2" to JointRom(0f), "RightHandIndex3" to JointRom(0f),
+                "RightHandMiddle2" to JointRom(0f), "RightHandMiddle3" to JointRom(0f),
+                "RightHandRing2" to JointRom(0f), "RightHandRing3" to JointRom(0f),
+                "RightHandPinky2" to JointRom(0f), "RightHandPinky3" to JointRom(0f)
             ),
             REFERENCE
         )
