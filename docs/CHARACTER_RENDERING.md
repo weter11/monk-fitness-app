@@ -149,6 +149,34 @@ Rules:
 `CharacterBackendTest` proves the attempt order, the fallback, and that only a real Vulkan engine is
 reported as Vulkan; a physical device is still required to know what a given driver does.
 
+## 5.1 What the engine is drawing through
+
+`DriverRuntime` records one reading, after `Engine.create`, and every telemetry line after it carries
+the result:
+
+```
+driver=system backend=vulkan gpu=Adreno_(TM)_735 vk_api=1.3.0 vk_level=1
+```
+
+- `backend=` is `Engine.getBackend()` — what answered, not what was asked for.
+- `gpu=` is the GL renderer string, read from a 1×1 EGL context. It names the GPU rather than the
+  Vulkan driver build, because `VkPhysicalDeviceDriverProperties` has no Java binding and this build
+  ships no native code.
+- `vk_api=` / `vk_level=` are the platform's advertised Vulkan version and hardware level
+  (`GraphicsProbe`), and they are reported, never used to decide a backend.
+- The reading is process-wide: a second session on the same engine cannot disagree with the first.
+
+There is deliberately no driver *selection*. Mesa Turnip was integrated through libadrenotools and
+measured; the engine never took it, because it resolves `libvulkan.so` by name while the hook owns
+`android_dlopen_ext`, and the platform owns that public library name. `docs/qa/turnip-driver-benchmark.md`
+records the evidence, the size cost and what a real A/B would need. The integration was removed rather
+than shipped: 17.6 MB of blob bought nothing the engine would draw with.
+
+`RoomProbe` is the surviving diagnostic from that work: the generated location parts stay out of the
+scene (`DRAWS_ROOM = false`) unless a device run switches them on, so the question "does this build
+survive a static renderable beside the skinned body" is one `am start` away — and it is how the
+2,900-frame no-fault reading in that report was taken.
+
 ## 6. Morphology and body presets
 
 Two things move the body, and they are deliberately different mechanisms.

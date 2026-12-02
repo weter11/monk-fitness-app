@@ -746,7 +746,7 @@ private fun FullscreenToggle(
 private fun loadCharacter(context: Context, spec: CharacterAttachSpec): CharacterLoad {
     return try {
         val capabilities = GraphicsProbe.read(context)
-        val selection = FilamentEngines.create(spec.request)
+        val selection = FilamentEngines.create(spec.request, context)
         val engine = selection.value
             ?: return CharacterLoad(null, selection.fallbackReason ?: "no Filament backend available")
         val session = CharacterSession(
