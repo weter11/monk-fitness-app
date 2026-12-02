@@ -122,11 +122,18 @@ internal class EnvironmentStage(
 
     private fun createLight(castShadows: Boolean): Int {
         val entity = EntityManager.get().create()
+        // A 2048 map over a single figure is what makes a chin cast onto a neck instead of a soft
+        // smear: the default 1024 spends most of its texels on the empty room the light spans.
+        val shadows = LightManager.ShadowOptions().apply {
+            mapSize = SHADOW_MAP_SIZE
+            stable = true
+        }
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1f, 1f, 1f)
             .intensity(1f)
             .direction(0f, -1f, 0f)
             .castShadows(castShadows)
+            .shadowOptions(shadows)
             .build(engine, entity)
         scene.addEntity(entity)
         return entity
@@ -459,6 +466,8 @@ internal class EnvironmentStage(
         const val FILL = 1
         const val RIM = 2
         const val LIGHT_COUNT = 3
+
+        const val SHADOW_MAP_SIZE = 2048
 
         const val UV_SETS = 8
         const val BASE_COLOR = "baseColorFactor"

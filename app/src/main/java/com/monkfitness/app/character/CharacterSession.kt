@@ -996,9 +996,12 @@ class CharacterSession(
                 skinnedRenderables = loaded.renderableEntities
                     .filter { loaded.getName(it) in skinnedNames }.toIntArray()
                 if (skinnedRenderables.isEmpty()) return "$assetPath has no skinned renderable"
-                // The figure is what casts onto the terrace; the room's own parts never cast.
+                // The figure is what casts onto the ground floor; the room's own parts never cast.
+                // It also receives, which is what puts the chin's shade on the neck and the arms'
+                // shade on the torso: without self-receipt a directional key flattens the body.
                 for (entity in skinnedRenderables) {
                     engine.renderableManager.setCastShadows(entity, true)
+                    engine.renderableManager.setReceiveShadows(entity, true)
                 }
 
                 morphTargetsByRenderable = skinnedRenderables.associateWith { entity ->

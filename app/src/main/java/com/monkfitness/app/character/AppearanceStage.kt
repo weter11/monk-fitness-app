@@ -268,12 +268,16 @@ internal class AppearanceStage(
         val part = Part(mesh, entity, drawn.toMutableList())
         parts += part
         val morph = buildMorphTargets(part)
+        // Only the garment takes part in the shadow pass: it is the surface the key light has to fall
+        // across for the folds to read, and it casts onto the floor the body's own quad carries. Eyes
+        // and hair stay out of it, so a cornea never draws a hard edge across the cheek.
+        val shaded = mesh.primitives.any { it.material == APPAREL_MATERIAL }
 
         val builder = RenderableManager.Builder(mesh.primitives.size)
             .boundingBox(boxOf(mesh.bounds))
             .culling(false)
-            .castShadows(false)
-            .receiveShadows(false)
+            .castShadows(shaded)
+            .receiveShadows(shaded)
             // A skinned renderable is DYNAMIC to Filament even though only the GPU moves the
             // vertices: the engine refuses skinning on STATIC geometry.
             .geometryType(RenderableManager.Builder.GeometryType.DYNAMIC)

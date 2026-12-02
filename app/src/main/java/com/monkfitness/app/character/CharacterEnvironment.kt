@@ -51,14 +51,14 @@ enum class CharacterEnvironment(
     /** Clean neutral cyc: high-key and soft, so nothing in the room competes with an X-ray inspection. */
     STUDIO(
         "studio",
-        key = EnvironmentLight(1.00f, 0.97f, 0.94f, 72_000f, -0.58f, -0.70f, 0.42f),
-        fill = EnvironmentLight(0.86f, 0.92f, 1.00f, 34_000f, -0.28f, -0.42f, -0.86f),
-        rim = EnvironmentLight(1.00f, 1.00f, 1.00f, 42_000f, 0.82f, -0.30f, 0.25f),
+        key = EnvironmentLight(1.00f, 0.97f, 0.94f, 94_000f, -0.58f, -0.70f, 0.42f),
+        fill = EnvironmentLight(0.86f, 0.92f, 1.00f, 46_000f, -0.28f, -0.42f, -0.86f),
+        rim = EnvironmentLight(1.00f, 1.00f, 1.00f, 54_000f, 0.82f, -0.30f, 0.25f),
         sky = EnvironmentSky(
-            horizonRed = 0.56f, horizonGreen = 0.57f, horizonBlue = 0.59f,
-            zenithRed = 0.44f, zenithGreen = 0.45f, zenithBlue = 0.47f,
-            groundRed = 0.24f, groundGreen = 0.24f, groundBlue = 0.25f,
-            lux = 26_000f
+            horizonRed = 0.60f, horizonGreen = 0.61f, horizonBlue = 0.63f,
+            zenithRed = 0.50f, zenithGreen = 0.51f, zenithBlue = 0.53f,
+            groundRed = 0.30f, groundGreen = 0.30f, groundBlue = 0.31f,
+            lux = 42_000f
         ),
         exposure = EnvironmentExposure(aperture = 13f, shutterSpeed = 1f / 160f, sensitivity = 100f)
     ),
@@ -81,16 +81,16 @@ enum class CharacterEnvironment(
     /** An outdoor deck: low warm sun, blue sky bounce, and a rim that separates the body from hills. */
     OUTDOOR_TERRACE(
         "terrace",
-        key = EnvironmentLight(1.00f, 0.86f, 0.70f, 95_000f, -0.42f, -0.52f, 0.74f),
-        fill = EnvironmentLight(0.72f, 0.82f, 1.00f, 30_000f, -0.30f, -0.34f, -0.89f),
-        rim = EnvironmentLight(1.00f, 0.92f, 0.82f, 36_000f, 0.78f, -0.18f, -0.32f),
+        key = EnvironmentLight(1.00f, 0.88f, 0.74f, 122_000f, -0.42f, -0.52f, 0.74f),
+        fill = EnvironmentLight(0.72f, 0.82f, 1.00f, 42_000f, -0.30f, -0.34f, -0.89f),
+        rim = EnvironmentLight(1.00f, 0.92f, 0.82f, 48_000f, 0.78f, -0.18f, -0.32f),
         sky = EnvironmentSky(
-            horizonRed = 0.52f, horizonGreen = 0.60f, horizonBlue = 0.72f,
-            zenithRed = 0.26f, zenithGreen = 0.40f, zenithBlue = 0.68f,
-            groundRed = 0.20f, groundGreen = 0.22f, groundBlue = 0.17f,
-            lux = 30_000f
+            horizonRed = 0.58f, horizonGreen = 0.66f, horizonBlue = 0.77f,
+            zenithRed = 0.32f, zenithGreen = 0.47f, zenithBlue = 0.75f,
+            groundRed = 0.26f, groundGreen = 0.28f, groundBlue = 0.22f,
+            lux = 46_000f
         ),
-        exposure = EnvironmentExposure(aperture = 16f, shutterSpeed = 1f / 160f, sensitivity = 100f),
+        exposure = EnvironmentExposure(aperture = 16f, shutterSpeed = 1f / 200f, sensitivity = 100f),
         floorPart = "Deck"
     ),
 
