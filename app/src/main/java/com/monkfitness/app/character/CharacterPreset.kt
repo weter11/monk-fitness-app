@@ -1,6 +1,5 @@
 package com.monkfitness.app.character
 
-import com.monkfitness.app.BuildConfig
 import com.monkfitness.app.anatomy.MuscleLayer
 
 /**
@@ -70,11 +69,7 @@ enum class CharacterPreset(
         bodyAssetPath = "characters/humanoid_monk.glb",
         superficialAssetPath = "characters/muscles_sup.glb",
         deepAssetPath = "characters/muscles_deep.glb",
-        appearanceAssetPath = if (BuildConfig.MONK_CLOTH_CHARACTER) {
-            "characters/appearance_monk_cloth.glb"
-        } else {
-            "characters/appearance_monk.glb"
-        },
+        appearanceAssetPath = "characters/appearance_monk.glb",
         clothBones = 10,
         groundAnchored = true,
         ownLook = true
