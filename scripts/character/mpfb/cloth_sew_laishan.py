@@ -57,6 +57,7 @@ ap.add_argument("--render", default="")
 ap.add_argument("--res", default="1000x1500")
 ap.add_argument("--samples", type=int, default=24)
 ap.add_argument("--no-self-collision", action="store_true")
+ap.add_argument("--verbose", action="store_true", help="log every pattern and seam measurement")
 ap.add_argument("--keep", default="", help="write the .blend here for inspection")
 a = ap.parse_args(argv)
 

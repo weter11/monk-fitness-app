@@ -70,10 +70,12 @@ Other measured properties of the baked garment:
    because hiding it would misrepresent the experiment.
 4. **The trousers penetrate the legs by up to 56 mm** at the crotch, where a leg tube has to overlap
    the pelvis. They are covered by the tunic there.
-5. **Level 2 subdivisions were not baked.** The brief asks for a level-2 subdivision; at level 2 the
-   bake costs ≈ 18 s per frame here (28 k cloth vertices), about 14 minutes for 45 frames. The
-   shipped asset is level 1 (6 832 tunic vertices). The pipeline takes `--subdiv 2` and was measured
-   at that cost, not silently reduced.
+5. **The shipped bake is level 1, and level 2 measures worse.** The brief asks for level 2, so it was
+   baked: 45 frames in 25 s (26 686 tunic vertices). Its seam closure is the worse of the two — 11 of
+   15 seams within 45 mm, and **0 of 82 wrap pairs and 0 of 33 sash pairs welded** (level 1: 13 of 15,
+    wraps 42/42 and sash 13/17 welded) at the same force cap, because the finer mesh carries more
+   sewing springs per seam. Coverage is 1.00 either way. The shipped asset is the level-1 bake; run
+   `--subdiv 2` to reproduce the comparison.
 
 ## Device check (Adreno 735 handset, debug host)
 
