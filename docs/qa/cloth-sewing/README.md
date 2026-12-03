@@ -53,7 +53,9 @@ Other measured properties of the baked garment:
 - non-manifold edges **0**; the open edges are the hems, cuffs, neckline and the armpit gather
 - fold relief p95: tunic 17.1 mm, trousers 14.8 mm, wraps 12.4 mm, sash 14.5 mm
 - surface area: tunic 1.17 m², trousers 1.06 m²
-- body surface: 25 350 vertices, 63 joints, 0 boundary and 0 non-manifold edges
+- body surface: 25 346 vertices, 63 joints, 0 boundary and 0 non-manifold edges once the exporter's
+  UV-seam vertex splits are welded by position (18 988 welded vertices; index adjacency alone reports
+  12 046 rims, which are chart seams, not holes)
 
 ## Known defects (do not read this as a finished garment)
 
