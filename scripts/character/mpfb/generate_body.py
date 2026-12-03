@@ -40,6 +40,10 @@ BONES = [
     ('Hips', None, (-0.0, 0.95, 0.0)),
     ('Spine', 'Hips', (0.0, 0.0, 0.0)),
     ('Chest', 'Spine', (0.0, 0.4851064, 0.0)),
+    # Mesh-space pivots. `warp_to_rig` slides each bone region onto these points, so this table is
+    # what authored the surface's height; the runtime rig's neck/head pivots are written by
+    # export_glb.py at the mesh's own landmarks (1.4471 / 1.4580). Following them here would drag
+    # the head 60.7 mm down and re-cut the subdivision threshold.
     ('Neck', 'Chest', (0.0, 0.072766, 0.0)),
     ('Head', 'Neck', (0.0, 0.072766, 0.0)),
     ('HeadTop_End', 'Head', (0.0, 0.072766, 0.0)),
@@ -67,11 +71,13 @@ BONES = [
     ('RightArm', 'RightScapula', (-0.1859574, 0.0, 0.0)),
     ('RightForeArm', 'RightArm', (0.0, -0.3234043, 0.0)),
     ('RightHand', 'RightForeArm', (0.0, -0.2668085, 0.0)),
-    ('RightHandThumb', 'RightHand', (0.0202128, -0.0161702, 0.0242553)),
-    ('RightHandIndex', 'RightHand', (0.0121277, -0.0485106, 0.0)),
-    ('RightHandMiddle', 'RightHand', (0.0040426, -0.0505319, 0.0)),
-    ('RightHandRing', 'RightHand', (-0.0040426, -0.0485106, 0.0)),
-    ('RightHandPinky', 'RightHand', (-0.0121277, -0.0444681, 0.0)),
+    # Mirrored in x, not copied: the right hand's digits fan outward from the palm, so its proximal
+    # bones point 14 deg lateral instead of 14 deg across the palm.
+    ('RightHandThumb', 'RightHand', (-0.0202128, -0.0161702, 0.0242553)),
+    ('RightHandIndex', 'RightHand', (-0.0121277, -0.0485106, 0.0)),
+    ('RightHandMiddle', 'RightHand', (-0.0040426, -0.0505319, 0.0)),
+    ('RightHandRing', 'RightHand', (0.0040426, -0.0485106, 0.0)),
+    ('RightHandPinky', 'RightHand', (0.0121277, -0.0444681, 0.0)),
     ('RightHandThumb2', 'RightHandThumb', (0.03034, 0.00612, 0.08231)),
     ('RightHandIndex2', 'RightHandIndex', (7e-05, -0.02534, 0.0841)),
     ('RightHandIndex3', 'RightHandIndex2', (0.01383, -0.02159, 3e-05)),

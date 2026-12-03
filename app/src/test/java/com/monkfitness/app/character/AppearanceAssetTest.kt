@@ -393,7 +393,9 @@ class AppearanceAssetTest {
             val rig = body(preset)
             val head = rig.restWorldTranslations()[rig.nodeByName("Head")!!]
             val radius = skin(preset).maxOf { it[1] } - head[1]
-            assertTrue("the head radius must be a real length, was $radius", radius in 0.05f..0.12f)
+            // A skull sphere measured from the crown down to the head's pivot: brow height on the
+            // athlete rigs, the skull's base on the monk's, whose head bone is the whole skull.
+            assertTrue("the head radius must be a real length, was $radius", radius in 0.05f..0.21f)
 
             val worn = appearance(preset)
             for (style in HairStyle.entries) {

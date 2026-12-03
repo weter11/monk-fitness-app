@@ -29,9 +29,11 @@ BONES = [
     ('Hips', None, (-0.0, 0.95, 0.0)),
     ('Spine', 'Hips', (0.0, 0.0, 0.0)),
     ('Chest', 'Spine', (0.0, 0.4851064, 0.0)),
-    ('Neck', 'Chest', (0.0, 0.072766, 0.0)),
-    ('Head', 'Neck', (0.0, 0.072766, 0.0)),
-    ('HeadTop_End', 'Head', (0.0, 0.072766, 0.0)),
+    # The neck pivot sits at the mesh's neck junction and the head pivot at the skull's base, so a
+    # nod swings the crown (0.2002 m above the head) instead of the chin (0.032 m below it).
+    ('Neck', 'Chest', (0.0, 0.0119936, 0.0)),
+    ('Head', 'Neck', (0.0, 0.0109, 0.0)),
+    ('HeadTop_End', 'Head', (0.0, 0.2002, 0.0)),
     ('LeftShoulder', 'Chest', (0.0, 0.0, 0.0)),
     ('LeftScapula', 'LeftShoulder', (0.0, 0.0, 0.0)),
     ('LeftArm', 'LeftScapula', (0.1859574, 0.0, 0.0)),
@@ -56,11 +58,13 @@ BONES = [
     ('RightArm', 'RightScapula', (-0.1859574, 0.0, 0.0)),
     ('RightForeArm', 'RightArm', (0.0, -0.3234043, 0.0)),
     ('RightHand', 'RightForeArm', (0.0, -0.2668085, 0.0)),
-    ('RightHandThumb', 'RightHand', (0.0202128, -0.0161702, 0.0242553)),
-    ('RightHandIndex', 'RightHand', (0.0121277, -0.0485106, 0.0)),
-    ('RightHandMiddle', 'RightHand', (0.0040426, -0.0505319, 0.0)),
-    ('RightHandRing', 'RightHand', (-0.0040426, -0.0485106, 0.0)),
-    ('RightHandPinky', 'RightHand', (-0.0121277, -0.0444681, 0.0)),
+    # Mirrored in x, not copied: the right hand's digits fan outward from the palm, so its proximal
+    # bones point 14 deg lateral instead of 14 deg across the palm.
+    ('RightHandThumb', 'RightHand', (-0.0202128, -0.0161702, 0.0242553)),
+    ('RightHandIndex', 'RightHand', (-0.0121277, -0.0485106, 0.0)),
+    ('RightHandMiddle', 'RightHand', (-0.0040426, -0.0505319, 0.0)),
+    ('RightHandRing', 'RightHand', (0.0040426, -0.0485106, 0.0)),
+    ('RightHandPinky', 'RightHand', (0.0121277, -0.0444681, 0.0)),
     ('RightHandThumb2', 'RightHandThumb', (0.03034, 0.00612, 0.08231)),
     ('RightHandIndex2', 'RightHandIndex', (7e-05, -0.02534, 0.0841)),
     ('RightHandIndex3', 'RightHandIndex2', (0.01383, -0.02159, 3e-05)),

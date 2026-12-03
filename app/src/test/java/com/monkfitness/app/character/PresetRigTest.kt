@@ -79,9 +79,27 @@ class PresetRigTest {
         for (preset in CharacterPreset.entries) {
             val body = rig(preset.bodyAssetPath)
             val world = body.restWorldTransforms()
+            // A preset that authors a bone its surface was built around may move it; everything the
+            // asset does not author must still be the baseline's byte for byte.
+            val moved = movedPivots(preset)
+            if (moved.isNotEmpty()) {
+                // An exemption that hides nothing is a stale claim: each authored bone must differ.
+                val names = body.jointNodes.map { body.nodes[it].name }
+                for (name in moved) {
+                    val index = names.indexOf(name)
+                    assertTrue("${preset.id} authors $name, but the bone is missing", index >= 0)
+                    val actual = world[body.jointNodes[index]]
+                    val expected = baseWorld[base.jointNodes[index]]
+                    assertTrue(
+                        "${preset.id} $name is exempt from the shared rig but did not move",
+                        (0 until 16).any { abs(expected[it] - actual[it]) > 1e-4f }
+                    )
+                }
+            }
             // The baseline predates the articulated digits, so only the shared prefix is comparable.
             for (index in 0 until minOf(base.jointNodes.size, body.jointNodes.size)) {
                 val name = body.nodes[body.jointNodes[index]].name
+                if (name in moved) continue
                 val expected = baseWorld[base.jointNodes[index]]
                 val actual = world[body.jointNodes[index]]
                 for (entry in 0 until 16) {
@@ -103,6 +121,20 @@ class PresetRigTest {
             }
         }
     }
+
+    /**
+     * Bones the monk's asset authors rather than inherits: the neck/head chain its own bind moves
+     * (the pivot is at the skull's base, not the brow) and the right hand's five proximal digits,
+     * whose offsets were copied from the left and now mirror it. Everything else stays the
+     * baseline's byte for byte, and each name here must actually differ.
+     */
+    private val MONK_AUTHORED = setOf(
+        "Neck", "Head", "HeadTop_End",
+        "RightHandThumb", "RightHandIndex", "RightHandMiddle", "RightHandRing", "RightHandPinky"
+    )
+
+    private fun movedPivots(preset: CharacterPreset): Set<String> =
+        if (preset == CharacterPreset.MONK) MONK_AUTHORED else emptySet()
 
     @Test
     fun everyPresetResolvesEveryMappedJoint() {

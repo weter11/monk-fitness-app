@@ -229,9 +229,18 @@ class HelperBindTest {
     @Test
     fun everyMuscleAssetKeepsTheBodyRigAsItsJointPrefix() {
         // The host passes the body's own skinning buffer into the layer's palette, so the first joints
-        // must be the rig's, matrix for matrix: any edit there would move the whole body.
+        // must be the rig's, matrix for matrix: any edit there would move the whole body. A preset
+        // that reuses another preset's muscle files did not export them — the prefix is the exporting
+        // body's, and the runtime still uploads whichever body is drawn.
         for (layer in layers) {
-            val body = layer.body
+            val owner = CharacterPreset.entries.first {
+                it.muscleAssetPath(layer.layer) == layer.preset.muscleAssetPath(layer.layer)
+            }
+            val body = if (owner === layer.preset) {
+                layer.body
+            } else {
+                GltfRig.parse(File("src/main/assets/${owner.bodyAssetPath}").readBytes())
+            }
             assertTrue(
                 "${layer.name} prefixes the rig's ${body.jointNodes.size} joints",
                 body.jointNodes.size >= layer.binds.skinJoints

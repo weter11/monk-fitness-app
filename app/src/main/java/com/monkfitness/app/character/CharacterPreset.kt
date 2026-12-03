@@ -1,6 +1,7 @@
 package com.monkfitness.app.character
 
 import com.monkfitness.app.anatomy.MuscleLayer
+import com.monkfitness.app.animation.SkeletonDefinition
 
 /**
  * A body archetype: the skin asset the camera sees and the muscle layers sculpted to sit inside it.
@@ -39,7 +40,12 @@ enum class CharacterPreset(
      * skin. The athlete garments are cut for the athlete assets and the monk's skin maps are the
      * surface itself, so a body switch may only carry over what the target can actually draw.
      */
-    val ownLook: Boolean = false
+    val ownLook: Boolean = false,
+    /**
+     * The bind stance this preset's rig was authored in. Poses stay on the engine's shared
+     * definition; only a body whose mesh moved a pivot states its own.
+     */
+    val bindDefinition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
 ) {
     MALE_ATHLETIC(
         id = "male_athletic",
@@ -72,7 +78,8 @@ enum class CharacterPreset(
         appearanceAssetPath = "characters/appearance_monk.glb",
         clothBones = 10,
         groundAnchored = true,
-        ownLook = true
+        ownLook = true,
+        bindDefinition = SkeletonDefinition.MONK
     );
 
     /** Every joint the asset carries: the 52 the pose drives, then the cloth and floor roots. */

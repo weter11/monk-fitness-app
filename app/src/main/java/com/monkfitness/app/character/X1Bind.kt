@@ -43,7 +43,7 @@ object X1Bind {
         val pelvisY = MonkJointResolver.restPelvisHeight(definition)
         val chestY = pelvisY + definition.torsoLength
         val neckY = chestY + definition.neckLength
-        val headY = neckY + definition.neckLength
+        val headY = neckY + definition.headOffset
         val out = LinkedHashMap<Joint, Vector3>()
 
         fun put(joint: Joint, x: Float, y: Float, z: Float) {
