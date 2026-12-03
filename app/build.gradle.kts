@@ -31,6 +31,11 @@ android {
         val filamentCharacter = (project.findProperty("monk.filamentCharacter") as String?)?.toBoolean() ?: true
         buildConfigField("boolean", "FILAMENT_CHARACTER_ENABLED", filamentCharacter.toString())
 
+        // Experimental: `-Pmonk.clothCharacter=true` dresses the monk in the Blender cloth-sewn
+        // asset instead of the cut wardrobe. Off by default, so the shipped look is untouched.
+        val clothCharacter = (project.findProperty("monk.clothCharacter") as String?)?.toBoolean() ?: false
+        buildConfigField("boolean", "MONK_CLOTH_CHARACTER", clothCharacter.toString())
+
         ndk {
             abiFilters += "arm64-v8a"
         }

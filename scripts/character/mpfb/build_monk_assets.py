@@ -611,6 +611,20 @@ def ring_at(centre, radii, angles, axes):
                      for t in angles])
 
 
+def load_garment(path):
+    """A wardrobe baked or cut elsewhere, carrying its own skin weights in the palette's slots."""
+    archive = np.load(path, allow_pickle=True)
+    parts = {}
+    for name in (str(value) for value in archive["parts"]):
+        parts[name] = (archive[name + "/vertices"].astype(np.float64),
+                       archive[name + "/normals"].astype(np.float64),
+                       archive[name + "/faces"].astype(np.int64),
+                       archive[name + "/uv"].astype(np.float64),
+                       archive[name + "/joints"].astype(np.uint8),
+                       archive[name + "/weights"].astype(np.float32))
+    return parts
+
+
 def build_robe(npz):
     positions = npz["positions"].astype(np.float64)
     parts = {}
@@ -1183,7 +1197,7 @@ def build_body(npz, textures, out_path):
     return write_glb(doc, buf, out_path), len(SKIN_JOINTS)
 
 
-def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
+def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path, cloth=None):
     linen_albedo, linen_normal, linen_rough, iris = textures
     buf = Buffer()
     meshes = []
@@ -1221,8 +1235,12 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
               "colours": []}
     ranges = {}
     base = 0
-    for name, (vertices, normals, faces, uvs) in robe_parts.items():
-        joints, weights = robe_weights(name, vertices, joint_index)
+    for name, part in robe_parts.items():
+        vertices, normals, faces, uvs = part[:4]
+        if len(part) > 4:
+            joints, weights = part[4], part[5]
+        else:
+            joints, weights = robe_weights(name, vertices, joint_index)
         tint = np.array(GARMENT_TINTS.get(name, (1.0, 1.0, 1.0, 1.0)), np.float32)
         merged["vertices"].append(vertices)
         merged["normals"].append(normals)
@@ -1264,7 +1282,8 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
                           deltas.min(axis=0), deltas.max(axis=0))
             garment_targets.append({"POSITION": acc})
         meshes.append({"name": name, "weights": [0.0] * len(morph_names),
-                       "extras": {"targetNames": morph_names, "parts": ranges},
+                       "extras": {"targetNames": morph_names, "parts": ranges,
+                                  **({"cloth": cloth} if cloth else {})},
                        "primitives": [{"attributes": attributes, "indices": indices,
                                        "material": 2, "mode": 4, "targets": garment_targets}]})
 
@@ -1346,10 +1365,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--body-npz", required=True)
     ap.add_argument("--masks", required=True)
+    ap.add_argument("--garment-npz", default="",
+                    help="a garment baked by cloth_sew_laishan.py; replaces the procedural robe")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--eyes-from", default=os.path.join(
         REPO, "app", "src", "main", "assets", "characters", "appearance_athletic.glb"))
     ap.add_argument("--report", required=True)
+    ap.add_argument("--cloth-report", default="",
+                    help="sewing pipeline report; its measurements ship in the garment extras")
     args = ap.parse_args(argv)
 
     npz = np.load(args.body_npz, allow_pickle=True)
@@ -1372,16 +1395,29 @@ def main():
     linen = build_linen_textures()
     stone = build_stone_texture()
 
-    robe = build_robe(npz)
+    robe = load_garment(args.garment_npz) if args.garment_npz else build_robe(npz)
 
     os.makedirs(args.out_dir, exist_ok=True)
     body_path = os.path.join(args.out_dir, "humanoid_monk.glb")
     appearance_path = os.path.join(args.out_dir, "appearance_monk.glb")
     body_bytes, joint_count = build_body(npz, (albedo, normal_map, rough_gray, stone), body_path)
+    cloth_evidence = None
+    if args.cloth_report:
+        with open(args.cloth_report) as handle:
+            sewing = json.load(handle)
+        cloth_evidence = {
+            "sewing_force_max": sewing.get("sewing_force_max"),
+            "collision_outer_mm": sewing.get("collision_outer_mm"),
+            "frames": sewing.get("frames"),
+            "subdivision": sewing.get("subdivision"),
+            "closure_mm": {k: v["max_mm"] for k, v in sewing.get("closure", {}).items()},
+            "chest_coverage": sewing.get("metrics", {}).get("tunic", {}).get("chest_coverage"),
+        }
     appearance_bytes = build_appearance(robe, (eyes_positions, eyes_normals, eyes_uv, eyes_joints,
                                                eyes_weights, eye_primitives),
                                         (linen[0], linen[1], linen[2], iris),
-                                        [str(x) for x in npz["morph_names"]], npz, appearance_path)
+                                        [str(x) for x in npz["morph_names"]], npz, appearance_path,
+                                        cloth=cloth_evidence)
 
     report = {
         "body": {"bytes": body_bytes, "joints": joint_count, "ground": GROUND_BONE,
