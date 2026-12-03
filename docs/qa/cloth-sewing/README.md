@@ -75,6 +75,22 @@ Other measured properties of the baked garment:
    shipped asset is level 1 (6 832 tunic vertices). The pipeline takes `--subdiv 2` and was measured
    at that cost, not silently reduced.
 
+## Device check (Adreno 735 handset, debug host)
+
+Built with `-Pmonk.filamentCharacter=true -Pmonk.clothCharacter=true`, installed, and driven to the
+monk preset with `--es action preset --es instance monk`:
+
+```
+preset=monk skinned=5 fps=59 p95=1.61ms pen_mm=0.00 spring=4/3.03..12.94mm
+frames 2580 -> 3752 over 19.5 s = 60.1 fps measured from the counter
+```
+
+`monk.clothCharacter=true` resolves the wardrobe to `appearance_monk_cloth.glb`; the installed APK
+carries that entry at 5 076 464 bytes and its `BuildConfig.MONK_CLOTH_CHARACTER` is `true`, and no
+appearance error was logged. The four spring chains are live on the sewn garment (3–13 mm of sash and
+hem displacement). `device-readout.png` is the readout, not the garment: the debug panel covers the
+figure, so this is a performance claim, not a look claim.
+
 ## Files
 
 - `scripts/character/mpfb/cloth_patterns.py` — pattern drafting: measured sections, panels, seam table
