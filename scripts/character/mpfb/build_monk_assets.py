@@ -145,6 +145,36 @@ def smooth_noise(shape, cell, rng, octaves=3):
     return total / weight
 
 
+def fill_gaps(image, covered, rounds=4):
+    """Push painted texels outward over the gaps between triangles.
+
+    Texel centres miss the thin triangles a body atlas is made of, and the flat fallback behind
+    them is what read as a white grid of dots across the nose and cheeks. Dilating the paint into
+    the gaps (and giving every island a small gutter, which also stops mip bleed at a seam) fixes
+    both; whatever is left is far from any chart and gets the painted mean, never a pale placeholder.
+    """
+    out = image.astype(np.float64).copy()
+    mask = covered.copy()
+    for _ in range(rounds):
+        acc = np.zeros_like(out)
+        count = np.zeros(mask.shape, np.float64)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                moved = np.roll(np.roll(out, dy, axis=0), dx, axis=1)
+                near = np.roll(np.roll(mask, dy, axis=0), dx, axis=1)
+                acc += moved * near[..., None]
+                count += near
+        grow = (~mask) & (count > 0)
+        out[grow] = acc[grow] / count[grow][:, None]
+        mask |= grow
+    if (~mask).any():
+        fill = out[mask].mean(axis=0) if mask.any() else np.zeros(out.shape[2])
+        out[~mask] = fill
+    return out
+
+
 def rasterise(uv, faces, positions, size):
     """Bake a mesh's 3-D position per texel of its own UV chart.
 
@@ -235,21 +265,25 @@ def build_skin_textures(npz, masks, size=TEXTURE_SIZE, normal_size=1024, rough_s
             dy_eye = pos_map[..., 1] - float(centre[1])
             dz = pos_map[..., 2] - float(centre[2])
             front = smoothstep(-0.012, 0.018, dz)
-            brow = np.exp(-((dx / 0.030) ** 2 + ((dy_eye - 0.032) / 0.010) ** 2)) * front
+            # A shallow arch over the brow ridge, narrower than a forehead band: a wide soft gaussian
+            # reads as a smear across the whole lower forehead rather than as an eyebrow.
+            arch = 0.017 + 0.006 * (1.0 - np.clip((dx / 0.022) ** 2, 0.0, 1.0))
+            brow = np.exp(-((dx / 0.024) ** 2 + ((dy_eye - arch) / 0.0056) ** 2)) * front
             socket = np.exp(-((dx / 0.044) ** 2 + (dy_eye / 0.032) ** 2)) * front
             lid = np.exp(-((dx / 0.036) ** 2 + ((dy_eye - 0.004) / 0.012) ** 2)) * front
-            tone = tone * (1.0 - 0.78 * brow[..., None]) + BROW_TONE * (0.78 * brow[..., None])
+            tone = tone * (1.0 - 0.90 * brow[..., None]) + BROW_TONE * (0.90 * brow[..., None])
             tone *= (1.0 - 0.16 * socket[..., None])
             tone *= (1.0 - 0.10 * lid[..., None])
 
     albedo = srgb(np.clip(tone, 0, 1))
-    albedo[~covered] = np.array([200, 160, 140], np.uint8)
+    albedo = fill_gaps(albedo, covered, rounds=4).astype(np.uint8)
 
-    # Pore relief: two noise octaves at texel scale plus a fine wrinkle field on the whole body.
-    pores = smooth_noise((normal_size, normal_size), 3.0, rng, 2) - 0.5
-    fine = smooth_noise((normal_size, normal_size), 5.0, rng, 2) - 0.5
+    # Pore relief: a soft field at a few millimetres, not at texel scale — a 1-px gradient is a
+    # mirror-sharp normal and sparkles white under a broad key, which read as speckles on the face.
+    pores = smooth_noise((normal_size, normal_size), 6.0, rng, 2) - 0.5
+    fine = smooth_noise((normal_size, normal_size), 12.0, rng, 2) - 0.5
     height = 0.6 * pores + 0.4 * fine
-    gy, gx = np.gradient(height * 0.7)
+    gy, gx = np.gradient(height * 0.35)
     length = np.sqrt(gx * gx + gy * gy + 1.0)
     normal = np.stack([-gx / length, -gy / length, 1.0 / length], axis=-1)
     normal_rgb = srgb(normal * 0.5 + 0.5)
@@ -388,6 +422,23 @@ def profile_at(points, y):
             return (points[i][1] + (points[i + 1][1] - points[i][1]) * t,
                     points[i][2] + (points[i + 1][2] - points[i][2]) * t)
     return points[-1][1], points[-1][2]
+
+
+def profile_at4(points, y):
+    """Interpolate a `(height, half_width, half_depth, centre_z)` profile at [y]."""
+    ys = [p[0] for p in points]
+    if y <= ys[0]:
+        return points[0][1], points[0][2], points[0][3]
+    if y >= ys[-1]:
+        return points[-1][1], points[-1][2], points[-1][3]
+    for i in range(len(points) - 1):
+        if ys[i] <= y <= ys[i + 1]:
+            t = (y - ys[i]) / (ys[i + 1] - ys[i])
+            t = t * t * (3 - 2 * t)
+            return (points[i][1] + (points[i + 1][1] - points[i][1]) * t,
+                    points[i][2] + (points[i + 1][2] - points[i][2]) * t,
+                    points[i][3] + (points[i + 1][3] - points[i][3]) * t)
+    return points[-1][1], points[-1][2], points[-1][3]
 
 
 def normals_of(vertices, faces):
@@ -564,66 +615,8 @@ def build_robe(npz):
     positions = npz["positions"].astype(np.float64)
     parts = {}
 
-    angles = np.linspace(0.0, 2 * math.pi, 24, endpoint=False)
+    angles = np.linspace(0.0, 2 * math.pi, 32, endpoint=False)
     axes = (np.array([1.0, 0, 0]), np.array([0, 0, 1.0]))
-
-    # ---- tunic: a loose vest over the shoulders, flaring to mid-thigh
-    #
-    # The profile is the body's own anatomy with a clearance, sampled off this mesh: measuring a band
-    # instead (biggest lateral gap = the torso) reads the arms whenever the gap is the local maximum,
-    # which is what made the first tunic a barrel around the elbows.
-    hem, shoulder = 0.735, 1.452
-    # Measured off the torso alone: a band's widest point among vertices inside |x| < 0.26 is the
-    # chest, not the arm that hangs beside it. A 0.165 cutoff (the old value) clipped the chest's own
-    # sides, so the tunic was built *inside* the pectorals and the bare body occluded it.
-    profile = []
-    for knot in (0.735, 0.880, 1.000, 1.100, 1.250, 1.350, 1.420, 1.452):
-        window = positions[np.abs(positions[:, 1] - knot) < 0.025]
-        torso = window[np.abs(window[:, 0]) < 0.26]
-        if len(torso) < 20:
-            torso = window
-        half_width = float(np.percentile(np.abs(torso[:, 0]), 97)) if len(torso) else 0.14
-        half_depth = float(np.percentile(np.abs(torso[:, 2]), 97)) if len(torso) else 0.10
-        clearance = 0.0235 if knot < 1.30 else 0.0235
-        profile.append((knot, half_width + clearance, half_depth + clearance))
-    # The skirt has to be deeper than the trouser legs it covers: a window measured between the
-    # shoulders and the hem reads the torso, and the legs are what set the depth down there.
-    # Around the pelvis and upper thighs the loft is opened by a further 22 mm: a deep air squat
-    # flexes the hip through a right angle, and the cloth has to hold the thigh's new radius. The
-    # opening fades out by the waist so the chest silhouette stays inside the 20 mm garment budget.
-    profile = [
-        (
-            knot,
-            half_width + 0.022 * (1.0 - smoothstep(0.92, 1.02, knot))
-            + 0.015 * (1.0 - smoothstep(0.78, 0.92, knot)),
-            (max(half_depth, 0.146) if knot <= 0.90 else half_depth)
-            + 0.022 * (1.0 - smoothstep(0.92, 1.02, knot)) + 0.0065,
-        )
-        for (knot, half_width, half_depth) in profile
-    ]
-    count = 20
-    rings = []
-    for i in range(count):
-        t = i / (count - 1)
-        y = hem + (shoulder - hem) * t
-        a, b = profile_at(profile, y)
-        rings.append(ring_at(np.array([0.0, y, 0.004]), (a, b), angles, axes))
-    rings = np.array(rings)
-    # Armholes: the top edge dips at the sides and stays high at the front and back, so the tunic
-    # reads as sleeveless instead of swallowing the deltoids. `|cos|` is 1 at front/back and 0 at the
-    # sides, so the *side* is the low edge; the previous `1 - |cos|` lifted the sides instead and made
-    # the top band climb, which is what turned its normals inward.
-    for i in range(count - 4, count):
-        blend = (i - (count - 5)) / 4.0
-        for k, angle in enumerate(angles):
-            dip = 1.315 + 0.13 * (abs(math.cos(angle)) ** 2.5)
-            uniform = hem + (shoulder - hem) * (i / (count - 1))
-            rings[i, k, 1] = uniform + (dip - uniform) * blend
-    # Keep every top band descending with ring index: an upward band at the wavy armhole edge has an
-    # inward radial normal no matter which way its faces are wound.
-    for i in range(count - 2, count - 5, -1):
-        rings[i, :, 1] = np.minimum(rings[i, :, 1], rings[i + 1, :, 1] - 0.008)
-    tunic = loft(rings, True, 1.35, 0.10)
 
     # ---- trousers: one tapered tube per leg, off the leg's own measured radius
     #
@@ -631,6 +624,7 @@ def build_robe(npz):
     # the outer side of the leg, which pushed each tube 40 mm past the tunic and left the tube's open
     # top edge exposed under the sash. The waist reaches to 1.010, inside the sash band, so the top edge
     # is under the wrap and the hem of the tunic covers the hip.
+    trouser_legs = {}
     for side, sign in (("L", 1.0), ("R", -1.0)):
         leg = positions[(positions[:, 0] * sign > 0.02) & (np.abs(positions[:, 0]) < 0.16) &
                         (positions[:, 1] < 0.905) & (positions[:, 1] > 0.06)]
@@ -650,62 +644,162 @@ def build_robe(npz):
             half_z = min(0.105, 0.5 * float(window[:, 2].max() - window[:, 2].min()))
             knots.append((y, min(half_x, abs(axis_x) - 0.008), half_z))
         knots.sort(key=lambda k: k[0])
-        rings = []
-        steps = 15
-        waist_top = 1.010
-        for i in range(steps):
-            y = waist_top - (waist_top - 0.070) * i / (steps - 1)
-            a, b = profile_at(knots, y)
-            # Radial clearance grows through the hip: 20 mm at the waist, 40 mm across the thigh,
-            # with a further 5 mm of depth where the glute and hamstring carry the squat. The extra
-            # radius is applied symmetrically; the inner walls already meet under the tunic, where
-            # the overlap cannot be seen.
-            hip = float(smoothstep(0.50, 0.905, y))
-            clearance = 0.020 + 0.026 * max(0.0, (0.905 - y) / 0.835) + 0.020 * hip
-            # A deep squat folds the hip through a right angle; the glute and the crease need their
-            # own 10 mm on top of the radial margin, or the skin reaches the cloth at the bottom.
-            clearance += 0.010 * float(smoothstep(0.75, 0.95, y))
-            # Above the sash's bottom edge the trouser waist is hidden under the wrap, so it can be
-            # snug again: the loose hip clearance is what a deep squat needs, and carrying it up to
-            # the waistband pushed the trouser corner outside the sash ellipse.
-            if y > 0.94:
-                snug = float(smoothstep(0.94, 1.01, y))
-                clearance = clearance * (1.0 - snug) + 0.004 * snug
-            if y > 0.905:
-                # The waistband folds in to sit inside the sash rather than flaring over it.
-                fold = min(1.0, (y - 0.905) / 0.050)
-                a = a * (1.0 - fold) + 0.066 * fold
-                b = b * (1.0 - fold) + 0.086 * fold
-            ring = ring_at(
-                np.array([axis_x, y, 0.0]),
-                (a + clearance, b + clearance + 0.010 * hip),
-                angles,
-                axes
-            )
-            # The two tubes overlap under the tunic; without a flat inner wall the left tube reaches
-            # x < 0 inside the right thigh, and the skin shows through the other leg's cloth at the
-            # bottom of a squat. Clamp the inner half at the midline instead: the seam is hidden.
-            if sign > 0:
-                ring[:, 0] = np.maximum(ring[:, 0], 0.0)
-            else:
-                ring[:, 0] = np.minimum(ring[:, 0], 0.0)
-            rings.append(ring)
+        trouser_legs[side] = (sign, axis_x, knots)
+
+    def trouser_ring(side, y):
+        sign, axis_x, knots = trouser_legs[side]
+        a, b = profile_at(knots, y)
+        # Radial clearance grows through the hip: 18 mm at the waist, more across the thigh, with
+        # another 10 mm where the glute and hamstring carry the squat. The extra radius is applied
+        # symmetrically; the inner walls meet under the tunic, where the overlap cannot be seen.
+        hip = float(smoothstep(0.50, 0.905, y))
+        clearance = 0.018 + 0.026 * max(0.0, (0.905 - y) / 0.835) + 0.010 * hip
+        clearance += 0.012 * float(smoothstep(0.75, 0.95, y))
+        # Above the sash's bottom edge the trouser waist is hidden under the wrap, so it can be snug
+        # again: the loose hip clearance is what a deep squat needs, and carrying it up to the
+        # waistband pushed the trouser corner outside the sash ellipse.
+        if y > 0.94:
+            snug = float(smoothstep(0.94, 1.01, y))
+            clearance = clearance * (1.0 - snug) + 0.004 * snug
+        if y > 0.905:
+            # The waistband folds in to sit inside the sash rather than flaring over it.
+            fold = min(1.0, (y - 0.905) / 0.050)
+            a = a * (1.0 - fold) + 0.066 * fold
+            b = b * (1.0 - fold) + 0.086 * fold
+        # Deep-squat clearance: the hip rolls the thigh forward through ~90 degrees, so the front of
+        # the trouser needs its own 15 mm on top of the radial margin. Applied only on the front half
+        # (sin > 0): shifting the whole tube would take the same clearance off the back.
+        front = 0.015 * float(smoothstep(0.78, 0.98, y))
+        ring = ring_at(
+            np.array([axis_x, y, 0.0]),
+            (a + clearance, b + clearance + 0.010 * hip + 0.35 * front),
+            angles,
+            axes
+        )
+        ring[:, 2] += front * np.maximum(0.0, np.sin(angles))
+        # The two tubes overlap under the tunic; without a flat inner wall the left tube reaches
+        # x < 0 inside the right thigh, and the skin shows through the other leg's cloth at the
+        # bottom of a squat. Clamp the inner half at the midline instead: the seam is hidden.
+        if sign > 0:
+            ring[:, 0] = np.maximum(ring[:, 0], 0.0)
+        else:
+            ring[:, 0] = np.minimum(ring[:, 0], 0.0)
+        return ring
+
+    def trouser_envelope(y):
+        """The trousers' section at [y]: widest |x|, centre z and the depth an ellipse needs.
+
+        Two side-by-side leg tubes are a rectangle at their outer back corner while the tunic's
+        section is an ellipse, so the depth is solved from the corner rather than from the tubes'
+        own z extent: a b taken from min/max z still hangs the cloth inside that corner.
+        """
+        points = np.vstack([trouser_ring(side, y) for side in trouser_legs])
+        widest = float(np.abs(points[:, 0]).max())
+        centre = 0.5 * (float(points[:, 2].min()) + float(points[:, 2].max()))
+        reach = np.sqrt(np.maximum(0.05, 1.0 - (points[:, 0] / (widest + 0.012)) ** 2))
+        depth = float(np.max(np.abs(points[:, 2] - centre) / reach))
+        return widest, centre, depth
+
+    # ---- tunic: a fitted Shaolin cross-collar vest, flaring below the belt
+    #
+    # The profile is the body's own cross-section, not a cylinder: width and depth are each measured
+    # as a half extent around the torso's own centre line. Taking |z| instead read the chest's front
+    # as a symmetric radius and pushed the whole garment forward, which is the barrel the first cut
+    # looked like. The arms are excluded by the |x| window; at shoulder height they sit inside it, so
+    # the cap over the deltoid is added deliberately in the top rings rather than measured in. Below
+    # the belt the profile follows the trousers themselves, so the skirt cannot hang inside them.
+    hem, top = 0.735, 1.462
+    profile = []
+    for knot in (0.735, 0.800, 0.900, 0.980, 1.020, 1.100, 1.200, 1.280, 1.340, 1.390, 1.430):
+        window = positions[np.abs(positions[:, 1] - knot) < 0.025]
+        torso = window[np.abs(window[:, 0]) < 0.21]
+        if len(torso) < 20:
+            torso = window
+        # Clamped to the torso's own 0.20 m: above the armpit the window admits the deltoid, and a
+        # half width read from the arm is what rebuilt the barrel at shoulder height.
+        half_width = min(0.200, 0.5 * float(torso[:, 0].max() - torso[:, 0].min())) if len(torso) else 0.16
+        half_depth = 0.5 * float(torso[:, 2].max() - torso[:, 2].min()) if len(torso) else 0.10
+        centre_z = 0.5 * float(torso[:, 2].max() + torso[:, 2].min()) if len(torso) else 0.02
+        if knot <= 1.02 and trouser_legs:
+            # The widest section within the band, not just at the knot: the trousers bulge between
+            # two tunic rows, and a radius sampled only at the knots hangs the cloth inside it.
+            band = [trouser_envelope(yy) for yy in np.linspace(knot - 0.03, knot + 0.03, 7)]
+            half_width = max(half_width, max(item[0] for item in band))
+            half_depth = max(half_depth, max(item[2] for item in band))
+            centre_z = sum(item[1] for item in band) / len(band)
+        # The skirt's own room is the trousers' room plus a cloth gap: the envelope below the belt is
+        # measured from the garment it covers, so there is nothing to add for an A-line.
+        covered = knot <= 1.02 and bool(trouser_legs)
+        # 22 mm through the chest: the V edge sits close to the sternum, and a bent or twisted torso
+        # reaches through a closer fit at the neckline (a sleeve that stays put cannot follow it).
+        clearance = 0.012 if covered else (0.022 if knot > 1.02 else 0.014)
+        profile.append((knot, half_width + clearance, half_depth + clearance, centre_z))
+
+    def top_edge(theta):
+        """The cut edge: a cross-collar V in front, a strap over each deltoid, high at the back.
+
+        The collar bones sit at 1.44 m, so the front edge only dips to 1.394: a deeper scoop leaves
+        the sternum bare between two narrow straps, which reads as flesh spikes at preview scale.
+        """
+        c, s = math.cos(theta), math.sin(theta)
+        if s >= 0.0:
+            edge = 1.394 + 0.048 * (abs(c) ** 0.8)
+        else:
+            edge = 1.442 + (1.462 - 1.442) * (abs(s) ** 1.2)
+        # Open armhole: at the sides the garment stops at the armpit, so a lifted arm leaves through
+        # an edge instead of pushing the deltoid through the cloth it cannot follow.
+        return edge - (edge - 1.345) * smoothstep(0.74, 0.995, abs(c))
+
+    count = 20
+    rings = []
+    for i in range(count):
+        # Rows bunch toward the cut edge: the neckline V and the shoulder cap are what the top two
+        # centimetres describe, and the skirt only needs a few long bands.
+        t = (i / (count - 1)) ** 1.35
+        ring = []
+        for angle in angles:
+            c, s = math.cos(angle), math.sin(angle)
+            # Every row is a fraction of the way from the hem to that angle's own cut edge. Scaling
+            # the height rather than adding a blend keeps the rows from crossing: the first cut let
+            # the ring below the V sit *above* the edge, so the neckline folded over itself.
+            y = hem + (top_edge(angle) - hem) * t
+            a, b, cz = profile_at4(profile, y)
+            # A short cap over the deltoid: the torso ellipse is narrower than the shoulder, so the
+            # top rows widen at the sides only, where the arm leaves the garment. The bulge peaks
+            # below the cut edge and eases off at it, so the silhouette is a rounded cap rather than
+            # a point at the widest vertex.
+            cap = (smoothstep(1.36, 1.43, y) * (1.0 - 0.35 * smoothstep(1.44, 1.462, y))
+                   * (abs(c) ** 2))
+            # Under the arm the side wall tucks inside the upper arm: the chest ellipse is as wide as
+            # the arm's inner edge, so an untucked wall runs through the biceps and the skin shows
+            # through it as spikes at the armpit.
+            tuck = (smoothstep(1.28, 1.36, y) * (1.0 - smoothstep(1.41, 1.452, y))
+                    * smoothstep(0.86, 0.995, abs(c)))
+            ring.append([c * a * (1.0 + 0.10 * cap) * (1.0 - 0.20 * tuck),
+                         y, cz + s * b * (1.0 + 0.03 * cap)])
+        rings.append(ring)
+    tunic = loft(np.array(rings), True, 1.35, 0.10)
+
+    for side in trouser_legs:
+        rings = [trouser_ring(side, 1.010 - (1.010 - 0.070) * i / 9.0) for i in range(10)]
         parts["Trousers_" + side] = loft(rings, True, 0.62, 0.095)
 
     # ---- sash: a banded wrap over the tunic, then two hanging ends
     # The band starts below the tunic's waist knot so it visibly overlaps the trouser waist it covers.
     sash_rings = []
-    for i in range(6):
-        y = 0.955 + 0.030 * i
-        a, b = profile_at(profile, y)
-        sash_rings.append(ring_at(np.array([0.0, y, 0.004]),
-                                  (a + 0.002 + 0.001 * i, b + 0.006 + 0.001 * i), angles, axes))
+    for i in range(4):
+        y = 0.960 + 0.036 * i
+        a, b, cz = profile_at4(profile, y)
+        # Deeper than the tunic by the waistband's own corner: the trouser tube folds to a small
+        # circle at each hip, and its back corner is what the belt has to cover.
+        sash_rings.append(ring_at(np.array([0.0, y, cz + 0.004]),
+                                  (a + 0.006 + 0.001 * i, b + 0.022 + 0.001 * i), angles, axes))
     parts["Sash_Band"] = loft(sash_rings, True, 1.2, 0.03)
 
     for side, sign in (("L", 1.0), ("R", -1.0)):
         theta = 0.40 * sign
-        a, b = profile_at(profile, 1.00)
-        base = np.array([math.sin(theta) * a * 0.62, 0.985, math.cos(theta) * b])
+        a, b, cz = profile_at4(profile, 1.00)
+        base = np.array([math.sin(theta) * a * 0.62, 0.985, cz + math.cos(theta) * b])
         rows = []
         steps = 9
         for i in range(steps):
@@ -781,19 +875,20 @@ def robe_weights(name, positions, joint_index):
         if name == "Tunic":
             side = "Left" if x >= 0 else "Right"
             if y > 1.30:
-                # The shoulder cap follows the girdle it covers: a tunic bound only to Chest stays put
-                # while the deltoid and scapula turn under it, and the skin comes through the cloth.
-                grip = float(smoothstep(0.04, 0.16, abs(x)) * smoothstep(1.28, 1.42, y))
-                put(i, [("Chest", 1.0 - 0.55 * grip),
-                        (side + "Scapula", 0.40 * grip),
-                        (side + "Shoulder", 0.15 * grip)])
+                # Upper tunic: Chest and the clavicle only. Weighting the shoulder cap to the scapula
+                # or the arm is what lifted two strap-like spikes toward the forearms whenever the
+                # arms came up, and it left the chest itself uncovered.
+                # Wide, shallow blend: a steep hand-over to the clavicle over two vertices is what
+                # tears the collar into spikes when the arm goes overhead.
+                grip = 0.45 * float(smoothstep(0.02, 0.19, abs(x)) * smoothstep(1.28, 1.43, y))
+                put(i, [("Chest", 1.0 - grip), (side + "Shoulder", grip)])
             elif y > 1.10:
                 # Smooth ramps, not piecewise bands: a hard hand-over between Chest and Spine
                 # creases the tunic across the shoulder blades when the arms come forward.
                 t = float(smoothstep(1.10, 1.30, y))
-                grip = float(smoothstep(0.06, 0.18, abs(x)) * smoothstep(1.10, 1.28, y) * 0.45)
+                grip = float(smoothstep(0.08, 0.18, abs(x)) * smoothstep(1.10, 1.28, y) * 0.35)
                 put(i, [("Chest", t * (1 - grip)), ("Spine", (1 - t) * (1 - grip)),
-                        (side + "Scapula", 0.75 * grip), (side + "Shoulder", 0.25 * grip)])
+                        (side + "Shoulder", grip)])
             elif y > 0.90:
                 t = float(smoothstep(0.90, 1.10, y))
                 put(i, [("Spine", t), ("Hips", 1 - t)])
@@ -807,14 +902,15 @@ def robe_weights(name, positions, joint_index):
             side = name[-1]
             up_leg = "LeftUpLeg" if side == "L" else "RightUpLeg"
             leg = "LeftLeg" if side == "L" else "RightLeg"
-            if y > 0.985:
+            if y > 1.00:
                 put(i, [("Hips", 1.0)])
-            elif y > 0.78:
-                # The hip joint is a ramp that keeps the cloth mostly on the thigh through the fold:
-                # a 50/50 Hips/UpLeg split at the crease let the rotating thigh leave the tube.
-                t = float(smoothstep(0.78, 0.985, y))
+            elif y > 0.70:
+                # One ramp from the thigh into the pelvis, wide enough that the crease hands over
+                # gradually: a hard boundary at the hip joint is what let the front of the trouser
+                # lag the thigh at the bottom of a deep squat.
+                t = float(smoothstep(0.70, 1.00, y))
                 put(i, [(up_leg, 1 - t), ("Hips", t)])
-            elif y > 0.54:
+            elif y > 0.52:
                 put(i, [(up_leg, 1.0)])
             elif y > 0.34:
                 t = float(smoothstep(0.34, 0.54, y))

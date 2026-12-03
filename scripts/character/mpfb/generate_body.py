@@ -691,30 +691,17 @@ def split_by_uv(mesh, co, faces, W, uv):
     return np.array(out_co), out_faces, np.array(out_w), np.array(out_uv)
 
 
-def vertex_uvs(mesh):
-    """Per-vertex UV, averaged over the loops that share the vertex, or None without a UV layer."""
-    layer = mesh.uv_layers.active
-    if layer is None:
-        return None
-    total = np.zeros((len(mesh.vertices), 2))
-    count = np.zeros(len(mesh.vertices))
-    for loop in mesh.loops:
-        index = loop.vertex_index
-        total[index] += np.array(layer.data[loop.index].uv)
-        count[index] += 1.0
-    count[count == 0] = 1.0
-    return total / count[:, None]
-
-
-def build_mesh(co, faces, W, arm_obj, uv=None):
+def build_mesh(co, faces, W, arm_obj, uv_faces=None):
     mesh = bpy.data.meshes.new("HumanoidBody")
     mesh.from_pydata([tuple(v) for v in co], [], faces)
     mesh.update()
-    if uv is not None:
+    if uv_faces is not None:
+        # Per-corner, not per-vertex: the atlas is only meaningful at the seam, and collapsing it
+        # to one coordinate per vertex before the bake is what tore the chart across the face.
         layer = mesh.uv_layers.new(name="UVMap")
-        for loop in mesh.loops:
-            u, v = uv[loop.vertex_index]
-            layer.data[loop.index].uv = (u, v)
+        for poly, corners in zip(mesh.polygons, uv_faces):
+            for loop_index, (u, v) in zip(poly.loop_indices, corners):
+                layer.data[loop_index].uv = (float(u), float(v))
     obj = bpy.data.objects.new("HumanoidBody", mesh)
     bpy.context.collection.objects.link(obj)
     for j, name in enumerate(OUR_BONES):
@@ -792,6 +779,69 @@ def subdivide_to_budget(obj, z_threshold):
     bpy.ops.mesh.subdivide(number_cuts=1, smoothness=0.0)
     bpy.ops.object.mode_set(mode="OBJECT")
     return len(obj.data.polygons)
+
+
+def unwrap_body(obj, island_margin=0.004, angle_limit=66.0):
+    """Cut one coherent atlas for the finished surface.
+
+    MPFB's own chart is a patchwork of hundreds of tiny islands: a face vertex's texels can land
+    anywhere in the atlas, so a bake has no neighbourhood to filter against and every island edge
+    pulls in an unrelated colour. A smart projection at this resolution gives the face a single
+    chart with a real margin, which is what a 2048 skin map needs.
+    """
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(
+        angle_limit=math.radians(angle_limit),
+        island_margin=island_margin,
+        area_weight=0.0,
+        correct_aspect=True,
+        scale_to_bounds=False,
+    )
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return len(obj.data.uv_layers)
+
+
+def split_uv_seams(obj, tolerance=1e-5):
+    """Duplicate every vertex that sits on a UV chart seam.
+
+    A glTF vertex carries one texture coordinate, so a vertex shared by two atlas charts has to be
+    split there or a triangle crossing the seam interpolates between two unrelated islands. The
+    averaged per-vertex UV used to leave exactly that: the bake and the sampled chart disagreed,
+    which read as dark streaks up the forehead and pale texels between the triangles on the nose.
+    """
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    try:
+        layer = bm.loops.layers.uv.active
+        if layer is None:
+            return len(bm.verts)
+        seams = []
+        uv_of = {}
+        for face in bm.faces:
+            for loop in face.loops:
+                uv_of[(face.index, loop.vert.index)] = loop[layer].uv.copy()
+        for edge in bm.edges:
+            if len(edge.link_faces) != 2:
+                continue
+            first, second = edge.link_faces
+            for vert in edge.verts:
+                a = uv_of[(first.index, vert.index)]
+                b = uv_of[(second.index, vert.index)]
+                if (a - b).length > tolerance:
+                    seams.append(edge)
+                    break
+        if seams:
+            bmesh.ops.split_edges(bm, edges=seams)
+        count = len(bm.verts)
+        bm.to_mesh(obj.data)
+        obj.data.update()
+        return count
+    finally:
+        bm.free()
 
 
 def triangulate(faces):
@@ -904,9 +954,14 @@ def main():
     co = mesh_world_coords(human)
     markers = read_joint_markers(human, co)
     polys = [list(p.vertices) for p in mesh.polygons]
+    uv_layer = mesh.uv_layers.active
+    corner_uvs = ([[tuple(uv_layer.data[li].uv) for li in p.loop_indices] for p in mesh.polygons]
+                  if uv_layer is not None else None)
     keep = body_vertex_mask(human)
+    kept_faces = [i for i, p in enumerate(polys) if all(keep[v] for v in p)]
     co_body, faces = compact_geometry(co, polys, keep)
     comp = largest_component_mask(len(co_body), faces)
+    component_faces = [kept_faces[i] for i, p in enumerate(faces) if all(comp[v] for v in p)]
     co_body, faces = compact_geometry(co_body, faces, comp)
     report["source"] = {"verts_all": int(len(co)), "verts_body": int(len(co_body)),
                         "dropped_helpers": int(len(co) - int(keep.sum())),
@@ -919,8 +974,8 @@ def main():
     W, unmapped = weights_into_our_bones(human, compact_of)
     report["unmapped_source_bones"] = dict(unmapped)
 
-    uv_orig = vertex_uvs(mesh)
-    uv_body = uv_orig[step1] if uv_orig is not None else None
+    uv_faces = ([corner_uvs[i] for i in component_faces]
+                if corner_uvs is not None and len(component_faces) == len(faces) else None)
 
     ours_pos = joint_positions()
     W, adopted = grow_unweighted(W, co_body, ours_pos)
@@ -961,9 +1016,11 @@ def main():
                         for k, n in enumerate(names)]
 
     arm_obj = build_armature(ours_pos, report)
-    obj = build_mesh(warped, faces, W, arm_obj, uv_body)
+    obj = build_mesh(warped, faces, W, arm_obj, uv_faces)
     report["pre_subdiv"] = surface_stats(warped, faces)
     report["subdivided_faces"] = subdivide_to_budget(obj, args.subdiv_z)
+    report["uv_layers"] = unwrap_body(obj)
+    report["uv_split_verts"] = split_uv_seams(obj)
 
     faces, warped, uv, normals = reread(obj)
     names, delta_fn = morph_source()
