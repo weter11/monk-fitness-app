@@ -538,6 +538,14 @@ class CharacterSession(
             framing.targetX.toDouble(), framing.targetY.toDouble(), framing.targetZ.toDouble(),
             framing.upX.toDouble(), framing.upY.toDouble(), framing.upZ.toDouble()
         )
+        // The backdrop is authored in a dropped frame, so the direction the lens actually points is
+        // the one number that decides where its rail lands: log it beside the framing it belongs to.
+        val lookX = (framing.targetX - framing.eyeX).toDouble()
+        val lookY = (framing.targetY - framing.eyeY).toDouble()
+        val lookZ = (framing.targetZ - framing.eyeZ).toDouble()
+        val pitch = Math.toDegrees(kotlin.math.atan2(lookY, kotlin.math.hypot(lookX, lookZ)))
+        Log.i(TAG, "framing pitch=${"%.1f".format(pitch)} fov=${framing.fovVerticalDegrees} " +
+            "surface=${width}x$height")
     }
 
     fun attach(textureView: TextureView) {

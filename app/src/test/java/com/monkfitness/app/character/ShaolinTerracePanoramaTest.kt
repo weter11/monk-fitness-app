@@ -23,11 +23,12 @@ class ShaolinTerracePanoramaTest {
 
     @Test
     fun theTerraceHasASkyAboveAndStoneAtTheHorizon() {
-        // +Y face centre looks straight up; the balustrade rail sits within a few rows of the +Z
-        // centre. Scan the band rather than pinning one row: the cubemap is painted top-down, and a
-        // one-row assertion is a test of the row convention, not of the rail.
+        // +Y face centre looks straight up; the balustrade is authored in a frame dropped 0.13 rad
+        // below the true horizon, which at 128 px per 90-degree face is ~19 rows under the +Z centre.
+        // Scan that band rather than pinning one row: the cubemap is painted top-down, and a one-row
+        // assertion is a test of the row convention, not of the rail.
         val zenith = pixel(2, size / 2, size / 2)
-        val horizon = (size / 2 - 6..size / 2 + 6)
+        val horizon = (size / 2 - 8..size / 2 + 28)
             .map { pixel(4, size / 2, it) }
             .filter { it[0] in 0.15f..0.75f }
             .maxByOrNull { it[0] - it[2] }

@@ -10,6 +10,36 @@ with the character on (`FILAMENT_CHARACTER_ENABLED = true`).
 | Display | 1220×2712 portrait |
 | Battery | 79 % at capture |
 
+## Second handset pass — the tunic cut, the face chart and the terrace framing
+
+Captured on the same handset (`adb connect 127.0.0.1:40543`, 1220×2712, Adreno 735, Vulkan), debug APK
+with `FILAMENT_CHARACTER_ENABLED = true`.
+
+| Field | Value |
+| --- | --- |
+| APK | 62 240 632 B |
+| APK `sha256` | `cee099dbc58440db857ba264df89360667f653bddb12bb77d6d48132640bc7b3` |
+| Targeted suite | `classes=65 tests=398 failed=0 skipped=0` |
+| Session | `preset=monk`, `skinned=5`, `fps=59`, `p95 2.24–3.76 ms`, `spring=4 chains`, `pen_mm=0.00` |
+| Crashes | 0 (`dumpsys activity exit-info` shows only FORCE STOP / PACKAGE UPDATED; 0 `AndroidRuntime`) |
+
+| Defect (handset) | Cause | Fix | Evidence |
+| --- | --- | --- | --- |
+| Dark streaks up the forehead, white grid dots on nose and cheeks | The shipped body chart was one averaged UV per vertex, so 2 716 of 37 972 triangles spanned unrelated atlas islands; the bake painted through those stretched triangles and left 1-px holes showing a pale fallback | `generate_body.py` unwraps the finished surface (smart projection, 0.004 island margin) and splits the chart seams; `build_monk_assets.py` bakes per corner and dilates the paint into the gaps; the pore normal is low frequency | `HumanoidBody` max UV triangle fell from 169 226 px² to 1 342 px²; head close-up shows a uniform forehead, brows on the ridge |
+| "Barrel with straps", bare chest, arm-pull spikes | The profile read `|z|` as a symmetric radius (pushing the cloth forward) and the top band carried scapula/arm influence | Cross-sections measured as half extents about the torso's own centre line, cross-collar V from 1.394 m (sternum) to 1.442 m (collarbones), a strap over each shoulder with an open armhole, 22 mm chest clearance; weights are `Chest` + clavicle only (0 arm influences in the shipped GLB) | `tunic |x|max 0.222 m` (body 0.238 m), `tunic worst 0.906` waist-coverage ratio; `robe_front.png` |
+| Thigh skin through the trousers at the bottom of a squat | 41–50 mm radial hip clearance, but the skirt was a narrower ellipse than the trouser envelope | Trousers gain +15 mm on the front half through the upper thigh; the skirt profile is built from the trousers' own section (solved at the corner, not the z extent) | `clearanceZ=0.021`, `clearanceX=0.031` at y=0.84; `tunic worst 0.906` |
+| Grey void where the terrace should be; giant blurry stripes | The faces were painted upside down (`v` ran +1 at the top row) and the scenery sat at the true horizon, which the card's downward lens (`pitch=-12.6°`) puts in the top fifth of the frame | `v` runs −1…+1 down the face; faces 256 → 512; the scenery frame is placed 0.10 rad above the true horizon from the measured `framing pitch=-12.6 fov=45.0` | `stage6b-monk-terrace-card-v2.png`: warm sky, hazy ridge, stone balustrade with posts behind the figure |
+| Default location | `CharacterEnvironment.DEFAULT` was `TRAINING_LOFT` | `OUTDOOR_TERRACE`; `EnvironmentSwitchTest` now requires the default to name the panorama and draw deck/hills/sky with no ceiling | `control strip reads … · terrace` on first launch |
+
+Screenshots: `stage6b-monk-terrace-card-v2.png` (card, monk, terrace), `stage6b-monk-terrace-fullscreen-v2.png`
+(fullscreen), `stage6b-monk-deep-squat-v2.png` (diagnostics host, `deep_squat_hold`; the host's readout panel
+covers the viewport, so this frame is telemetry evidence rather than a clean figure).
+
+What the handset still shows: the tunic's neckline rim is serrated where the strap meets the collarbone when
+the arms are raised. The strap follows the clavicle and the skin under it follows the humerus, so the two
+separate by a few millimetres at that edge; closing it needs the cap to follow the arm, which the brief
+excludes.
+
 ## What this pass fixed
 
 | Defect | Fix | Evidence |

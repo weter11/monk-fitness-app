@@ -60,7 +60,13 @@ internal class ShaolinTerracePanorama(
     companion object {
         const val ID = "shaolin_terrace"
         private const val FACE_COUNT = 6
-        private const val FACE_SIZE = 256
+        private const val FACE_SIZE = 512
+        /**
+         * Radians the terrace frame is shifted from the true horizon. The card's camera looks down
+         * 0.22 rad at the figure, so the true horizon lands in the upper fifth of the frame; the rail
+         * is authored just under it, where the ground the figure stands on meets the valley.
+         */
+        private const val HORIZON_DROP = -0.10f
 
         /** The panorama an environment id names, or null when that location draws its own sky. */
         fun forId(id: String?): ShaolinTerracePanorama? =
@@ -74,10 +80,11 @@ internal class ShaolinTerracePanorama(
                 val pixels = faces[face]
                 var at = 0
                 for (y in 0 until size) {
-                    // Image row 0 is the top of a face. The cubemap convention puts +v at the top,
-                    // so a face painted top-down must flip v; without this the sky samples below
-                    // the horizon and the card shows the valley haze as a flat wall.
-                    val v = 1f - (y + 0.5f) / half
+                    // Image row 0 is the top of a face, and the OpenGL face mapping below takes `v`
+                    // as the vertical of the face itself — so v runs from -1 at row 0 to +1 at the
+                    // last row. Flipping it here painted the panorama upside down: the green valley
+                    // filled the top of the card and the warm sky sat under the figure's feet.
+                    val v = (y + 0.5f) / half - 1f
                     for (x in 0 until size) {
                         val u = (x + 0.5f) / half - 1f
                         val direction = direction(face, u, v)
@@ -113,7 +120,12 @@ internal class ShaolinTerracePanorama(
             val dx = direction[0]
             val dy = direction[1]
             val dz = direction[2]
-            val elevation = asin(dy.coerceIn(-1f, 1f))
+            // The card's camera looks down at a standing figure by the pose's own pitch (~0.22 rad),
+            // so the geometric horizon lands in the top fifth of the frame. Painting the terrace at
+            // true elevation 0 put the balustrade and its posts at that top edge as stretched
+            // stripes. The scenery is authored in a frame dropped by HORIZON_DROP, which puts the
+            // rail just above the figure's shoulders where the camera actually looks.
+            val elevation = asin(dy.coerceIn(-1f, 1f)) - HORIZON_DROP
             val azimuth = atan2(dz, dx)
             val ridge = ridgeElevation(azimuth)
 
@@ -134,13 +146,13 @@ internal class ShaolinTerracePanorama(
                 blue += glow * 0.42f
                 // A thin band of haze just above the peaks keeps the ridge from cutting the sky.
                 val haze = 1f - smoothstep(ridge, ridge + 0.12f, elevation)
-                red = lerp(red, 0.86f, haze * 0.28f)
-                green = lerp(green, 0.64f, haze * 0.24f)
-                blue = lerp(blue, 0.45f, haze * 0.16f)
+                red = lerp(red, 0.86f, haze * 0.14f)
+                green = lerp(green, 0.64f, haze * 0.12f)
+                blue = lerp(blue, 0.45f, haze * 0.08f)
             } else {
                 // Rock and snow: the ridge is the silhouette, so its colour follows the same field.
                 val below = ((ridge - elevation) / max(ridge, 1e-3f)).coerceIn(0f, 1f)
-                val rock = 0.115f + 0.060f * valueNoise(azimuth * 7.0f, elevation * 40.0f)
+                val rock = 0.085f + 0.055f * valueNoise(azimuth * 7.0f, elevation * 40.0f)
                 val snow = smoothstep(0.46f, 0.84f, 1f - below + 0.10f * ridgeNoise(azimuth))
                 red = lerp(rock * 1.04f, 0.80f, snow)
                 green = lerp(rock, 0.83f, snow)
@@ -171,7 +183,7 @@ internal class ShaolinTerracePanorama(
                 red = lerp(goldR, peak * 1.02f + snow * 0.72f, rock)
                 green = lerp(goldG, peak * 1.06f + snow * 0.74f, rock)
                 blue = lerp(goldB, peak * 1.16f + snow * 0.80f, rock)
-                val mist = 0.30f + 0.05f * valueNoise(azimuth * 5.0f, 3.1f)
+                val mist = 0.24f + 0.04f * valueNoise(azimuth * 5.0f, 3.1f)
                 val bottom = 1f - smoothstep(0.0f, 0.18f, t)
                 red = lerp(red, mist * 0.94f, bottom)
                 green = lerp(green, mist, bottom)
@@ -206,13 +218,17 @@ internal class ShaolinTerracePanorama(
 
         /** The distant skyline, radians above the horizon, as a wrapped sum of ridges. */
         private fun ridgeElevation(azimuth: Float): Float {
-            val base = 0.100f +
-                0.060f * (0.5f + 0.5f * sin(3f * azimuth + 1.2f)) +
-                0.050f * (0.5f + 0.5f * sin(7f * azimuth - 0.4f)) +
-                0.030f * (0.5f + 0.5f * sin(13f * azimuth + 2.1f))
+            // Halved against the first cut: a 45-degree lens sees only ~20 degrees above the figure,
+            // so a 20-degree massif pushed the golden sky off the top of the frame.
+            // A low range: the card's lens sees ~20 degrees above the figure, so peaks taller than
+            // that are the whole background and the golden sky never enters the frame.
+            val base = 0.060f +
+                0.032f * (0.5f + 0.5f * sin(3f * azimuth + 1.2f)) +
+                0.024f * (0.5f + 0.5f * sin(7f * azimuth - 0.4f)) +
+                0.014f * (0.5f + 0.5f * sin(13f * azimuth + 2.1f))
             // One dominant massif so the silhouette reads as a place rather than a sine wave.
-            val peak = 0.120f * expBell(wrapRadians(azimuth - 0.85f), 0.30f)
-            return base + peak + 0.015f * (ridgeNoise(azimuth) - 0.5f)
+            val peak = 0.070f * expBell(wrapRadians(azimuth - 0.85f), 0.30f)
+            return base + peak + 0.008f * (ridgeNoise(azimuth) - 0.5f)
         }
 
         private fun ridgeNoise(azimuth: Float): Float =
@@ -279,7 +295,7 @@ internal class ShaolinTerracePanorama(
         private const val SUN_X = 0.50f
         private const val SUN_Y = 0.20f
         private const val SUN_Z = 0.84f
-        private const val POSTS = 96f
+        private const val POSTS = 64f
         private const val POST_FRACTION = 0.34f
     }
 }

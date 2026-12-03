@@ -136,10 +136,11 @@ enum class CharacterEnvironment(
 
     companion object {
         /**
-         * The location a session starts in. Enclosed, so the first frame shows a floor, walls and a
-         * warm key on the figure instead of a body floating in the clear colour.
+         * The location a session starts in: the Shaolin terrace, whose panorama is the monastery the
+         * preset belongs to. The room's own floor stays behind `RoomProbe` — the painted skybox costs
+         * no renderable, which is the only backdrop this driver can hold beside the body.
          */
-        val DEFAULT: CharacterEnvironment = TRAINING_LOFT
+        val DEFAULT: CharacterEnvironment = OUTDOOR_TERRACE
 
         fun of(id: String): CharacterEnvironment? = entries.firstOrNull { it.id == id }
     }
