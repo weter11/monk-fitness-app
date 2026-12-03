@@ -179,7 +179,8 @@ class MonkCharacterTest {
 
         // A ring is 24 vertices; the surfaces are lofted, so the radius at a height is the two nearest
         // rings' own half extents, interpolated.
-        fun ringsOf(part: List<FloatArray>): List<List<FloatArray>> = part.chunked(RING)
+        fun ringsOf(part: List<FloatArray>): List<List<FloatArray>> =
+            part.chunked(RING).sortedBy { ring -> ring.sumOf { it[1].toDouble() } }
         fun radiiAt(rings: List<List<FloatArray>>, y: Float): Pair<Float, Float> {
             var above = rings.first()
             var below = rings.first()
@@ -206,7 +207,7 @@ class MonkCharacterTest {
                 val (a, b) = radiiAt(ringsOf(sash), y)
                 worstSash = maxOf(worstSash, (x / a) * (x / a) + (z / b) * (z / b))
             }
-            if (y >= tunicHem) {
+            if (y >= tunicHem && y < sashBottom) {
                 val (a, b) = radiiAt(ringsOf(tunic), y)
                 worstTunic = maxOf(worstTunic, (x / a) * (x / a) + (z / b) * (z / b))
             }
@@ -294,6 +295,246 @@ class MonkCharacterTest {
             solver.step(1f / 60f, rotations, positions, capsules.write(rotations, positions))
         }
         assertEquals("one frame of cloth motion must allocate no more than an empty loop", baseline, measured)
+    }
+
+    @Test
+    fun everyGarmentFacePointsAwayFromItsOwnAxis() {
+        // The right trouser ring was mirrored by a signed radius cap, so every face below the waist
+        // wound inward and drew its back side. This reads the shipped triangles, not the builder.
+        val doc = GlbDoc(bytes(preset.appearanceAssetPath))
+        val robe = doc.mesh("Apparel_ShaolinRobe")
+        val ranges = robe.getJSONObject("extras").getJSONObject("parts")
+        val primitive = robe.getJSONArray("primitives").getJSONObject(0)
+        val attributes = primitive.getJSONObject("attributes")
+        val positions = doc.floats(attributes.getInt("POSITION"))
+        val indices = doc.ints(primitive.getInt("indices"))
+        var evaluated = 0
+        var inward = 0
+        var rimFold = 0
+        val keys = ranges.keys()
+        while (keys.hasNext()) {
+            val name = keys.next()
+            val range = ranges.getJSONArray(name)
+            val start = range.getInt(0)
+            val count = range.getInt(1)
+            var axisX = 0f
+            if (name.startsWith("Trousers")) {
+                for (vertex in start until start + count) axisX += positions[vertex * 3]
+                axisX /= count
+            }
+            val axisZ = if (name == "Tunic" || name == "Sash_Band") 0.004f else 0f
+            var triangle = 0
+            while (triangle + 2 < indices.size) {
+                val a = indices[triangle]
+                val b = indices[triangle + 1]
+                val c = indices[triangle + 2]
+                if (a in start until start + count && b in start until start + count &&
+                    c in start until start + count
+                ) {
+                    val ax = positions[a * 3]; val ay = positions[a * 3 + 1]; val az = positions[a * 3 + 2]
+                    val bx = positions[b * 3]; val by = positions[b * 3 + 1]; val bz = positions[b * 3 + 2]
+                    val cx = positions[c * 3]; val cy = positions[c * 3 + 1]; val cz = positions[c * 3 + 2]
+                    val nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay)
+                    val nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+                    val centroidX = (ax + bx + cx) / 3f
+                    val centroidZ = (az + bz + cz) / 3f
+                    val radialX = if (name.startsWith("Sash_Tail")) 0f else centroidX - axisX
+                    val radialZ = if (name.startsWith("Sash_Tail")) 1f else centroidZ - axisZ
+                    evaluated++
+                    if (nx * radialX + nz * radialZ <= 0f) {
+                        // The tunic's open armhole rim is a fold: its faces can look up and inward,
+                        // and the garment material is double-sided so they are never culled.
+                        if (name == "Tunic" && cy > 1.30f) rimFold++ else inward++
+                    }
+                }
+                triangle += 3
+            }
+        }
+        println("garment faces evaluated=$evaluated inward=$inward rimFold=$rimFold")
+        assertEquals("a garment face on the clothed surface points into the body", 0, inward)
+        assertTrue("the armhole fold must stay a small open edge ($rimFold of $evaluated)", rimFold < evaluated / 8)
+    }
+
+    @Test
+    fun theGarmentsCarrySaffronCharcoalAndADarkSash() {
+        val doc = GlbDoc(bytes(preset.appearanceAssetPath))
+        val robe = doc.mesh("Apparel_ShaolinRobe")
+        val ranges = robe.getJSONObject("extras").getJSONObject("parts")
+        val primitive = robe.getJSONArray("primitives").getJSONObject(0)
+        val attributes = primitive.getJSONObject("attributes")
+        assertTrue("the garment must carry its baked colour", attributes.has("COLOR_0"))
+        val colours = doc.bytes(attributes.getInt("COLOR_0"))
+        fun mean(name: String): FloatArray {
+            val range = ranges.getJSONArray(name)
+            val start = range.getInt(0)
+            val count = range.getInt(1)
+            val mean = FloatArray(4)
+            for (vertex in start until start + count) {
+                for (channel in 0 until 4) {
+                    mean[channel] += (colours[vertex * 4 + channel].toInt() and 0xFF) / 255f
+                }
+            }
+            for (channel in 0 until 4) mean[channel] /= count
+            return mean
+        }
+        val tunic = mean("Tunic")
+        val trousers = mean("Trousers_L")
+        val sash = mean("Sash_Band")
+        println("garment colours tunic=${tunic.toList()} trousers=${trousers.toList()} sash=${sash.toList()}")
+        assertTrue("the tunic must be saffron: red ${tunic[0]} green ${tunic[1]} blue ${tunic[2]}",
+            tunic[0] > 0.35f && tunic[0] > tunic[1] * 2.0f && tunic[1] > tunic[2] * 4.0f)
+        assertTrue("the trousers must be charcoal: ${trousers.toList()}",
+            (trousers.take(3).maxOrNull() ?: 0f) < 0.06f)
+        assertTrue("the sash must be dark and warmer than the trousers: ${sash.toList()}",
+            sash[0] in 0.02f..0.09f && sash[0] > sash[1] && sash[1] > sash[2])
+        assertTrue("the tunic and trousers must contrast", tunic[0] > trousers[0] * 8f)
+    }
+
+    @Test
+    fun theTrouserHipsClearTheThighsByTheWidenedMargin() {
+        val appearance = GlbDoc(bytes(preset.appearanceAssetPath))
+        val robe = appearance.mesh("Apparel_ShaolinRobe")
+        val ranges = robe.getJSONObject("extras").getJSONObject("parts")
+        val primitive = robe.getJSONArray("primitives").getJSONObject(0)
+        val positions = appearance.floats(
+            primitive.getJSONObject("attributes").getInt("POSITION")
+        )
+        val body = GlbDoc(bytes(preset.bodyAssetPath))
+        val bodyPositions = body.floats(
+            body.primitive(0).getJSONObject("attributes").getInt("POSITION")
+        )
+        val y = 0.84f
+        for (side in listOf("L", "R")) {
+            val sign = if (side == "L") 1f else -1f
+            val range = ranges.getJSONArray("Trousers_$side")
+            val start = range.getInt(0)
+            val count = range.getInt(1)
+            val rings = (0 until count / RING).map { ring ->
+                (0 until RING).map { k ->
+                    val at = (start + ring * RING + k) * 3
+                    floatArrayOf(positions[at], positions[at + 1], positions[at + 2])
+                }
+            }.sortedBy { ring -> ring.sumOf { it[1].toDouble() } }
+            var below = rings.first()
+            var above = rings.first()
+            for (ring in rings) {
+                val ringY = ring.sumOf { it[1].toDouble() }.toFloat() / ring.size
+                if (ringY <= y) below = ring
+                if (ringY >= y) { above = ring; break }
+            }
+            fun half(ring: List<FloatArray>, axis: Int): Float =
+                (ring.maxOf { it[axis] } - ring.minOf { it[axis] }) / 2f
+            val belowY = below.sumOf { it[1].toDouble() }.toFloat() / below.size
+            val aboveY = above.sumOf { it[1].toDouble() }.toFloat() / above.size
+            val t = if (aboveY - belowY > 1e-6f) ((y - belowY) / (aboveY - belowY)).coerceIn(0f, 1f) else 0f
+            val halfX = half(below, 0) + (half(above, 0) - half(below, 0)) * t
+            val halfZ = half(below, 2) + (half(above, 2) - half(below, 2)) * t
+            val centreX = (below.maxOf { it[0] } + below.minOf { it[0] }) / 2f
+
+            var bodyZ = 0f
+            var bodyX = -Float.MAX_VALUE
+            var vertex = 0
+            while (vertex * 3 + 2 < bodyPositions.size) {
+                val x = bodyPositions[vertex * 3]
+                val vertexY = bodyPositions[vertex * 3 + 1]
+                val z = bodyPositions[vertex * 3 + 2]
+                if (x * sign > 0.02f && abs(x) < 0.16f && vertexY in 0.80f..0.88f) {
+                    bodyZ = maxOf(bodyZ, abs(z))
+                    bodyX = maxOf(bodyX, x * sign)
+                }
+                vertex++
+            }
+            val clearanceZ = halfZ - bodyZ
+            val clearanceX = (centreX + sign * halfX) * sign - bodyX
+            println(
+                "trouser $side at y=$y: halfX=$halfX halfZ=$halfZ bodyX=$bodyX bodyZ=$bodyZ " +
+                    "clearanceX=$clearanceX clearanceZ=$clearanceZ"
+            )
+            assertTrue("the $side trouser front/back must clear the glute by 20 mm, got $clearanceZ", clearanceZ >= 0.020f)
+            assertTrue("the $side trouser outer thigh must clear the skin by 15 mm, got $clearanceX", clearanceX >= 0.015f)
+        }
+    }
+
+    @Test
+    fun theTunicSidesSitOutsideTheChest() {
+        val appearance = GlbDoc(bytes(preset.appearanceAssetPath))
+        val robe = appearance.mesh("Apparel_ShaolinRobe")
+        val ranges = robe.getJSONObject("extras").getJSONObject("parts")
+        val primitive = robe.getJSONArray("primitives").getJSONObject(0)
+        val positions = appearance.floats(
+            primitive.getJSONObject("attributes").getInt("POSITION")
+        )
+        val body = GlbDoc(bytes(preset.bodyAssetPath))
+        val bodyPositions = body.floats(
+            body.primitive(0).getJSONObject("attributes").getInt("POSITION")
+        )
+        val range = ranges.getJSONArray("Tunic")
+        val start = range.getInt(0)
+        val count = range.getInt(1)
+        for ((low, high) in listOf(1.20f to 1.30f, 1.35f to 1.45f)) {
+            var tunic = 0f
+            for (vertex in start until start + count) {
+                val at = vertex * 3
+                if (positions[at + 1] in low..high) tunic = maxOf(tunic, abs(positions[at]))
+            }
+            var skin = 0f
+            var vertex = 0
+            while (vertex * 3 + 2 < bodyPositions.size) {
+                val at = vertex * 3
+                if (bodyPositions[at + 1] in low..high && abs(bodyPositions[at]) < 0.26f) {
+                    skin = maxOf(skin, abs(bodyPositions[at]))
+                }
+                vertex++
+            }
+            println("tunic chest y=$low..$high: tunic=$tunic skin=$skin clearance=${tunic - skin}")
+            // The old profile sampled only |x| < 0.165, so the tunic was built at 0.19 m while the
+            // pectorals reached 0.23 m: the body occluded the cloth and the chest read as bare.
+            assertTrue(
+                "the tunic must enclose the chest at y=$low..$high, got tunic=$tunic skin=$skin",
+                tunic >= skin + 0.015f
+            )
+        }
+    }
+
+    @Test
+    fun theShoulderWeightsRampInsteadOfStepping() {
+        val doc = GlbDoc(bytes(preset.bodyAssetPath))
+        val primitive = doc.primitive(0)
+        val attributes = primitive.getJSONObject("attributes")
+        val positions = doc.floats(attributes.getInt("POSITION"))
+        val joints = doc.bytes(attributes.getInt("JOINTS_0"))
+        val weights = doc.floats(attributes.getInt("WEIGHTS_0"))
+        val indices = doc.ints(primitive.getInt("indices"))
+        val names = jointNames(rig())
+        val count = positions.size / 3
+        val rows = Array(count) { FloatArray(names.size) }
+        for (vertex in 0 until count) {
+            for (slot in 0 until 4) {
+                rows[vertex][joints[vertex * 4 + slot].toInt() and 0xFF] += weights[vertex * 4 + slot]
+            }
+        }
+        val shoulder = listOf("Chest", "LeftShoulder", "RightShoulder", "LeftScapula", "RightScapula",
+            "LeftArm", "RightArm").map { names.indexOf(it) }.filter { it >= 0 }
+        fun inRegion(vertex: Int): Boolean =
+            positions[vertex * 3 + 1] > 1.15f && abs(positions[vertex * 3]) > 0.05f
+        var maxStep = 0f
+        var edges = 0
+        var triangle = 0
+        while (triangle + 2 < indices.size) {
+            val a = indices[triangle]
+            val b = indices[triangle + 1]
+            val c = indices[triangle + 2]
+            for (edge in listOf(a to b, b to c, c to a)) {
+                if (!inRegion(edge.first) || !inRegion(edge.second)) continue
+                var step = 0f
+                for (column in shoulder) step += abs(rows[edge.first][column] - rows[edge.second][column])
+                maxStep = maxOf(maxStep, step)
+                edges++
+            }
+            triangle += 3
+        }
+        println("shoulder weight L1 step=$maxStep over $edges edges")
+        assertTrue("the shoulder weight field must not step by $maxStep across one edge", maxStep < 0.75f)
     }
 
     // ---- helpers -------------------------------------------------------------------------------

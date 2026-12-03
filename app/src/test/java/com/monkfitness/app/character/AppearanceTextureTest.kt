@@ -37,7 +37,8 @@ class AppearanceTextureTest {
         val roughness = decoded(slots.metallicRoughness)
         assertEquals("linen roughness size", 1024, roughness.width)
 
-        // The dye is indigo: blue above red, and dark enough to read as cloth rather than paper.
+        // The map is unbleached linen, not the finished colour: the saffron tunic, charcoal trousers
+        // and dark sash are baked into the garment's COLOR_0 tint, so the base map stays a warm fibre.
         var red = 0L
         var green = 0L
         var blue = 0L
@@ -52,8 +53,8 @@ class AppearanceTextureTest {
         val meanRed = red / count
         val meanBlue = blue / count
         println("linen mean r=$meanRed g=${green / count} b=$meanBlue")
-        assertTrue("the linen is dyed blue, not left greyscale", meanBlue > meanRed + 10)
-        assertTrue("the dye is dark enough to read as cloth", meanBlue < 200)
+        assertTrue("the linen must stay a warm fibre, not a greyscale placeholder", meanRed > meanBlue + 8)
+        assertTrue("the linen must not be blown out to paper white", meanRed < 245)
         assertTrue("the weave varies across the tile", green / count > 0)
 
         // A tangent-space normal map sits around +Z: red and green near half, blue high.

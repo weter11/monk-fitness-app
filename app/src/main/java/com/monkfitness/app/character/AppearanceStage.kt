@@ -587,7 +587,9 @@ internal class AppearanceStage(
 
     private fun apparelKey(slots: MaterialTextureIndices = MaterialTextureIndices()): MaterialProvider.MaterialKey =
         MaterialProvider.MaterialKey().apply {
-            hasVertexColors = false
+            // The tunic/trousers/sash colours are per-vertex tints over one neutral linen weave, so the
+            // single garment material has to sample COLOR_0.
+            hasVertexColors = true
             doubleSided = true
             hasSheen = true
             if (slots.baseColor >= 0) {
@@ -630,9 +632,14 @@ internal class AppearanceStage(
             if (image < 0 || image >= asset.images.size) continue
             try {
                 val decoded = CharacterImage.decode(asset.images[image])
-                if (!store.bind(instance, name, store.upload(decoded, srgb))) degraded += name
+                val texture = store.upload(decoded, srgb)
+                if (!store.bind(instance, name, texture)) {
+                    degraded += name
+                    android.util.Log.w("AppearanceStage", "$name binding was rejected by the material")
+                }
             } catch (error: Throwable) {
                 degraded += name
+                android.util.Log.w("AppearanceStage", "$name upload failed", error)
             }
         }
     }

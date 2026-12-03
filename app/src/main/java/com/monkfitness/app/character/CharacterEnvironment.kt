@@ -45,7 +45,12 @@ enum class CharacterEnvironment(
      * Only the floor, never the walls: the deck is the one place where a shadow on the ground is what
      * makes a jump read as landing, and it is also the one room whose floor is a single part.
      */
-    val floorPart: String? = null
+    val floorPart: String? = null,
+    /**
+     * A procedural panorama bound to `Scene.skybox`, or null for an enclosed location. A skybox is a
+     * texture behind the scene, not a renderable, so it cannot cross the driver's static-part limit.
+     */
+    val panorama: String? = null
 ) {
 
     /** Clean neutral cyc: high-key and soft, so nothing in the room competes with an X-ray inspection. */
@@ -91,7 +96,8 @@ enum class CharacterEnvironment(
             lux = 46_000f
         ),
         exposure = EnvironmentExposure(aperture = 16f, shutterSpeed = 1f / 200f, sensitivity = 100f),
-        floorPart = "Deck"
+        floorPart = "Deck",
+        panorama = ShaolinTerracePanorama.ID
     ),
 
     /**

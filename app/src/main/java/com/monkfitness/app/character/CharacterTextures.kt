@@ -38,9 +38,11 @@ internal class CharacterTextures(private val engine: Engine) {
             .build(engine)
         val pixels = ByteBuffer.allocateDirect(image.rgba.size).order(ByteOrder.nativeOrder())
         pixels.put(image.rgba).rewind()
-        // The descriptor carries its own stride: every row is width * 4 with no padding.
+        // No explicit stride: Filament's four-argument constructor takes *alignment*, not a row
+        // stride, so passing width*4 here made a 1024-wide map describe a 4096-byte row and the
+        // upload was rejected. The three-argument form defaults the stride to width*4 exactly.
         val descriptor = Texture.PixelBufferDescriptor(
-            pixels, Texture.Format.RGBA, Texture.Type.UBYTE, image.width * 4
+            pixels, Texture.Format.RGBA, Texture.Type.UBYTE
         )
         texture.setImage(engine, 0, descriptor)
         owned += texture

@@ -86,7 +86,14 @@ class ExerciseCameraFramer3D(
          * centre. Left centred on purpose: any lift trades foot clearance for headroom, and the
          * corpus plants hands 86.5 mm below the floor plane, so the margin has to stay symmetric.
          */
-        val verticalTargetFraction: Float = 0.5f
+        val verticalTargetFraction: Float = 0.5f,
+        /**
+         * Extra world-up margin above the measured envelope, in metres. The card viewport crops at its
+         * top border, and the Head joint sits below the crown, so a fit that stops at the envelope can
+         * touch the border at peak posture. It is also an aim offset, so a larger value shows more of
+         * the skybox behind the figure; the bottom margin in the same units absorbs the shift.
+         */
+        val headroomMetres: Float = 0.12f
     )
 
     /** The sweep's own pipeline, built per measurement; the renderer's is never touched. */
@@ -180,8 +187,19 @@ class ExerciseCameraFramer3D(
             i += 3
         }
 
+        // Vertical headroom above the envelope's own top. This is the only place the margin is
+        // asymmetric: the bottom keeps its measured clearance, and the camera simply moves back far
+        // enough that the crown never meets the card's top border at peak posture.
+        if (settings.headroomMetres > 0f) {
+            needed = max(needed, (maxU + settings.headroomMetres - midU) / tanV)
+        }
+
         val distance = max(needed * settings.paddingFactor, settings.minimumDistanceMetres)
-        val targetU = minU + (maxU - minU) * settings.verticalTargetFraction
+        // The headroom is also an aim offset: pulling back alone barely moves the top when the
+        // horizontal fit is the limiting axis, while lifting the aim point moves the figure down in
+        // the frame. The bottom margin is measured in the same units, so it absorbs the shift.
+        val targetU = minU + (maxU - minU) * settings.verticalTargetFraction +
+            settings.headroomMetres
         val targetX = right.x * midR + up.x * targetU + towards.x * midD
         val targetY = right.y * midR + up.y * targetU + towards.y * midD
         val targetZ = right.z * midR + up.z * targetU + towards.z * midD

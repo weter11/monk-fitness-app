@@ -450,7 +450,9 @@ class CharacterSession(
             TAG,
             "environment room=${next.id} indirectIntensity=${environmentStage?.ambientLux ?: 0f} " +
                 "keyLux=${next.key.intensity} ev100=${next.exposure.ev100} " +
-                "parts=${environmentStage?.liveParts ?: 0} triangles=${environmentStage?.triangles ?: 0}"
+                "parts=${environmentStage?.liveParts ?: 0} triangles=${environmentStage?.triangles ?: 0} " +
+                "skybox=${environmentStage?.hasSkybox ?: false} " +
+                "skyboxError=${environmentStage?.skyboxFailure}"
         )
     }
 

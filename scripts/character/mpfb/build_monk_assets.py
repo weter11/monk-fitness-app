@@ -111,6 +111,12 @@ def png_bytes(image, gray=False):
             chunk(b"IDAT", zlib.compress(bytes(out), 9)) + chunk(b"IEND", b""))
 
 
+def smoothstep(edge0, edge1, x):
+    """Hermite ramp from 0 at [edge0] to 1 at [edge1], clamped outside."""
+    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
 def smooth_noise(shape, cell, rng, octaves=3):
     """Value noise: a random lattice per octave, bilinearly upsampled and summed. Tileable."""
     height, width = shape
@@ -179,6 +185,18 @@ LIP_TONE = np.array([0.60, 0.34, 0.32], np.float32)
 BROW_TONE = np.array([0.075, 0.055, 0.045], np.float32)
 SCALP_TONE = np.array([0.70, 0.525, 0.415], np.float32)
 
+# Linear-space vertex tints for the three garments. The linen map is an unbleached neutral, so these
+# are what give the tunic its saffron, the trousers their charcoal and the sash its dark belt. The
+# values are linear because glTF COLOR_0 is not sRGB-decoded.
+GARMENT_TINTS = {
+    "Tunic": (0.55, 0.12, 0.006, 1.0),           # saffron / ochre
+    "Trousers_L": (0.020, 0.020, 0.023, 1.0),    # charcoal
+    "Trousers_R": (0.020, 0.020, 0.023, 1.0),
+    "Sash_Band": (0.050, 0.022, 0.008, 1.0),     # dark leather-brown belt
+    "Sash_Tail_L": (0.050, 0.022, 0.008, 1.0),
+    "Sash_Tail_R": (0.050, 0.022, 0.008, 1.0),
+}
+
 
 def build_skin_textures(npz, masks, size=TEXTURE_SIZE, normal_size=1024, rough_size=512):
     """Skin base colour, micro-normal and roughness, authored in the body's own UV chart.
@@ -206,6 +224,23 @@ def build_skin_textures(npz, masks, size=TEXTURE_SIZE, normal_size=1024, rough_s
     warmth = np.clip((y - 1.20) / 0.30, 0.0, 1.0)[..., None]
     tone += np.array([0.020, 0.004, -0.006], np.float32) * warmth
     tone -= np.array([0.014, 0.006, 0.0], np.float32) * np.clip((0.55 - y) / 0.45, 0, 1)[..., None]
+
+    # Brow and eye socket: painted from the head's 3-D coordinates, so the two eyes are distinct and
+    # the marks land on the face whatever the UV chart's islands do. Kept low-frequency and dark
+    # enough to survive the seam averaging that a hard-edged brow arc does not.
+    centres = npz.get("eye_centres")
+    if centres is not None:
+        for centre in np.asarray(centres):
+            dx = pos_map[..., 0] - float(centre[0])
+            dy_eye = pos_map[..., 1] - float(centre[1])
+            dz = pos_map[..., 2] - float(centre[2])
+            front = smoothstep(-0.012, 0.018, dz)
+            brow = np.exp(-((dx / 0.030) ** 2 + ((dy_eye - 0.032) / 0.010) ** 2)) * front
+            socket = np.exp(-((dx / 0.044) ** 2 + (dy_eye / 0.032) ** 2)) * front
+            lid = np.exp(-((dx / 0.036) ** 2 + ((dy_eye - 0.004) / 0.012) ** 2)) * front
+            tone = tone * (1.0 - 0.78 * brow[..., None]) + BROW_TONE * (0.78 * brow[..., None])
+            tone *= (1.0 - 0.16 * socket[..., None])
+            tone *= (1.0 - 0.10 * lid[..., None])
 
     albedo = srgb(np.clip(tone, 0, 1))
     albedo[~covered] = np.array([200, 160, 140], np.uint8)
@@ -293,9 +328,9 @@ def build_linen_textures(size=LINEN_SIZE):
     length = np.sqrt(gx * gx + gy * gy + 1.0)
     normal = np.stack([-gx / length, -gy / length, 1.0 / length], axis=-1)
 
-    dye = np.array([0.285, 0.300, 0.360], np.float32)       # indigo, the training tunic's colour
+    dye = np.array([0.64, 0.59, 0.50], np.float32)       # unbleached linen; the garment's colour is a vertex tint
     bath = smooth_noise((size, size), 40, rng, 3)[..., None]
-    tone = dye * (0.86 + 0.30 * bath)
+    tone = dye * (0.88 + 0.26 * bath)
     tone *= (0.92 + 0.16 * (height[..., None] * 0.5 + 0.5))
     albedo = srgb(np.clip(tone, 0, 1))
 
@@ -365,6 +400,131 @@ def normals_of(vertices, faces):
     return normals
 
 
+def _cyclic_equal(a, b):
+    """Whether two index rings are the same cycle, ignoring where the cycle starts."""
+    if len(a) != len(b) or sorted(a) != sorted(b):
+        return False
+    n = len(a)
+    for shift in range(n):
+        if all(a[(i + shift) % n] == b[i] for i in range(n)):
+            return True
+    return False
+
+
+def _bmesh_flip_mask(vertices, faces):
+    """Per-face flip needed for a consistent winding, through Blender's own recalculator.
+
+    Returns None when `bmesh` is unavailable (the generator also runs under plain CPython), so the
+    caller can fall back to the same rule implemented in numpy. Blender's `recalc_face_normals`
+    propagates one winding across shared edges and then picks the side its volume heuristic calls
+    outside; the per-face mask is all this module needs, because UV corners travel with the winding.
+    """
+    try:
+        import bmesh  # Blender's extension module; absent under CPython
+    except Exception:
+        return None
+    bm = bmesh.new()
+    try:
+        verts = [bm.verts.new((float(v[0]), float(v[1]), float(v[2]))) for v in vertices]
+        bm.verts.ensure_lookup_table()
+        created = []
+        for index, face in enumerate(faces):
+            try:
+                item = bm.faces.new([verts[int(i)] for i in face])
+            except ValueError:
+                item = None
+            if item is not None:
+                item.index = index
+            created.append(item)
+        bmesh.ops.recalc_face_normals(bm, faces=[f for f in created if f is not None])
+        flips = np.zeros(len(faces), dtype=bool)
+        for index, item in enumerate(created):
+            if item is None:
+                continue
+            original = [int(i) for i in faces[index]]
+            current = [v.index for v in item.verts]
+            if _cyclic_equal(current, original):
+                continue
+            if _cyclic_equal(current, original[::-1]):
+                flips[index] = True
+            else:
+                # A topology the recalculator did not touch in place: leave it to the numpy pass.
+                return None
+        return flips
+    finally:
+        bm.free()
+
+
+def _numpy_flip_mask(faces):
+    """Breadth-first consistent winding over shared edges, the rule bmesh's recalc implements."""
+    edge_faces = {}
+    for index, face in enumerate(faces):
+        for k in range(3):
+            a, b = int(face[k]), int(face[(k + 1) % 3])
+            key = (a, b) if a < b else (b, a)
+            edge_faces.setdefault(key, []).append((index, 1 if a < b else -1))
+    flips = np.zeros(len(faces), dtype=bool)
+    seen = np.zeros(len(faces), dtype=bool)
+    for seed in range(len(faces)):
+        if seen[seed]:
+            continue
+        seen[seed] = True
+        queue = [seed]
+        while queue:
+            here = queue.pop()
+            face = faces[here]
+            for k in range(3):
+                a, b = int(face[k]), int(face[(k + 1) % 3])
+                key = (a, b) if a < b else (b, a)
+                direction = 1 if a < b else -1
+                for other, other_direction in edge_faces.get(key, ()):
+                    if seen[other]:
+                        continue
+                    seen[other] = True
+                    # Two faces sharing an edge wound consistently traverse it in opposite directions.
+                    flips[other] = flips[here] ^ (direction == other_direction)
+                    queue.append(other)
+    return flips
+
+
+def consistent_outward_faces(vertices, faces, uvs, reference):
+    """Orient every face consistently, then flip the whole shell so it points along [reference].
+
+    [reference] is a per-vertex outward hint (a radial vector for a loft, the front direction for a
+    sash ribbon). The generator accepts inverted patches in the source rings; a material that culls
+    back faces turns those into holes, which is exactly the wardrobe defect this pass removes.
+    """
+    faces = np.asarray(faces, np.int64)
+    uvs = None if uvs is None else np.asarray(uvs, np.float64)
+    flips = _bmesh_flip_mask(vertices, faces)
+    if flips is None:
+        flips = _numpy_flip_mask(faces)
+    if flips.any():
+        faces = faces.copy()
+        faces[flips] = faces[flips][:, ::-1]
+        if uvs is not None and len(uvs):
+            uvs = uvs.copy()
+            uvs[flips] = uvs[flips][:, ::-1]
+    normals = normals_of(vertices, faces)
+    tri = vertices[faces]
+    face_normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    hint = reference if np.ndim(reference) == 2 else np.broadcast_to(reference, vertices.shape)
+    face_hint = hint[faces[:, 0]] + hint[faces[:, 1]] + hint[faces[:, 2]]
+    if float((face_normal * face_hint).sum()) < 0.0:
+        faces = faces[:, ::-1].copy()
+        if uvs is not None and len(uvs):
+            uvs = uvs[:, ::-1].copy()
+        normals = normals_of(vertices, faces)
+    # The armhole rim is a near-horizontal fold: its averaged vertex normals can still lean into the
+    # garment even though every face is wound outward. `dot < 0` is the culled/black vertex.
+    align = np.einsum("ij,ij->i", normals, hint)
+    inward = align < 0.0
+    if inward.any():
+        normals = normals.copy()
+        normals[inward] *= -1.0
+    return faces, uvs, normals
+
+
 def loft(rings, close, u_scale, v_span):
     """Rings of equal length -> quads -> triangles, with per-quad UVs in metres and outward normals."""
     rings = np.asarray(rings, np.float64)
@@ -386,13 +546,12 @@ def loft(rings, close, u_scale, v_span):
             uvs.append([(u0, v0), (u1, v0), (u1, v1)])
             uvs.append([(u0, v0), (u1, v1), (u0, v1)])
     faces = np.array(faces, np.int64)
-    normals = normals_of(vertices, faces)
-    # A ring lofted the other way round puts every face inward and the garment draws as a hole.
-    centre = vertices.mean(axis=0)
-    if float(((vertices - centre) * normals).sum()) < 0.0:
-        faces = faces[:, ::-1].copy()
-        normals = normals_of(vertices, faces)
-    return vertices, normals, faces, np.array(uvs, np.float64).reshape(-1, 2)
+    uvs = np.array(uvs, np.float64)
+    # The ring's own axis is the outward hint: for a tube, "out" is away from the centre of its ring.
+    centres = np.repeat(rings.mean(axis=1), ring_len, axis=0)
+    radial = vertices - centres
+    faces, uvs, normals = consistent_outward_faces(vertices, faces, uvs, radial)
+    return vertices, normals, faces, uvs.reshape(-1, 2)
 
 
 def ring_at(centre, radii, angles, axes):
@@ -414,22 +573,32 @@ def build_robe(npz):
     # instead (biggest lateral gap = the torso) reads the arms whenever the gap is the local maximum,
     # which is what made the first tunic a barrel around the elbows.
     hem, shoulder = 0.735, 1.452
-    # Measured off the torso alone: a band's widest point among vertices inside |x| < 0.16 is the
-    # chest, not the arm that hangs beside it, and the depth is measured where the spine is.
+    # Measured off the torso alone: a band's widest point among vertices inside |x| < 0.26 is the
+    # chest, not the arm that hangs beside it. A 0.165 cutoff (the old value) clipped the chest's own
+    # sides, so the tunic was built *inside* the pectorals and the bare body occluded it.
     profile = []
     for knot in (0.735, 0.880, 1.000, 1.100, 1.250, 1.350, 1.420, 1.452):
         window = positions[np.abs(positions[:, 1] - knot) < 0.025]
-        torso = window[np.abs(window[:, 0]) < 0.165]
+        torso = window[np.abs(window[:, 0]) < 0.26]
         if len(torso) < 20:
             torso = window
         half_width = float(np.percentile(np.abs(torso[:, 0]), 97)) if len(torso) else 0.14
         half_depth = float(np.percentile(np.abs(torso[:, 2]), 97)) if len(torso) else 0.10
-        clearance = 0.034 if knot < 1.30 else 0.026
+        clearance = 0.0235 if knot < 1.30 else 0.0235
         profile.append((knot, half_width + clearance, half_depth + clearance))
     # The skirt has to be deeper than the trouser legs it covers: a window measured between the
     # shoulders and the hem reads the torso, and the legs are what set the depth down there.
+    # Around the pelvis and upper thighs the loft is opened by a further 22 mm: a deep air squat
+    # flexes the hip through a right angle, and the cloth has to hold the thigh's new radius. The
+    # opening fades out by the waist so the chest silhouette stays inside the 20 mm garment budget.
     profile = [
-        (knot, half_width, max(half_depth, 0.146) if knot <= 0.90 else half_depth)
+        (
+            knot,
+            half_width + 0.022 * (1.0 - smoothstep(0.92, 1.02, knot))
+            + 0.015 * (1.0 - smoothstep(0.78, 0.92, knot)),
+            (max(half_depth, 0.146) if knot <= 0.90 else half_depth)
+            + 0.022 * (1.0 - smoothstep(0.92, 1.02, knot)) + 0.0065,
+        )
         for (knot, half_width, half_depth) in profile
     ]
     count = 20
@@ -441,13 +610,19 @@ def build_robe(npz):
         rings.append(ring_at(np.array([0.0, y, 0.004]), (a, b), angles, axes))
     rings = np.array(rings)
     # Armholes: the top edge dips at the sides and stays high at the front and back, so the tunic
-    # reads as sleeveless instead of swallowing the deltoids.
+    # reads as sleeveless instead of swallowing the deltoids. `|cos|` is 1 at front/back and 0 at the
+    # sides, so the *side* is the low edge; the previous `1 - |cos|` lifted the sides instead and made
+    # the top band climb, which is what turned its normals inward.
     for i in range(count - 4, count):
         blend = (i - (count - 5)) / 4.0
         for k, angle in enumerate(angles):
-            dip = 1.315 + 0.13 * (1.0 - abs(math.cos(angle)) ** 2.5)
+            dip = 1.315 + 0.13 * (abs(math.cos(angle)) ** 2.5)
             uniform = hem + (shoulder - hem) * (i / (count - 1))
             rings[i, k, 1] = uniform + (dip - uniform) * blend
+    # Keep every top band descending with ring index: an upward band at the wavy armhole edge has an
+    # inward radial normal no matter which way its faces are wound.
+    for i in range(count - 2, count - 5, -1):
+        rings[i, :, 1] = np.minimum(rings[i, :, 1], rings[i + 1, :, 1] - 0.008)
     tunic = loft(rings, True, 1.35, 0.10)
 
     # ---- trousers: one tapered tube per leg, off the leg's own measured radius
@@ -468,10 +643,12 @@ def build_robe(npz):
             if len(window) < 12:
                 continue
             # Half of the leg's own extent, plus clearance, capped so the two tubes cannot cross the
-            # midline: a tube whose inner wall passes x = 0 draws through the other leg.
+            # midline: a tube whose inner wall passes x = 0 draws through the other leg. The cap is
+            # measured on the leg's distance from the midline, never on its signed coordinate — a
+            # negative cap mirrors the right leg's ring and reverses every normal below the waist.
             half_x = min(0.090, 0.5 * float(window[:, 0].max() - window[:, 0].min()))
             half_z = min(0.105, 0.5 * float(window[:, 2].max() - window[:, 2].min()))
-            knots.append((y, min(half_x, axis_x - 0.008), half_z))
+            knots.append((y, min(half_x, abs(axis_x) - 0.008), half_z))
         knots.sort(key=lambda k: k[0])
         rings = []
         steps = 15
@@ -479,14 +656,40 @@ def build_robe(npz):
         for i in range(steps):
             y = waist_top - (waist_top - 0.070) * i / (steps - 1)
             a, b = profile_at(knots, y)
-            t = i / (steps - 1)
-            clearance = 0.020 + 0.026 * max(0.0, (0.905 - y) / 0.835)
+            # Radial clearance grows through the hip: 20 mm at the waist, 40 mm across the thigh,
+            # with a further 5 mm of depth where the glute and hamstring carry the squat. The extra
+            # radius is applied symmetrically; the inner walls already meet under the tunic, where
+            # the overlap cannot be seen.
+            hip = float(smoothstep(0.50, 0.905, y))
+            clearance = 0.020 + 0.026 * max(0.0, (0.905 - y) / 0.835) + 0.020 * hip
+            # A deep squat folds the hip through a right angle; the glute and the crease need their
+            # own 10 mm on top of the radial margin, or the skin reaches the cloth at the bottom.
+            clearance += 0.010 * float(smoothstep(0.75, 0.95, y))
+            # Above the sash's bottom edge the trouser waist is hidden under the wrap, so it can be
+            # snug again: the loose hip clearance is what a deep squat needs, and carrying it up to
+            # the waistband pushed the trouser corner outside the sash ellipse.
+            if y > 0.94:
+                snug = float(smoothstep(0.94, 1.01, y))
+                clearance = clearance * (1.0 - snug) + 0.004 * snug
             if y > 0.905:
                 # The waistband folds in to sit inside the sash rather than flaring over it.
                 fold = min(1.0, (y - 0.905) / 0.050)
                 a = a * (1.0 - fold) + 0.066 * fold
                 b = b * (1.0 - fold) + 0.086 * fold
-            rings.append(ring_at(np.array([axis_x, y, 0.0]), (a + clearance, b + clearance), angles, axes))
+            ring = ring_at(
+                np.array([axis_x, y, 0.0]),
+                (a + clearance, b + clearance + 0.010 * hip),
+                angles,
+                axes
+            )
+            # The two tubes overlap under the tunic; without a flat inner wall the left tube reaches
+            # x < 0 inside the right thigh, and the skin shows through the other leg's cloth at the
+            # bottom of a squat. Clamp the inner half at the midline instead: the seam is hidden.
+            if sign > 0:
+                ring[:, 0] = np.maximum(ring[:, 0], 0.0)
+            else:
+                ring[:, 0] = np.minimum(ring[:, 0], 0.0)
+            rings.append(ring)
         parts["Trousers_" + side] = loft(rings, True, 0.62, 0.095)
 
     # ---- sash: a banded wrap over the tunic, then two hanging ends
@@ -496,7 +699,7 @@ def build_robe(npz):
         y = 0.955 + 0.030 * i
         a, b = profile_at(profile, y)
         sash_rings.append(ring_at(np.array([0.0, y, 0.004]),
-                                  (a + 0.010 + 0.002 * i, b + 0.014 + 0.002 * i), angles, axes))
+                                  (a + 0.002 + 0.001 * i, b + 0.006 + 0.001 * i), angles, axes))
     parts["Sash_Band"] = loft(sash_rings, True, 1.2, 0.03)
 
     for side, sign in (("L", 1.0), ("R", -1.0)):
@@ -532,13 +735,12 @@ def build_robe(npz):
                 uvs += [[(k / 2 * 0.5, r * 0.05), ((k + 1) / 2 * 0.5, r * 0.05), ((k + 1) / 2 * 0.5, (r + 1) * 0.05)],
                         [(k / 2 * 0.5, r * 0.05), ((k + 1) / 2 * 0.5, (r + 1) * 0.05), (k / 2 * 0.5, (r + 1) * 0.05)]]
         faces = np.array(faces, np.int64)
-        normals = normals_of(vertices, faces)
-        radial = vertices.copy()
-        radial[:, 1] = 0.0
-        if float((radial * normals).sum()) < 0.0:
-            faces = faces[:, ::-1].copy()
-            normals = normals_of(vertices, faces)
-        parts["Sash_Tail_" + side] = (vertices, normals, faces, np.array(uvs).reshape(-1, 2))
+        uvs = np.array(uvs, np.float64)
+        # The tails hang in front of the hips: their outside is +Z, not a radial direction.
+        faces, uvs, normals = consistent_outward_faces(
+            vertices, faces, uvs, np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        )
+        parts["Sash_Tail_" + side] = (vertices, normals, faces, uvs.reshape(-1, 2))
 
     parts["Tunic"] = tunic
     return parts
@@ -577,36 +779,48 @@ def robe_weights(name, positions, joint_index):
 
     for i, (x, y, z) in enumerate(positions):
         if name == "Tunic":
-            hem = 0.60
+            side = "Left" if x >= 0 else "Right"
             if y > 1.30:
-                put(i, [("Chest", 1.0)])
-            elif y > 1.12:
-                t = (y - 1.12) / 0.18
-                put(i, [("Chest", t), ("Spine", 1 - t)])
-            elif y > 0.96:
-                t = (y - 0.96) / 0.16
+                # The shoulder cap follows the girdle it covers: a tunic bound only to Chest stays put
+                # while the deltoid and scapula turn under it, and the skin comes through the cloth.
+                grip = float(smoothstep(0.04, 0.16, abs(x)) * smoothstep(1.28, 1.42, y))
+                put(i, [("Chest", 1.0 - 0.55 * grip),
+                        (side + "Scapula", 0.40 * grip),
+                        (side + "Shoulder", 0.15 * grip)])
+            elif y > 1.10:
+                # Smooth ramps, not piecewise bands: a hard hand-over between Chest and Spine
+                # creases the tunic across the shoulder blades when the arms come forward.
+                t = float(smoothstep(1.10, 1.30, y))
+                grip = float(smoothstep(0.06, 0.18, abs(x)) * smoothstep(1.10, 1.28, y) * 0.45)
+                put(i, [("Chest", t * (1 - grip)), ("Spine", (1 - t) * (1 - grip)),
+                        (side + "Scapula", 0.75 * grip), (side + "Shoulder", 0.25 * grip)])
+            elif y > 0.90:
+                t = float(smoothstep(0.90, 1.10, y))
                 put(i, [("Spine", t), ("Hips", 1 - t)])
             else:
                 # Below the waist the cloth is the hem: it hands over to the spring bones so a squat
                 # swings it, and keeps just enough pelvis weight that it cannot detach.
-                t = min(1.0, (0.96 - y) / 0.20)
+                t = float(smoothstep(0.90, 0.66, y))
                 hem_bone = ("Hem_F1" if z >= 0 else "Hem_B1")
-                put(i, [(hem_bone, 0.85 * t), ("Hips", 1 - 0.85 * t)])
+                put(i, [(hem_bone, 0.78 * t), ("Hips", 1 - 0.78 * t)])
         elif name.startswith("Trousers"):
             side = name[-1]
-            if y > 0.90:
+            up_leg = "LeftUpLeg" if side == "L" else "RightUpLeg"
+            leg = "LeftLeg" if side == "L" else "RightLeg"
+            if y > 0.985:
                 put(i, [("Hips", 1.0)])
-            elif y > 0.72:
-                t = (0.90 - y) / 0.18
-                put(i, [("LeftUpLeg" if side == "L" else "RightUpLeg", t), ("Hips", 1 - t)])
-            elif y > 0.46:
-                put(i, [("LeftUpLeg" if side == "L" else "RightUpLeg", 1.0)])
-            elif y > 0.35:
-                t = (0.46 - y) / 0.11
-                put(i, [("LeftLeg" if side == "L" else "RightLeg", t),
-                        ("LeftUpLeg" if side == "L" else "RightUpLeg", 1 - t)])
+            elif y > 0.78:
+                # The hip joint is a ramp that keeps the cloth mostly on the thigh through the fold:
+                # a 50/50 Hips/UpLeg split at the crease let the rotating thigh leave the tube.
+                t = float(smoothstep(0.78, 0.985, y))
+                put(i, [(up_leg, 1 - t), ("Hips", t)])
+            elif y > 0.54:
+                put(i, [(up_leg, 1.0)])
+            elif y > 0.34:
+                t = float(smoothstep(0.34, 0.54, y))
+                put(i, [(up_leg, t), (leg, 1 - t)])
             else:
-                put(i, [("LeftLeg" if side == "L" else "RightLeg", 1.0)])
+                put(i, [(leg, 1.0)])
         elif name == "Sash_Band":
             put(i, [("Hips", 1.0)])
         else:  # a sash tail: root -> tip down the three bones
@@ -686,6 +900,37 @@ def add_png(buf, image):
     return buf.add(np.frombuffer(image, dtype=np.uint8), 5121, "SCALAR", len(image))
 
 
+def smooth_shoulder_weights(weights, faces, positions, names, iterations=2, blend=0.55):
+    """Diffuse the deltoid/clavicle weights over the shoulder surface.
+
+    MPFB hands over from Chest to Arm across very few vertices (the clavicle bones carry almost
+    nothing), so an arms-forward squat twists a hard crease through the deltoid. Two Laplacian passes
+    over the mesh's own edges spread that hand-over across the cap without moving the joint.
+    """
+    wanted = ("Chest", "LeftShoulder", "RightShoulder", "LeftScapula", "RightScapula",
+              "LeftArm", "RightArm")
+    columns = [names.index(name) for name in wanted if name in names]
+    if not columns:
+        return weights
+    region = (positions[:, 1] > 1.12) & (np.abs(positions[:, 0]) > 0.05) & \
+        (weights[:, columns].sum(axis=1) > 0.15)
+    if not region.any():
+        return weights
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
+    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    weights = weights.copy()
+    for _ in range(iterations):
+        total = weights.copy()
+        count = np.ones(len(weights), dtype=np.float64)
+        np.add.at(total, edges[:, 0], weights[edges[:, 1]])
+        np.add.at(total, edges[:, 1], weights[edges[:, 0]])
+        np.add.at(count, edges[:, 0], 1.0)
+        np.add.at(count, edges[:, 1], 1.0)
+        average = total / count[:, None]
+        weights[region] = (1.0 - blend) * weights[region] + blend * average[region]
+    return weights
+
+
 def build_body(npz, textures, out_path):
     positions = npz["positions"].astype(np.float32)
     normals = npz["normals"].astype(np.float32)
@@ -696,6 +941,7 @@ def build_body(npz, textures, out_path):
     morph_names = [str(x) for x in npz["morph_names"]]
     names = list(npz["bone_names"])
     assert names == [b[0] for b in BONES], "bone order drifted from the contract"
+    weights = smooth_shoulder_weights(weights, faces, positions, names)
 
     buf = Buffer()
     remap = np.array([SKIN_JOINTS.index(n) for n in names])
@@ -875,26 +1121,35 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
                    "primitives": eye_prims})
 
     joint_index = {name: i for i, name in enumerate(SKIN_JOINTS)}
-    merged = {"vertices": [], "normals": [], "faces": [], "uvs": [], "joints": [], "weights": []}
+    merged = {"vertices": [], "normals": [], "faces": [], "uvs": [], "joints": [], "weights": [],
+              "colours": []}
     ranges = {}
     base = 0
     for name, (vertices, normals, faces, uvs) in robe_parts.items():
         joints, weights = robe_weights(name, vertices, joint_index)
+        tint = np.array(GARMENT_TINTS.get(name, (1.0, 1.0, 1.0, 1.0)), np.float32)
         merged["vertices"].append(vertices)
         merged["normals"].append(normals)
         merged["uvs"].append(uvs)
         merged["faces"].append(faces + base)
         merged["joints"].append(joints)
         merged["weights"].append(weights)
+        merged["colours"].append(np.tile(tint, (len(vertices), 1)))
         ranges[name] = [base, len(vertices)]
         base += len(vertices)
     garment = (np.concatenate(merged["vertices"]), np.concatenate(merged["normals"]),
                np.concatenate(merged["faces"]), np.concatenate(merged["uvs"]),
-               np.concatenate(merged["joints"]), np.concatenate(merged["weights"]))
-    for name, (vertices, normals, faces, uvs, joints, weights) in (
+               np.concatenate(merged["joints"]), np.concatenate(merged["weights"]),
+               np.concatenate(merged["colours"]))
+    for name, (vertices, normals, faces, uvs, joints, weights, colours) in (
             ("Apparel_ShaolinRobe", garment),):
         tangent, handed = tangents_from_uv(vertices.astype(np.float32), normals.astype(np.float32),
                                            uvs.astype(np.float32), faces)
+        colour_accessor = buf.add(
+            np.clip(colours * 255.0 + 0.5, 0, 255).astype(np.uint8),
+            5121, "VEC4", len(vertices), 34962
+        )
+        buf.accessors[colour_accessor]["normalized"] = True
         attributes = {
             "POSITION": buf.add(vertices.astype(np.float32), 5126, "VEC3", len(vertices), 34962,
                                 vertices.min(axis=0), vertices.max(axis=0)),
@@ -904,6 +1159,7 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
                                5126, "VEC4", len(vertices), 34962),
             "JOINTS_0": buf.add(joints, 5121, "VEC4", len(vertices), 34962),
             "WEIGHTS_0": buf.add(weights, 5126, "VEC4", len(vertices), 34962),
+            "COLOR_0": colour_accessor,
         }
         indices = buf.add(faces.reshape(-1).astype(np.uint32), 5125, "SCALAR", faces.size, 34963)
         garment_targets = []
@@ -989,6 +1245,8 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
 
 
 def main():
+    # Blender passes its own arguments before `--`; CPython passes only ours.
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else None
     ap = argparse.ArgumentParser()
     ap.add_argument("--body-npz", required=True)
     ap.add_argument("--masks", required=True)
@@ -996,7 +1254,7 @@ def main():
     ap.add_argument("--eyes-from", default=os.path.join(
         REPO, "app", "src", "main", "assets", "characters", "appearance_athletic.glb"))
     ap.add_argument("--report", required=True)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     npz = np.load(args.body_npz, allow_pickle=True)
     masks = np.load(args.masks, allow_pickle=True)

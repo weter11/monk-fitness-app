@@ -379,6 +379,26 @@ class ExerciseCameraFramingInvariantTest {
         println("hero joints @ 4:3 = $measured; envelope = $envelopeFill")
     }
 
+    @Test
+    fun theCardLeavesHeadroomAboveThePeakPosture() {
+        // The card crops at its top border; the monk's crown sits above the Head joint and the fit
+        // stops at the envelope. One squat cycle with and without the headroom setting must show the
+        // peak sitting lower, and neither may leave the containment box.
+        val padded = framer.frame(config("squat_standard").builder, false, HERO_ASPECT)
+        val tight = ExerciseCameraFramer3D(definition, ExerciseCameraFramer3D.Settings(headroomMetres = 0f))
+            .frame(config("squat_standard").builder, false, HERO_ASPECT)
+        val paddedBounds = boundsThrough("squat_standard", HERO_ASPECT, padded)
+        val tightBounds = boundsThrough("squat_standard", HERO_ASPECT, tight)
+        println("squat headroom: tight top=${tightBounds[3]} padded top=${paddedBounds[3]} " +
+            "bottom ${tightBounds[2]} -> ${paddedBounds[2]}")
+        assertTrue(
+            "the headroom setting must lower the peak by a measurable margin",
+            paddedBounds[3] < tightBounds[3] - 0.03f
+        )
+        assertTrue("the padded view must still contain the athlete", paddedBounds.maxOf { abs(it) } <= CONTAINMENT)
+        assertTrue("the headroom must not clip the floor contact", paddedBounds[2] > -CONTAINMENT)
+    }
+
     private fun config(id: String) = PoseRegistry.getPoseConfig(id) ?: error("no pose registered for $id")
 
     private fun assertBits(label: String, expected: Float, actual: Float) {

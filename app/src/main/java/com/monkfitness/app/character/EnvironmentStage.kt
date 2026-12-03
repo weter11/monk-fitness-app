@@ -12,7 +12,9 @@ import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
+import com.google.android.filament.Skybox
 import com.google.android.filament.SurfaceOrientation
+import com.google.android.filament.Texture
 import com.google.android.filament.VertexBuffer
 import com.google.android.filament.gltfio.MaterialProvider
 import com.google.android.filament.gltfio.UbershaderProvider
@@ -54,7 +56,12 @@ internal class EnvironmentStage(
         val environment: CharacterEnvironment,
         val parts: List<BuiltPart>,
         val indirect: IndirectLight,
-        val clear: Renderer.ClearOptions
+        val clear: Renderer.ClearOptions,
+        /** The procedural backdrop, when this location paints one; a texture, never a renderable. */
+        val skybox: Skybox? = null,
+        val skyTexture: Texture? = null,
+        /** Kept alive until teardown: the driver reads the face bytes asynchronously. */
+        val skyUploads: List<ByteBuffer> = emptyList()
     )
 
     /** The ambient illuminance the scene is being lit at, in lux; a readout, never a decision. */
@@ -95,6 +102,13 @@ internal class EnvironmentStage(
     val triangles: Int get() = built[environment]?.parts?.sumOf { it.triangles } ?: 0
 
     val vertices: Int get() = built[environment]?.parts?.sumOf { it.vertexBuffer.vertexCount } ?: 0
+
+    /** Whether the current location paints a procedural skybox; a readout, not a scene count. */
+    val hasSkybox: Boolean get() = built[environment]?.skybox != null
+
+    /** Why the panorama could not be uploaded, or null when it drew. */
+    var skyboxFailure: String? = null
+        private set
 
     /**
      * Builds the three directional lights and puts the default location's mood on them. Called from
@@ -192,7 +206,54 @@ internal class EnvironmentStage(
             clear = true
             discard = false
         }
-        return Built(environment, parts, indirect, clear)
+        val sky = environment.panorama?.let { ShaolinTerracePanorama.forId(it) }
+        val (skybox, skyTexture, skyUploads) = if (sky != null) {
+            buildSkybox(sky) ?: Triple<Skybox?, Texture?, List<ByteBuffer>>(null, null, emptyList())
+        } else {
+            Triple<Skybox?, Texture?, List<ByteBuffer>>(null, null, emptyList())
+        }
+        return Built(environment, parts, indirect, clear, skybox, skyTexture, skyUploads)
+    }
+
+    /**
+     * Uploads the panorama as one cubemap and binds it as the scene's skybox. A failure here is a
+     * fallback, never a reason to lose the room's lights: the clear colour still paints the backdrop.
+     */
+    private fun buildSkybox(panorama: ShaolinTerracePanorama): Triple<Skybox?, Texture?, List<ByteBuffer>>? {
+        var texture: Texture? = null
+        val uploads = ArrayList<ByteBuffer>(6)
+        try {
+            val built = Texture.Builder()
+                .width(panorama.size)
+                .height(panorama.size)
+                .levels(1)
+                .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
+                .format(Texture.InternalFormat.SRGB8_A8)
+                .build(engine)
+            texture = built
+            val faces = panorama.srgbBytes()
+            for (face in faces.indices) {
+                val upload = direct(faces[face])
+                uploads += upload
+                val descriptor = Texture.PixelBufferDescriptor(
+                    upload, Texture.Format.RGBA, Texture.Type.UBYTE,
+                    1, 0, 0, panorama.size, null, null
+                )
+                // Cubemaps are a 2D array of six layers: `zoffset` selects the face, depth is one.
+                built.setImage(engine, 0, 0, 0, face, panorama.size, panorama.size, 1, descriptor)
+            }
+            val skybox = Skybox.Builder()
+                .environment(built)
+                .intensity(SKYBOX_INTENSITY)
+                .build(engine)
+            skyboxFailure = null
+            return Triple<Skybox?, Texture?, List<ByteBuffer>>(skybox, built, uploads)
+        } catch (error: Throwable) {
+            skyboxFailure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+            android.util.Log.w("EnvironmentStage", "skybox upload failed: $skyboxFailure", error)
+            texture?.let { engine.destroyTexture(it) }
+            return null
+        }
     }
 
     private fun buildPart(
@@ -323,6 +384,7 @@ internal class EnvironmentStage(
         val target = built[next]
         if (target != null) {
             scene.indirectLight = target.indirect
+            scene.skybox = target.skybox
             val current = built[environment]
             if (current !== null && current !== target) {
                 for (part in current.parts) setShown(part, false)
@@ -355,6 +417,7 @@ internal class EnvironmentStage(
         if (destroyed) return false
         val target = built[environment] ?: return false
         scene.indirectLight = target.indirect
+        scene.skybox = target.skybox
         writeLights(environment)
         applyClear(environment)
         return true
@@ -400,6 +463,7 @@ internal class EnvironmentStage(
         if (destroyed) return
         destroyed = true
         scene.indirectLight = null
+        scene.skybox = null
         releaseBuilt()
         for (index in 0 until LIGHT_COUNT) {
             if (lights[index] == 0) continue
@@ -424,6 +488,8 @@ internal class EnvironmentStage(
                 engine.destroyIndexBuffer(part.indexBuffer)
             }
             engine.destroyIndirectLight(entry.indirect)
+            entry.skybox?.let { engine.destroySkybox(it) }
+            entry.skyTexture?.let { engine.destroyTexture(it) }
         }
         built.clear()
     }
@@ -468,6 +534,9 @@ internal class EnvironmentStage(
         const val LIGHT_COUNT = 3
 
         const val SHADOW_MAP_SIZE = 2048
+
+        /** The skybox is a backdrop, not a light: its radiance is authored already exposed. */
+        const val SKYBOX_INTENSITY = 0.9f
 
         const val UV_SETS = 8
         const val BASE_COLOR = "baseColorFactor"
