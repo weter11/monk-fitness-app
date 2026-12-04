@@ -37,6 +37,7 @@ class BiomechanicsSolver(
     private val jointLimit = arrayOfNulls<JointRom>(nodeCount)
     private val jointReference = IntArray(nodeCount) { -1 }
     private val hingeAxis = FloatArray(nodeCount * 3)
+    private val bindPlaneDeviation = FloatArray(nodeCount)
 
     /** One bone and one anatomical reference per contraction channel per side; `-1` when unnamed. */
     private val contractionNode = IntArray(ContractionChannel.entries.size * MuscleContraction.SIDE_COUNT)
@@ -114,6 +115,7 @@ class BiomechanicsSolver(
                 JointRom.Axis.Z -> 2
             }
             hingeAxis[node * 3 + axis] = 1f
+            bindPlaneDeviation[node] = bindDeviation(node)
         }
 
         for (channel in ContractionChannel.entries) {
@@ -393,7 +395,9 @@ class BiomechanicsSolver(
         val flexion = kotlin.math.atan2(sin, rx * tx + ry * ty + rz * tz) * RomProfile.RAD_TO_DEG
         val magnitude = abs(flexion)
         val offPlane = asin(abs(boneAlong).coerceIn(0f, 1f)) * RomProfile.RAD_TO_DEG
-        val outOfPlane = limit.planeSlackDegrees < 90f && offPlane > limit.planeSlackDegrees
+        // The stance's own deviation is the floor the slack is measured from, not a violation.
+        val slack = limit.planeSlackDegrees + bindPlaneDeviation[node]
+        val outOfPlane = slack < 90f && offPlane > slack
         if (magnitude <= limit.maxAngleDegrees + ROM_TOLERANCE_DEG && !outOfPlane) return false
 
         val target = if (flexion < 0f) -minOf(magnitude, limit.maxAngleDegrees)
@@ -651,6 +655,16 @@ class BiomechanicsSolver(
         }
     }
 
+    /**
+     * The plane slack a hinge is held to: its declared slack plus the deviation the bind itself
+     * spends, which is what [placeHinge] enforces and what a range gate has to read.
+     */
+    fun hingePlaneSlackDegrees(bone: String): Float {
+        val node = rig.nodeByName(bone) ?: return Float.NaN
+        val limit = jointLimit[node] ?: return Float.NaN
+        return limit.planeSlackDegrees + bindPlaneDeviation[node]
+    }
+
     /** How far a hinge's bone sits outside its own flexion plane, in degrees. */
     fun hingePlaneDeviationDegrees(bone: String, worldRot: FloatArray, worldPos: Array<FloatArray>): Float {
         val node = rig.nodeByName(bone) ?: return Float.NaN
@@ -679,6 +693,22 @@ class BiomechanicsSolver(
     }
 
     // ---- transform plumbing ------------------------------------------------------------------
+
+    /**
+     * How far a hinge's own bone already stands out of its declared plane at the bind, in degrees.
+     *
+     * The plane is a bound on *excursion*, so a stance that leaves the plane by θ has that much to
+     * spend before a pose is bending the joint somewhere it was never meant to go: the athletic
+     * bodies bind with their elbows flat in the lateral plane (0 degrees, unchanged), and an A-pose
+     * spends its abduction instead of having every elbow correction undo it.
+     */
+    private fun bindDeviation(node: Int): Float {
+        if (jointLimit[node]?.hinge != true || boneVectorLength[node] < MIN_BONE_METRES) return 0f
+        val along = (boneVector[node * 3] * hingeAxis[node * 3] +
+            boneVector[node * 3 + 1] * hingeAxis[node * 3 + 1] +
+            boneVector[node * 3 + 2] * hingeAxis[node * 3 + 2]) / boneVectorLength[node]
+        return asin(abs(along).coerceIn(0f, 1f)) * RomProfile.RAD_TO_DEG
+    }
 
     /** Local rotations implied by the incoming world transforms; the solver's source of truth. */
     private fun deriveLocals() {

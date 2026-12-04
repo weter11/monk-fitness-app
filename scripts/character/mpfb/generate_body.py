@@ -33,10 +33,16 @@ from mathutils import Quaternion, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, HERE)
+
+# The bind stance comes from the writer, not a second copy of it: `bones_for` re-expresses the joint
+# table below at the arm abduction this body is bound in, so the mesh's warp targets and the exported
+# nodes cannot drift apart.
+from export_glb import ARM_ABDUCTION_DEGREES, bones_for  # noqa: E402
 
 # --------------------------------------------------------------------------- the frozen skeleton
 # (name, parent, rest offset from the parent) in glTF space: Y up, metres, +Z forward.
-BONES = [
+MESH_BONES = [
     ('Hips', None, (-0.0, 0.95, 0.0)),
     ('Spine', 'Hips', (0.0, 0.0, 0.0)),
     ('Chest', 'Spine', (0.0, 0.4851064, 0.0)),
@@ -96,6 +102,9 @@ BONES = [
     ('RightFoot', 'RightLeg', (0.0, -0.3961702, 0.0)),
     ('RightToeBase', 'RightFoot', (0.0, 0.0, 0.1004574)),
 ]
+
+# The arms-down rows above are the writer's own table; the stance is applied once, here.
+BONES = bones_for(ARM_ABDUCTION_DEGREES, MESH_BONES)
 
 # Which MPFB/Mixamo bones feed which of ours, proximal first. An empty list is a bone the engine
 # drives but no skin follows — legal, and what the mannequin also shipped.
@@ -333,24 +342,6 @@ def grow_unweighted(W, co, ours_pos):
     return W, int(len(empty))
 
 
-def seed_empty_joints(W, co, ours_pos, share=0.02, near=8):
-    """Give a weightless bone a token foothold.
-
-    Blender's glTF exporter omits a joint nothing is weighted to, and the contract needs all 52 in
-    the skin even when (as in the shipped asset) a bone like HeadTop_End drives nothing. A 2 % share
-    of the eight nearest vertices keeps the joint without visibly moving anything.
-    """
-    heads = np.array([np.array(gltf_to_blender(ours_pos[n])) for n in OUR_BONES])
-    seeded = []
-    for j, name in enumerate(OUR_BONES):
-        if W[:, j].sum() > 1e-9:
-            continue
-        nearest = np.argsort(np.linalg.norm(co - heads[j], axis=1))[:near]
-        W[nearest, j] = share
-        seeded.append(name)
-    return W, seeded
-
-
 def prune_and_normalise(W, limit=MAX_INFLUENCES):
     if W.shape[1] > limit:
         cut = np.partition(W, -limit, axis=1)[:, -limit][:, None]
@@ -426,12 +417,13 @@ def marker_map(markers):
 
 
 def pose_change(co, W, markers, ours_pos, frames=None):
-    """A-pose -> our arms-down rest pose, propagated down the chain.
+    """MPFB's A-pose -> our bind stance, propagated down the chain.
 
     Each bone rotates about the mesh's own joint marker and inherits its parent's rotation, so the
-    hand follows the forearm instead of spinning in place. A bone whose rest direction is degenerate
-    in our rig (Shoulder and Scapula share a position, so their lengths are zero) gets no rotation at
-    all: inventing one is what tears the armpit.
+    hand follows the forearm instead of spinning in place. Our bind carries the abduction the mesh was
+    modelled in, so the arm chain barely rotates here and the armpit keeps the surface it was cut
+    with. A bone whose rest direction is degenerate in our rig (Shoulder and Scapula share a position,
+    so their lengths are zero) gets no rotation at all: inventing one is what tears the armpit.
     """
     mm = marker_map(markers)
     parent_of = {name: parent for name, parent, _ in BONES}
@@ -757,6 +749,19 @@ def export(path, body, arm_obj):
 
 
 # --------------------------------------------------------------------------- markers and topology
+def arm_abduction(markers, side="l", shoulder="shoulder", elbow="elbow"):
+    """MPFB's own A-pose, in degrees: the frontal-plane swing of the shoulder -> elbow segment.
+
+    Read off the mesh's `joint-l-shoulder` / `joint-l-elbow` helper vertices rather than assumed, so a
+    base mesh that changes stance fails the check in `main` instead of quietly shearing the armpit.
+    """
+    head = np.asarray(markers["%s-%s" % (side, shoulder)]["point"], dtype=np.float64)
+    tail = np.asarray(markers["%s-%s" % (side, elbow)]["point"], dtype=np.float64)
+    delta = tail - head
+    # Blender is Z-up: down is -Z and the frontal plane is X/Z, so the swing is atan2(|dx|, -dz).
+    return math.degrees(math.atan2(abs(delta[0]), -delta[2]))
+
+
 def read_joint_markers(obj, co_world):
     """The base mesh author's own joint positions: 8 helper vertices per `joint-*` group."""
     out = {}
@@ -944,7 +949,11 @@ def main():
     # to a temporary directory so a run can never leave 600 kB of it inside the app's asset tree, where
     # the APK would package it.
     ap.add_argument("--npz", default=None)
+    ap.add_argument("--arm-abduction", type=float, default=ARM_ABDUCTION_DEGREES,
+                    help="bind-stance arm abduction in degrees; 0 reproduces the arms-down stance")
     args = ap.parse_args(argv)
+    global BONES
+    BONES = bones_for(args.arm_abduction, MESH_BONES)
 
     report = {"gender": args.gender}
     # factory settings first: it unregisters add-ons, and an add-on enabled before it loses its
@@ -959,6 +968,11 @@ def main():
     mesh = human.data
     co = mesh_world_coords(human)
     markers = read_joint_markers(human, co)
+    measured = arm_abduction(markers)
+    report["arm_abduction_deg"] = round(measured, 4)
+    if args.arm_abduction and abs(measured - args.arm_abduction) > 0.5:
+        raise SystemExit("the base mesh's A-pose is %.2f deg, not the %.2f requested"
+                         % (measured, args.arm_abduction))
     polys = [list(p.vertices) for p in mesh.polygons]
     uv_layer = mesh.uv_layers.active
     corner_uvs = ([[tuple(uv_layer.data[li].uv) for li in p.loop_indices] for p in mesh.polygons]
@@ -986,8 +1000,10 @@ def main():
     ours_pos = joint_positions()
     W, adopted = grow_unweighted(W, co_body, ours_pos)
     report["vertices_bound_to_nearest_joint"] = adopted
-    W, seeded = seed_empty_joints(W, co_body, ours_pos)
-    report["seed_joints"] = seeded
+    # The clavicle bones used to be seeded with a 2 % share of their eight nearest vertices to keep
+    # them in the skin; at the midline those eight sit behind the sternum, so the seed dented the chest
+    # for a joint that only ever duplicates Chest's frame. The writer lists all 52 joints regardless,
+    # so a bone nothing is weighted to costs nothing.
     W = prune_and_normalise(W)
     report["influences_max"] = int((W > 1e-5).sum(axis=1).max())
 

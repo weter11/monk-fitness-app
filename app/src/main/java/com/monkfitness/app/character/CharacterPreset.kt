@@ -73,8 +73,10 @@ enum class CharacterPreset(
         id = "monk",
         label = "monk",
         bodyAssetPath = "characters/humanoid_monk.glb",
-        superficialAssetPath = "characters/muscles_sup.glb",
-        deepAssetPath = "characters/muscles_deep.glb",
+        // Its own pair: the sections are clamped to the skin they are drawn on, and this body binds
+        // its arms in MPFB's A-pose where the athletic one hangs them.
+        superficialAssetPath = "characters/muscles_sup_monk.glb",
+        deepAssetPath = "characters/muscles_deep_monk.glb",
         appearanceAssetPath = "characters/appearance_monk.glb",
         clothBones = 10,
         groundAnchored = true,

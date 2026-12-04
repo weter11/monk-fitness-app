@@ -123,14 +123,19 @@ class PresetRigTest {
     }
 
     /**
-     * Bones the monk's asset authors rather than inherits: the neck/head chain its own bind moves
-     * (the pivot is at the skull's base, not the brow) and the right hand's five proximal digits,
-     * whose offsets were copied from the left and now mirror it. Everything else stays the
-     * baseline's byte for byte, and each name here must actually differ.
+     * Bones the monk's asset authors rather than inherits, within the shared 34-bone prefix: the
+     * neck/head chain its own bind moves (the pivot is at the skull's base, not the brow) and each
+     * arm's chain from the elbow down, which hangs in MPFB's own A-pose instead of straight down.
+     * Everything else in the prefix stays the baseline's byte for byte, and each name here must
+     * actually differ. The digits past the prefix are appended and the baseline has no row to
+     * compare them with.
      */
     private val MONK_AUTHORED = setOf(
         "Neck", "Head", "HeadTop_End",
-        "RightHandThumb", "RightHandIndex", "RightHandMiddle", "RightHandRing", "RightHandPinky"
+        "LeftForeArm", "LeftHand", "LeftHandThumb", "LeftHandIndex", "LeftHandMiddle",
+        "LeftHandRing", "LeftHandPinky",
+        "RightForeArm", "RightHand", "RightHandThumb", "RightHandIndex", "RightHandMiddle",
+        "RightHandRing", "RightHandPinky"
     )
 
     private fun movedPivots(preset: CharacterPreset): Set<String> =

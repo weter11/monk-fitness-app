@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, HERE)
 
-from export_glb import BONES, SKIN_ORDER, Buffer, joint_positions  # noqa: E402
+from export_glb import BONES, SKIN_ORDER, Buffer, joint_positions, smooth_weights  # noqa: E402
 from export_appearance import tangents_from_uv  # noqa: E402
 
 # Ten bones after the rig's 52. Rest offsets are metres in glTF space (Y up, +Z forward), measured
@@ -996,37 +996,6 @@ def add_png(buf, image):
     return buf.add(np.frombuffer(image, dtype=np.uint8), 5121, "SCALAR", len(image))
 
 
-def smooth_shoulder_weights(weights, faces, positions, names, iterations=2, blend=0.55):
-    """Diffuse the deltoid/clavicle weights over the shoulder surface.
-
-    MPFB hands over from Chest to Arm across very few vertices (the clavicle bones carry almost
-    nothing), so an arms-forward squat twists a hard crease through the deltoid. Two Laplacian passes
-    over the mesh's own edges spread that hand-over across the cap without moving the joint.
-    """
-    wanted = ("Chest", "LeftShoulder", "RightShoulder", "LeftScapula", "RightScapula",
-              "LeftArm", "RightArm")
-    columns = [names.index(name) for name in wanted if name in names]
-    if not columns:
-        return weights
-    region = (positions[:, 1] > 1.12) & (np.abs(positions[:, 0]) > 0.05) & \
-        (weights[:, columns].sum(axis=1) > 0.15)
-    if not region.any():
-        return weights
-    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
-    edges = np.unique(np.sort(edges, axis=1), axis=0)
-    weights = weights.copy()
-    for _ in range(iterations):
-        total = weights.copy()
-        count = np.ones(len(weights), dtype=np.float64)
-        np.add.at(total, edges[:, 0], weights[edges[:, 1]])
-        np.add.at(total, edges[:, 1], weights[edges[:, 0]])
-        np.add.at(count, edges[:, 0], 1.0)
-        np.add.at(count, edges[:, 1], 1.0)
-        average = total / count[:, None]
-        weights[region] = (1.0 - blend) * weights[region] + blend * average[region]
-    return weights
-
-
 def build_body(npz, textures, out_path):
     positions = npz["positions"].astype(np.float32)
     normals = npz["normals"].astype(np.float32)
@@ -1037,7 +1006,9 @@ def build_body(npz, textures, out_path):
     morph_names = [str(x) for x in npz["morph_names"]]
     names = list(npz["bone_names"])
     assert names == [b[0] for b in BONES], "bone order drifted from the contract"
-    weights = smooth_shoulder_weights(weights, faces, positions, names)
+    # The hand-overs diffuse over the welded surface: the neck/head junction, the groin, the
+    # ankles and toes and the spine's midline all step as hard as the deltoid did.
+    weights = smooth_weights(weights, faces, positions)
 
     buf = Buffer()
     remap = np.array([SKIN_JOINTS.index(n) for n in names])

@@ -11,6 +11,13 @@ interface SkeletonDefinition {
      */
     val headOffset: Float get() = neckLength
 
+    /**
+     * Abduction of the arms in the bind stance, about the forward axis. Zero is arms-down, which is
+     * the stance every body asset but the monk was generated in; the monk binds in MPFB's own A-pose
+     * so its armpit surface keeps the slack the mesh was modelled with.
+     */
+    val armAbductionDegrees: Float get() = 0f
+
     val thighLength: Float
     val shinLength: Float
     val footLength: Float
@@ -52,7 +59,8 @@ interface SkeletonDefinition {
          */
         val MONK: SkeletonDefinition = HumanSkeletonDefinition(
             neckLength = 2.9668379f,
-            headOffset = 2.6963158f
+            headOffset = 2.6963158f,
+            armAbductionDegrees = 41.1247f
         )
     }
 }
@@ -62,6 +70,7 @@ data class HumanSkeletonDefinition(
     override val torsoLength: Float = 120f,
     override val neckLength: Float = 18f,
     override val headOffset: Float = neckLength,
+    override val armAbductionDegrees: Float = 0f,
     override val thighLength: Float = 112f,
     override val shinLength: Float = 98f,
     override val footLength: Float = 35f,

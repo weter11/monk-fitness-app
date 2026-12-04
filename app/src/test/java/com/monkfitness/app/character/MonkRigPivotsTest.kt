@@ -437,7 +437,8 @@ class MonkRigPivotsTest {
         assertTrue("influences per vertex $maxInfluences", maxInfluences <= 4)
         assertTrue("weights must sum to 1, worst ${worstWeightError}", worstWeightError < 1e-4f)
 
-        // Weight gradient over 2-5 mm edges: P5's gate is 0.35; today's reading is reported, not judged.
+        // Weight gradient over 2-5 mm edges: the field has to hand over between bones without a step,
+        // so the gate is the largest single-edge change the surface may carry.
         var edges = 0
         var over = 0
         var worstGradient = 0f
@@ -461,6 +462,11 @@ class MonkRigPivotsTest {
                 "worst=" + "%.2f".format(worstGradient)
         )
         assertTrue("the gradient must be finite", worstGradient.isFinite())
+        assertEquals("every 2-5 mm edge must change by at most 0.35 in weight", 0, over)
+        assertTrue(
+            "the worst edge changes by %.3f, past the 0.35 gate".format(worstGradient),
+            worstGradient <= WEIGHT_GRADIENT_GATE
+        )
     }
 
     private fun overShare(edges: Int, over: Int): String =
@@ -472,6 +478,9 @@ class MonkRigPivotsTest {
 
         /** The same allowance the corpus range gate gives a clamped joint, in degrees. */
         const val RANGE_TOLERANCE_DEG = 0.5f
+
+        /** Halved L1 weight change one edge may carry before the skin tears along it. */
+        const val WEIGHT_GRADIENT_GATE = 0.35f
     }
 
     private fun sq(v: Float): Float = v * v

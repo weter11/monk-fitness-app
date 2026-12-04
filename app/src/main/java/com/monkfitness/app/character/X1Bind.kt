@@ -3,6 +3,8 @@ package com.monkfitness.app.character
 import com.monkfitness.app.animation.Joint
 import com.monkfitness.app.animation.SkeletonDefinition
 import com.monkfitness.app.animation.Vector3
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * The X1 bind stance: a straight-limbed A-pose computed from [SkeletonDefinition] alone, never read
@@ -37,13 +39,18 @@ object X1Bind {
 
     /**
      * The canonical A-pose of every engine joint: `+Y` up, `+X` forward, `+Z` lateral, side `A` on
-     * `−Z`. Limbs are straightened, so a side's shoulder, elbow and hand share one lateral offset.
+     * `−Z`. Each arm hangs along one abducted direction — [SkeletonDefinition.armAbductionDegrees]
+     * off vertical — so the shoulder, elbow, hand and digits stay collinear while the armpit keeps
+     * the room the mesh was modelled with.
      */
     fun bindJoints(definition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT): Map<Joint, Vector3> {
         val pelvisY = MonkJointResolver.restPelvisHeight(definition)
         val chestY = pelvisY + definition.torsoLength
         val neckY = chestY + definition.neckLength
         val headY = neckY + definition.headOffset
+        val abduction = Math.toRadians(definition.armAbductionDegrees.toDouble())
+        val abductCos = cos(abduction).toFloat()
+        val abductSin = sin(abduction).toFloat()
         val out = LinkedHashMap<Joint, Vector3>()
 
         fun put(joint: Joint, x: Float, y: Float, z: Float) {
@@ -58,20 +65,26 @@ object X1Bind {
 
         for (arm in ARMS) {
             val lateral = if (arm.aSide) -1f else 1f
-            val elbowY = chestY - definition.upperArmLength
-            val handY = elbowY - definition.forearmLength
-            val palmMidY = handY - definition.hand.palmLength * 0.5f
-            val knucklesY = handY - definition.hand.palmLength
-            val fingertipsY = knucklesY - definition.hand.fingerLength
+            val upperArm = definition.upperArmLength
+            val reachHand = upperArm + definition.forearmLength
+            val reachPalm = reachHand + definition.hand.palmLength * 0.5f
+            val reachKnuckles = reachHand + definition.hand.palmLength
+            val reachFingertips = reachKnuckles + definition.hand.fingerLength
+            fun putAlong(joint: Joint, reach: Float) = put(
+                joint,
+                0f,
+                chestY - reach * abductCos,
+                lateral * (definition.shoulderWidth + reach * abductSin)
+            )
             put(arm.clavicle, 0f, chestY, 0f)
             put(arm.scapula, 0f, chestY, 0f)
-            put(arm.shoulder, 0f, chestY, lateral * definition.shoulderWidth)
-            put(arm.elbow, 0f, elbowY, lateral * definition.shoulderWidth)
-            put(arm.hand, 0f, handY, lateral * definition.shoulderWidth)
-            put(arm.wrist, 0f, handY, lateral * definition.shoulderWidth)
-            put(arm.palm, 0f, palmMidY, lateral * definition.shoulderWidth)
-            put(arm.knuckles, 0f, knucklesY, lateral * definition.shoulderWidth)
-            put(arm.fingertips, 0f, fingertipsY, lateral * definition.shoulderWidth)
+            putAlong(arm.shoulder, 0f)
+            putAlong(arm.elbow, upperArm)
+            putAlong(arm.hand, reachHand)
+            putAlong(arm.wrist, reachHand)
+            putAlong(arm.palm, reachPalm)
+            putAlong(arm.knuckles, reachKnuckles)
+            putAlong(arm.fingertips, reachFingertips)
         }
 
         for (leg in LEGS) {

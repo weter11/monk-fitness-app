@@ -14,6 +14,7 @@ before it writes.
 
 import argparse
 import json
+import math
 import os
 import struct
 import sys
@@ -24,8 +25,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, os.path.join(REPO, "scripts", "character"))
 
-# (name, parent, offset from parent) — the frozen contract, identical to generate_humanoid_v2's table.
-BONES = [
+# (name, parent, offset from parent) — the frozen contract, identical to generate_humanoid_v2's table,
+# stated in the arms-down stance. `bones_for` re-expresses it at the preset's own abduction.
+REST_BONES = [
     ('Hips', None, (-0.0, 0.95, 0.0)),
     ('Spine', 'Hips', (0.0, 0.0, 0.0)),
     ('Chest', 'Spine', (0.0, 0.4851064, 0.0)),
@@ -84,6 +86,42 @@ BONES = [
     ('RightToeBase', 'RightFoot', (0.0, 0.0, 0.1004574)),
 ]
 
+# The MPFB base mesh's own A-pose: 41.12 degrees of abduction about the forward axis, measured from
+# its `l-shoulder`/`l-elbow` markers (`generate_body.read_joint_markers`). Arms-down is what the
+# athletic bodies shipped in, so the stance is a parameter of the table, not of the writer.
+ARM_ABDUCTION_DEGREES = 41.12474284
+
+# Every row below a shoulder: its offset is stated in the parent's frame, which the abduction rotates,
+# so the elbow, the hand and each digit swing with the arm instead of shearing off it.
+ARM_ROWS = frozenset([
+    "LeftForeArm", "LeftHand", "LeftHandThumb", "LeftHandIndex", "LeftHandMiddle", "LeftHandRing",
+    "LeftHandPinky", "LeftHandThumb2", "LeftHandIndex2", "LeftHandIndex3", "LeftHandMiddle2",
+    "LeftHandMiddle3", "LeftHandRing2", "LeftHandRing3", "LeftHandPinky2", "LeftHandPinky3",
+    "RightForeArm", "RightHand", "RightHandThumb", "RightHandIndex", "RightHandMiddle",
+    "RightHandRing", "RightHandPinky", "RightHandThumb2", "RightHandIndex2", "RightHandIndex3",
+    "RightHandMiddle2", "RightHandMiddle3", "RightHandRing2", "RightHandRing3", "RightHandPinky2",
+    "RightHandPinky3",
+])
+
+
+def bones_for(abduction_degrees, table=None):
+    """`table` re-expressed at an arm abduction: every arm row rotates about its shoulder."""
+    table = REST_BONES if table is None else table
+    if abduction_degrees == 0.0:
+        return list(table)
+    theta = math.radians(abduction_degrees)
+    cos, sin = math.cos(theta), math.sin(theta)
+    out = []
+    for name, parent, (x, y, z) in table:
+        if name in ARM_ROWS:
+            sign = 1.0 if name.startswith("Left") else -1.0
+            x, y = x * cos - sign * y * sin, sign * x * sin + y * cos
+        out.append((name, parent, (x, y, z)))
+    return out
+
+
+BONES = bones_for(ARM_ABDUCTION_DEGREES)
+
 # The order the shipped asset lists its skin joints in. The retargeter indexes by position, so this
 # is contract, not cosmetics: HeadTop_End sits after the feet, not beside Head.
 SKIN_ORDER = [
@@ -110,9 +148,9 @@ MAX_INFLUENCES = 4
 SKIN = {"baseColor": [0.78, 0.66, 0.58, 1.0], "roughness": 0.55}  # rgba, written as-is
 
 
-def joint_positions():
+def joint_positions(bones=None):
     pos = {}
-    for name, parent, offset in BONES:
+    for name, parent, offset in (BONES if bones is None else bones):
         base = pos[parent] if parent else (0.0, 0.0, 0.0)
         pos[name] = (base[0] + offset[0], base[1] + offset[1], base[2] + offset[2])
     return pos
@@ -140,7 +178,61 @@ class Buffer:
         return len(self.accessors) - 1
 
 
-def build(npz_path, out_path, gender, check):
+def _weld_positions(positions, quantum=1e-4):
+    """Canonical id per vertex by position: the chart corners split off one another rejoin."""
+    keys = np.round(np.asarray(positions, dtype=np.float64) / quantum).astype(np.int64)
+    _, inverse = np.unique(keys, axis=0, return_inverse=True)
+    return inverse.reshape(-1)
+
+
+def smooth_weights(weights, faces, positions, iterations=4, blend=0.5, threshold=0.30):
+    """Diffuse the weight field where it steps, over the mesh's own edges.
+
+    A Laplacian average is the identity on a constant field, so a surface one bone owns is untouched
+    and only the hand-overs move — neck/head, the groin, the ankles and toes, the spine's midline and
+    the deltoid. Vertices whose worst edge step is already below `threshold` keep their bytes; the
+    weld matters because two corners of one UV seam are the same surface, and diffusing them apart is
+    what tears a chart open.
+    """
+    positions = np.asarray(positions, dtype=np.float64)
+    faces = np.asarray(faces, dtype=np.int64)
+    inverse = _weld_positions(positions)
+    canon_count = int(inverse.max()) + 1
+    mapped = inverse[faces]
+    edges = np.concatenate([mapped[:, [0, 1]], mapped[:, [1, 2]], mapped[:, [2, 0]]], axis=0)
+    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    edges = edges[edges[:, 0] != edges[:, 1]]
+
+    count = np.ones(canon_count, dtype=np.float64)
+    np.add.at(count, edges[:, 0], 1.0)
+    np.add.at(count, edges[:, 1], 1.0)
+    field = np.zeros((canon_count, np.asarray(weights).shape[1]), dtype=np.float64)
+    np.add.at(field, inverse, np.asarray(weights, dtype=np.float64))
+    field /= np.bincount(inverse, minlength=canon_count)[:, None]
+
+    for _ in range(iterations):
+        total = field.copy()
+        np.add.at(total, edges[:, 0], field[edges[:, 1]])
+        np.add.at(total, edges[:, 1], field[edges[:, 0]])
+        average = total / count[:, None]
+        delta = 0.5 * np.abs(field[edges[:, 0]] - field[edges[:, 1]]).sum(axis=1)
+        step = np.zeros(canon_count, dtype=np.float64)
+        np.maximum.at(step, edges[:, 0], delta)
+        np.maximum.at(step, edges[:, 1], delta)
+        hot = step > threshold
+        if not hot.any():
+            break
+        # One ring out, so the shoulder of a step relaxes with its crest instead of leaving a new
+        # corner one edge away from it.
+        ring = hot.copy()
+        ring[edges[hot[edges[:, 0]], 1]] = True
+        ring[edges[hot[edges[:, 1]], 0]] = True
+        field[ring] = (1.0 - blend) * field[ring] + blend * average[ring]
+    return field[inverse]
+
+
+def build(npz_path, out_path, gender, check, bones=None):
+    bones = BONES if bones is None else bones
     d = np.load(npz_path, allow_pickle=True)
     names = list(d["bone_names"])
     positions = d["positions"].astype(np.float32)
@@ -151,7 +243,7 @@ def build(npz_path, out_path, gender, check):
     targets = d["targets"].astype(np.float32)
     morph_names = [str(x) for x in d["morph_names"]]
 
-    assert names == [b[0] for b in BONES], "bone order drifted from the contract"
+    assert names == [b[0] for b in bones], "bone order drifted from the contract"
     n_verts = len(positions)
     n_tris = len(faces)
 
@@ -199,12 +291,12 @@ def build(npz_path, out_path, gender, check):
     g_nrm = buf.add(ground_nrm, 5126, "VEC3", 4, 34962)
     g_uv = buf.add(ground_uv, 5126, "VEC2", 4, 34962)
 
-    pos_of = joint_positions()
+    pos_of = joint_positions(bones)
     nodes = []
     index_of = {}
 
     def add_joint(i, parent_xyz):
-        name, parent, offset = BONES[i]
+        name, parent, offset = bones[i]
         x, y, z = pos_of[name]
         # The table's own offset, verbatim: differencing accumulated absolutes costs an ulp per
         # level, and downstream builders compare these bytes against the baseline rig.
@@ -212,7 +304,7 @@ def build(npz_path, out_path, gender, check):
         nodes.append(node)
         here = len(nodes) - 1
         index_of[name] = here
-        kids = [add_joint(c, (x, y, z)) for c in range(len(BONES)) if BONES[c][1] == name]
+        kids = [add_joint(c, (x, y, z)) for c in range(len(bones)) if bones[c][1] == name]
         if kids:
             node["children"] = kids
         return here
@@ -282,7 +374,7 @@ def build(npz_path, out_path, gender, check):
         "gender": gender,
         "verts": int(n_verts),
         "triangles": int(n_tris),
-        "joints": len(BONES),
+        "joints": len(bones),
         "morphs": morph_names,
         "influences_max": int((trimmed > 1e-5).sum(axis=1).max()),
         "bytes": os.path.getsize(out_path),
@@ -307,8 +399,10 @@ def main():
     ap.add_argument("--gender", default="male")
     ap.add_argument("--report", required=True)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--arm-abduction", type=float, default=ARM_ABDUCTION_DEGREES,
+                    help="bind-stance arm abduction in degrees; 0 reproduces the arms-down stance")
     a = ap.parse_args()
-    report = build(a.npz, a.out, a.gender, a.check)
+    report = build(a.npz, a.out, a.gender, a.check, bones_for(a.arm_abduction))
     with open(a.report, "w") as fh:
         json.dump(report, fh, indent=1)
     print("GLB " + json.dumps(report))

@@ -54,8 +54,12 @@ class BiomechanicsStageTest {
         val rom = RomProfile.forPreset(preset)
         val capsules = BodyCapsuleSet.forPreset(preset)
         val solver = BiomechanicsSolver(rig, rom, capsules, floorY = 0f)
-        val solvedRetarget = PoseRetargeter(rig, MonkJointResolver.resolve(rig), BoneMap.basis, DEF, solver)
-        val rawRetarget = PoseRetargeter(rig, MonkJointResolver.resolve(rig), BoneMap.basis, DEF, null)
+        // The poses stay on the shared definition, but the bind the bones are aimed from is the one
+        // the body was authored in: the runtime reads `preset.bindDefinition` here, and a preset whose
+        // mesh binds in its own stance would otherwise be swept against a stance it does not have.
+        val bind = preset.bindDefinition
+        val solvedRetarget = PoseRetargeter(rig, MonkJointResolver.resolve(rig), BoneMap.basis, bind, solver)
+        val rawRetarget = PoseRetargeter(rig, MonkJointResolver.resolve(rig), BoneMap.basis, bind, null)
         val frames = ArrayList<Frame>(2048)
         val solved = ArrayList<FloatArray>(2048)
         val solvedPositions = ArrayList<Array<FloatArray>>(2048)
@@ -113,9 +117,12 @@ class BiomechanicsStageTest {
                     }
                     if (limit.hinge) {
                         val plane = solver.hingePlaneDeviationDegrees(bone, sweep.solved[index], sweep.solvedPositions[index])
-                        if (!plane.isNaN() && plane > limit.planeSlackDegrees + PLANE_TOLERANCE_DEG) {
+                        // The allowance is the one the pass enforces: a stance that already leaves the
+                        // plane by θ spends it, so the corpus is judged against the hinge it has.
+                        val slack = solver.hingePlaneSlackDegrees(bone)
+                        if (!plane.isNaN() && plane > slack + PLANE_TOLERANCE_DEG) {
                             violations += "${sweep.preset.id} ${sweep.frames[index].id}@${sweep.frames[index].progress} " +
-                                "$bone ${plane}deg out of its hinge plane"
+                                "$bone ${plane}deg out of its hinge plane, slack $slack"
                         }
                     }
                     if (angle > limit.maxAngleDegrees * 0.98f) frameClamped = true
