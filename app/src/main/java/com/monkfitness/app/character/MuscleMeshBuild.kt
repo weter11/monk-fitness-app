@@ -662,7 +662,55 @@ object MuscleMeshBuild {
         val axes = if (owner.secondWeight <= 0f) first.axes
         else if (owner.secondWeight >= 1f) second.axes
         else slerpAxes(first.axes, second.axes, owner.secondWeight)
-        return Frame(path.at(u), axes)
+        return Frame(path.at(u), pathAlignedAxes(axes, path, u))
+    }
+
+    /**
+     * The helper's authored cross-section, turned onto the path's own direction.
+     *
+     * A station's basis was measured on the body the manifest was cut from. When a body binds in a
+     * different stance — the monk's arms stand 41 degrees abducted — the path leaves the station's own
+     * direction, and a ring built in the station's plane would be a stack of coins skewed across the
+     * arm: a flat ribbon at the surface instead of a belly around it. The roll (which axis is the
+     * flattened one) is the authored part and is kept; only the along-path row moves.
+     */
+    private fun pathAlignedAxes(axes: FloatArray, path: Path, u: Float): FloatArray {
+        val span = 0.5f / (RING_COUNT - 1)
+        val before = path.at(maxOf(u - span, 0f))
+        val after = path.at(minOf(u + span, 1f))
+        var tx = after[0] - before[0]
+        var ty = after[1] - before[1]
+        var tz = after[2] - before[2]
+        var length = sqrt(tx * tx + ty * ty + tz * tz)
+        if (!(length > 1e-9f)) return axes
+        tx /= length; ty /= length; tz /= length
+
+        var ax = axes[0]; var ay = axes[1]; var az = axes[2]
+        val along = ax * tx + ay * ty + az * tz
+        ax -= tx * along; ay -= ty * along; az -= tz * along
+        length = sqrt(ax * ax + ay * ay + az * az)
+        if (!(length > 1e-6f)) {
+            // The authored major axis ran down the path itself; take the other radial row instead.
+            ax = axes[6]; ay = axes[7]; az = axes[8]
+            val second = ax * tx + ay * ty + az * tz
+            ax -= tx * second; ay -= ty * second; az -= tz * second
+            length = sqrt(ax * ax + ay * ay + az * az)
+            if (!(length > 1e-6f)) {
+                // Both authored rows are along the path: pick any determinate perpendicular.
+                ax = 1f; ay = 0f; az = 0f
+                if (abs(tx) > 0.9f) { ax = 0f; ay = 1f }
+                val projected = ax * tx + ay * ty + az * tz
+                ax -= tx * projected; ay -= ty * projected; az -= tz * projected
+                length = sqrt(ax * ax + ay * ay + az * az)
+                if (!(length > 1e-6f)) return axes
+            }
+        }
+        ax /= length; ay /= length; az /= length
+        // Right-handed rows: row0 x row1 = row2, the same convention the authored basis has.
+        val bx = ay * tz - az * ty
+        val by = az * tx - ax * tz
+        val bz = ax * ty - ay * tx
+        return floatArrayOf(ax, ay, az, tx, ty, tz, bx, by, bz)
     }
 
     /** One head's rest path, sampled by arc fraction into the rig's asset metres. */

@@ -629,10 +629,10 @@ class HelperBindTest {
      */
     @Test
     fun theSurfaceStaysWithinTheHelperChordBudget() {
-        val frame = restFrame()
         var worst = 0.0
         var worstWhere = ""
         for (layer in layers) {
+            val frame = restFrame(layer.preset)
             val binds = layer.binds
             for (primitive in layer.asset.primitives) {
                 val side = MuscleSide.entries.first { primitive.name.endsWith("_${it.name}") }
@@ -682,8 +682,8 @@ class HelperBindTest {
      */
     @Test
     fun everyMuscleVertexStaysShortOfTheSkin() {
-        val frame = restFrame()
         for (layer in layers) {
+            val frame = restFrame(layer.preset)
             val skin = layer.skin
             var vertices = 0
             var beyond = 0
@@ -1142,6 +1142,23 @@ class HelperBindTest {
         val solver = AnatomySolver(definition, skeleton, scale.toDouble(), restPose)
         val frame = AnatomyFrame.of(definition)
         return solver.solve(restPose, frame)
+    }
+
+    /**
+     * The rest frame a preset's pair was sculpted on: the same atlas, solved on the stance that
+     * body binds in. The monk's arms stand 41 degrees abducted, so its sections cannot be measured
+     * against the arms-down frame the shared manifest describes.
+     */
+    private fun restFrame(preset: CharacterPreset): AnatomyFrame {
+        val bind = preset.bindDefinition
+        val pose = AnatomyPoseFixture.bindPose(bind)
+        val solver = AnatomySolver(definition, bind, X1Bind.unitsPerMetre(bind).toDouble(), pose)
+        val frame = AnatomyFrame.of(definition)
+        return try {
+            solver.solve(pose, frame)
+        } finally {
+            solver.close()
+        }
     }
 
     private fun slotOf(frame: AnatomyFrame, helper: JSONObject): Int {

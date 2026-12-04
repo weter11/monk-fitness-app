@@ -185,6 +185,124 @@ def _weld_positions(positions, quantum=1e-4):
     return inverse.reshape(-1)
 
 
+# How far a collinear sliver's tip moves off its own line: far enough for real area, invisible at any
+# viewing scale.
+SLIVER_NUDGE_METRES = 2e-5
+
+
+def repair_surface(positions, normals, faces, weld=1e-5, min_area=1e-12):
+    """Smooth the normals across UV-seam copies and open faces that enclose no area.
+
+    A body is unwrapped by splitting it along its chart boundaries, which duplicates every seam
+    vertex: each copy then shades only its own chart, so the seam draws as a hard crease even though
+    the surface is continuous. The welded copies are one point on the skin, so they must carry one
+    normal. It is the area-weighted sum of every triple that meets there, which is the usual smooth
+    vertex normal; the split itself is kept, because the UVs live on the copies and not the weld.
+
+    Winding is repaired against the authored normals before they are replaced: a triangle whose
+    geometric normal faces away from the normals it was authored with is wound the wrong way. A
+    collinear triangle has no normal to contribute, but it still joins the surface, so its tip is
+    opened off the line rather than deleted. Vertex count, index width and every per-vertex channel
+    are untouched; only the normal stream, the triangle list and that sliver tip change.
+    """
+    positions = np.asarray(positions, dtype=np.float64)
+    normals = np.asarray(normals, dtype=np.float64)
+    faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+    if len(faces) == 0:
+        return faces, normals.astype(np.float32)
+
+    a, b, c = positions[faces[:, 0]], positions[faces[:, 1]], positions[faces[:, 2]]
+    cross = np.cross(b - a, c - a)
+    area = np.linalg.norm(cross, axis=1) * 0.5
+    repeated = (faces[:, 0] == faces[:, 1]) | (faces[:, 1] == faces[:, 2]) | (faces[:, 2] == faces[:, 0])
+    keep = np.isfinite(area) & ~repeated
+    faces = faces[keep]
+    area = area[keep]
+    cross = cross[keep]
+    if len(faces) == 0:
+        return faces, normals.astype(np.float32)
+
+    # A collinear sliver encloses nothing, but it still joins two edges of the surface: dropping it
+    # tears a three-edge hole in a closed body. It is opened instead — the vertex opposite its longest
+    # edge moves a hundredth of a millimetre off the line, which is invisible and gives the triangle
+    # the area that keeps the edge census closed. Every copy of that vertex moves with it, or the seam
+    # it belongs to would tear.
+    welded = _weld_positions(positions, weld)
+    flat = np.where(area <= min_area)[0]
+    for triangle in flat:
+        corners = faces[triangle]
+        points = positions[corners]
+        edges = np.array([
+            np.linalg.norm(points[1] - points[2]),
+            np.linalg.norm(points[2] - points[0]),
+            np.linalg.norm(points[0] - points[1]),
+        ])
+        opposite = int(np.argmax(edges))
+        tip = corners[opposite]
+        other = [corners[(opposite + 1) % 3], corners[(opposite + 2) % 3]]
+        along = positions[other[1]] - positions[other[0]]
+        along /= max(np.linalg.norm(along), 1e-12)
+        normal = normals[tip]
+        normal = normal - along * float(np.dot(normal, along))
+        length = np.linalg.norm(normal)
+        if not length > 1e-6:
+            normal = np.cross(along, [1.0, 0.0, 0.0])
+            if np.linalg.norm(normal) < 1e-6:
+                normal = np.cross(along, [0.0, 1.0, 0.0])
+            length = np.linalg.norm(normal)
+        shift = normal / length * SLIVER_NUDGE_METRES
+        for copy in np.where(welded == welded[tip])[0]:
+            positions[copy] = positions[copy] + shift
+        cross[triangle] = np.cross(
+            positions[corners[1]] - positions[corners[0]],
+            positions[corners[2]] - positions[corners[0]]
+        )
+        area[triangle] = np.linalg.norm(cross[triangle]) * 0.5
+    still_flat = area <= min_area
+    if still_flat.any():
+        faces = faces[~still_flat]
+        area = area[~still_flat]
+        cross = cross[~still_flat]
+
+    # The authored normals say which side is out; a triple that disagrees is reversed, not dropped.
+    face_normal = cross / (2.0 * area[:, None])
+    authored = normals[faces[:, 0]] + normals[faces[:, 1]] + normals[faces[:, 2]]
+    flipped = (face_normal * authored).sum(axis=1) < 0.0
+    if flipped.any():
+        faces[flipped] = faces[flipped][:, [0, 2, 1]]
+
+    welded = _weld_positions(positions, weld)
+    group_count = int(welded.max()) + 1
+    accumulated = np.zeros((group_count, 3), dtype=np.float64)
+    for corner in range(3):
+        np.add.at(accumulated, welded[faces[:, corner]], cross)
+    length = np.linalg.norm(accumulated, axis=1)
+    smooth = np.zeros_like(accumulated)
+    valid = length > 1e-20
+    smooth[valid] = accumulated[valid] / length[valid, None]
+    out = normals.copy()
+    out[:] = smooth[welded]
+    # A vertex whose whole fan cancelled (two sheets pressed face to face) keeps the authored
+    # normal rather than a zero, so a degenerate patch cannot shade black.
+    missing = ~valid[welded]
+    out[missing] = normals[missing]
+    unit = np.linalg.norm(out, axis=1)
+    unit[unit < 1e-9] = 1.0
+    out /= unit[:, None]
+
+    # Last, wind every triple with the normal it will actually shade with. Welding across a fold can
+    # turn the averaged normal away from a triangle that was correct against its own chart's normal, so
+    # the drawn facing is settled against the drawn normal rather than only against the authored one.
+    a, b, c = positions[faces[:, 0]], positions[faces[:, 1]], positions[faces[:, 2]]
+    cross = np.cross(b - a, c - a)
+    shaded = out[faces[:, 0]] + out[faces[:, 1]] + out[faces[:, 2]]
+    reversed_by_shading = (cross * shaded).sum(axis=1) < 0.0
+    if reversed_by_shading.any():
+        faces[reversed_by_shading] = faces[reversed_by_shading][:, [0, 2, 1]]
+    return faces.astype(np.int64), out.astype(np.float32)
+
+
+
 def smooth_weights(weights, faces, positions, iterations=4, blend=0.5, threshold=0.30):
     """Diffuse the weight field where it steps, over the mesh's own edges.
 
@@ -242,6 +360,10 @@ def build(npz_path, out_path, gender, check, bones=None):
     weights = d["weights"].astype(np.float64)
     targets = d["targets"].astype(np.float32)
     morph_names = [str(x) for x in d["morph_names"]]
+
+    # Seam copies are welded for shading and microless triangles dropped before anything is written,
+    # so the index and normal streams agree with the surface the skin is drawn on.
+    faces, normals = repair_surface(positions, normals, faces)
 
     assert names == [b[0] for b in bones], "bone order drifted from the contract"
     n_verts = len(positions)

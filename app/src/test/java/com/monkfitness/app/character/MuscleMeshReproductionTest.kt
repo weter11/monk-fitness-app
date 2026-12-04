@@ -28,7 +28,7 @@ class MuscleMeshReproductionTest {
         for (preset in exporters) {
             val rig = File(MuscleExportFixture.bodyPath(preset))
             assertTrue("generated rig missing: ${rig.absolutePath}", rig.isFile)
-            val input = MuscleMeshBuild.Input.of(definition, atlas, rig.readBytes())
+            val input = MuscleMeshBuild.Input.of(definition, atlas, rig.readBytes(), preset.bindDefinition)
             for (layer in MuscleExportFixture.LAYERS) {
                 val built = MuscleMeshBuild.build(input, layer)
                 val shipped = File(MuscleExportFixture.assetPath(layer, preset)).readBytes()

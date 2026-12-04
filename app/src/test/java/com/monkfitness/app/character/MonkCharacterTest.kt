@@ -639,7 +639,12 @@ class MonkCharacterTest {
                 b <= a && b <= c -> Triple(b, c, a)
                 else -> Triple(c, a, b)
             }
-            triangles[triangle / 3] = (x.toLong() shl 42) or (y.toLong() shl 21) or z.toLong()
+            // The surface is the same whether a triangle runs clockwise or counter-clockwise; the
+            // winding gate reads the normals, this one only asks whether the two bodies agree on the
+            // triangles they carry.
+            val forward = (x.toLong() shl 42) or (y.toLong() shl 21) or z.toLong()
+            val reversed = (x.toLong() shl 42) or (z.toLong() shl 21) or y.toLong()
+            triangles[triangle / 3] = minOf(forward, reversed)
             triangle += 3
         }
         triangles.sort()

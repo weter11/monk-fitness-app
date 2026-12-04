@@ -39,6 +39,10 @@ class BiomechanicsSolver(
     private val hingeAxis = FloatArray(nodeCount * 3)
     private val bindPlaneDeviation = FloatArray(nodeCount)
 
+    /** Each bone's unit direction at the bind, the reference a hinge's elevation is measured from. */
+    private val bindDirection = FloatArray(nodeCount * 3)
+    private val elevationDirection = FloatArray(3)
+
     /** One bone and one anatomical reference per contraction channel per side; `-1` when unnamed. */
     private val contractionNode = IntArray(ContractionChannel.entries.size * MuscleContraction.SIDE_COUNT)
     private val contractionReference = IntArray(ContractionChannel.entries.size * MuscleContraction.SIDE_COUNT)
@@ -116,6 +120,19 @@ class BiomechanicsSolver(
             }
             hingeAxis[node * 3 + axis] = 1f
             bindPlaneDeviation[node] = bindDeviation(node)
+            if (boneVectorLength[node] >= MIN_BONE_METRES) {
+                val bindRotation = restRotations[node].toMatrix3()
+                val bx = boneVector[node * 3]
+                val by = boneVector[node * 3 + 1]
+                val bz = boneVector[node * 3 + 2]
+                bindDirection[node * 3] = bindRotation[0] * bx + bindRotation[3] * by + bindRotation[6] * bz
+                bindDirection[node * 3 + 1] = bindRotation[1] * bx + bindRotation[4] * by + bindRotation[7] * bz
+                bindDirection[node * 3 + 2] = bindRotation[2] * bx + bindRotation[5] * by + bindRotation[8] * bz
+                val length = boneVectorLength[node]
+                bindDirection[node * 3] /= length
+                bindDirection[node * 3 + 1] /= length
+                bindDirection[node * 3 + 2] /= length
+            }
         }
 
         for (channel in ContractionChannel.entries) {
@@ -394,9 +411,25 @@ class BiomechanicsSolver(
         val sin = (ry * tz - rz * ty) * hx + (rz * tx - rx * tz) * hy + (rx * ty - ry * tx) * hz
         val flexion = kotlin.math.atan2(sin, rx * tx + ry * ty + rz * tz) * RomProfile.RAD_TO_DEG
         val magnitude = abs(flexion)
+        val rigid = acos(
+            (childDirection[0] * parentDirection[0] + childDirection[1] * parentDirection[1] +
+                childDirection[2] * parentDirection[2]).coerceIn(-1f, 1f)
+        ) * RomProfile.RAD_TO_DEG
         val offPlane = asin(abs(boneAlong).coerceIn(0f, 1f)) * RomProfile.RAD_TO_DEG
-        // The stance's own deviation is the floor the slack is measured from, not a violation.
-        val slack = limit.planeSlackDegrees + bindPlaneDeviation[node]
+        // The stance's own deviation is the floor the slack is measured from, not a violation, and a
+        // limb that has swung E degrees from its bind can legitimately bend E degrees away from the
+        // bind's own plane. The allowance can never let the drawn angle itself exceed the cap, so it is
+        // cut to the deviation that still fits the remaining flexion: cos(rigid) = cos(mag)cos(dev).
+        val dynamicSlack = hingePlaneSlackDegrees(node)
+        val cap = limit.maxAngleDegrees * RomProfile.DEG_TO_RAD
+        val magnitudeRad = magnitude * RomProfile.DEG_TO_RAD
+        val deviationForCap = when {
+            rigid <= limit.maxAngleDegrees + ROM_TOLERANCE_DEG -> 180f
+            magnitudeRad >= cap -> 0f
+            else -> acos((kotlin.math.cos(cap) / kotlin.math.cos(magnitudeRad)).coerceIn(-1f, 1f)) *
+                RomProfile.RAD_TO_DEG
+        }
+        val slack = minOf(dynamicSlack, deviationForCap)
         val outOfPlane = slack < 90f && offPlane > slack
         if (magnitude <= limit.maxAngleDegrees + ROM_TOLERANCE_DEG && !outOfPlane) return false
 
@@ -656,13 +689,47 @@ class BiomechanicsSolver(
     }
 
     /**
-     * The plane slack a hinge is held to: its declared slack plus the deviation the bind itself
-     * spends, which is what [placeHinge] enforces and what a range gate has to read.
+     * The plane slack a hinge is held to: its declared slack, the deviation the bind itself spends,
+     * and how far the bone carrying the hinge has swung from that bind.
+     *
+     * A hinge's plane is bound to the bone above it, so a pose that swings that bone by E degrees
+     * rotates the plane by E as well. A pose authored against the trunk — the arms of a jumping jack
+     * are aimed at points fixed in the chest frame — keeps its bend plane where the trunk put it,
+     * which is up to E degrees from the bind plane. Without that term the clamp reads a legal
+     * overhead bend as an 84 degree excursion and rolls the forearm out of the hand it was aimed at.
      */
-    fun hingePlaneSlackDegrees(bone: String): Float {
+    fun hingePlaneSlackDegrees(bone: String, worldRot: FloatArray, worldPos: Array<FloatArray>): Float {
         val node = rig.nodeByName(bone) ?: return Float.NaN
-        val limit = jointLimit[node] ?: return Float.NaN
-        return limit.planeSlackDegrees + bindPlaneDeviation[node]
+        if (jointLimit[node] == null) return Float.NaN
+        loadTransforms(worldRot, worldPos)
+        return hingePlaneSlackDegrees(node)
+    }
+
+    private fun hingePlaneSlackDegrees(node: Int): Float {
+        val limit = jointLimit[node] ?: return 0f
+        return limit.planeSlackDegrees + bindPlaneDeviation[node] + elevationDegrees(node)
+    }
+
+    /** How far the bone carrying [node]'s hinge has swung from the bind, in degrees, capped at 90. */
+    private fun elevationDegrees(node: Int): Float {
+        val reference = jointReference[node]
+        if (reference < 0 || boneVectorLength[reference] < MIN_BONE_METRES) return 0f
+        RigQuatMath.rotateVector(
+            elevationDirection, 0, world, reference * 4,
+            boneVector[reference * 3], boneVector[reference * 3 + 1], boneVector[reference * 3 + 2]
+        )
+        val length = sqrt(
+            elevationDirection[0] * elevationDirection[0] +
+                elevationDirection[1] * elevationDirection[1] +
+                elevationDirection[2] * elevationDirection[2]
+        )
+        if (length < 1e-6f) return 0f
+        val dot = (
+            elevationDirection[0] * bindDirection[reference * 3] +
+                elevationDirection[1] * bindDirection[reference * 3 + 1] +
+                elevationDirection[2] * bindDirection[reference * 3 + 2]
+            ) / length
+        return minOf(acos(dot.coerceIn(-1f, 1f)) * RomProfile.RAD_TO_DEG, 90f)
     }
 
     /** How far a hinge's bone sits outside its own flexion plane, in degrees. */

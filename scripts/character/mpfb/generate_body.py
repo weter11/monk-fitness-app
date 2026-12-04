@@ -38,7 +38,7 @@ sys.path.insert(0, HERE)
 # The bind stance comes from the writer, not a second copy of it: `bones_for` re-expresses the joint
 # table below at the arm abduction this body is bound in, so the mesh's warp targets and the exported
 # nodes cannot drift apart.
-from export_glb import ARM_ABDUCTION_DEGREES, bones_for  # noqa: E402
+from export_glb import ARM_ABDUCTION_DEGREES, bones_for, repair_surface  # noqa: E402
 
 # --------------------------------------------------------------------------- the frozen skeleton
 # (name, parent, rest offset from the parent) in glTF space: Y up, metres, +Z forward.
@@ -1046,7 +1046,14 @@ def main():
 
     faces, warped, uv, normals = reread(obj)
     names, delta_fn = morph_source()
-    targets = morph_targets(np.array([blender_to_gltf(v) for v in warped]), names, delta_fn)
+    # The unwrap split every chart boundary, so the seam copies shade only their own chart and draw
+    # a crease along a surface that is continuous. They are welded for shading here, and microless
+    # triples are dropped, before the geometry is handed to the writer.
+    faces_tri = triangulate(faces)
+    positions_gltf = np.array([blender_to_gltf(v) for v in warped])
+    normals_gltf = np.array([blender_to_gltf(n) for n in normals])
+    faces_tri, normals_gltf = repair_surface(positions_gltf, normals_gltf, faces_tri)
+    targets = morph_targets(positions_gltf, names, delta_fn)
     W_final = weights_from_groups(obj)
     report["output"] = surface_stats(warped, faces)
     report["influences_max"] = int((W_final > 1e-5).sum(axis=1).max())
@@ -1058,10 +1065,10 @@ def main():
         tempfile.mkdtemp(prefix="monk-body-"), os.path.basename(args.out).replace(".glb", ".npz"))
     np.savez_compressed(
         npz,
-        positions=np.array([blender_to_gltf(v) for v in warped], dtype=np.float32),
-        normals=np.array([blender_to_gltf(n) for n in normals], dtype=np.float32),
+        positions=positions_gltf.astype(np.float32),
+        normals=normals_gltf.astype(np.float32),
         uv=np.array(uv, dtype=np.float32),
-        faces=np.array(triangulate(faces), dtype=np.int64),
+        faces=faces_tri.astype(np.int64),
         weights=W_final.astype(np.float32),
         targets=np.array(targets, dtype=np.float32),
         bone_names=np.array(OUR_BONES),
