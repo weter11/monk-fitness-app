@@ -1,9 +1,13 @@
 package com.monkfitness.app.character
 
 import com.monkfitness.app.animation.Joint
+import com.monkfitness.app.animation.PoseContext
+import com.monkfitness.app.animation.Side
 import com.monkfitness.app.animation.SkeletonDefinition
+import com.monkfitness.app.animation.SkeletonPipeline
 import com.monkfitness.app.animation.SkeletonPose
 import com.monkfitness.app.animation.Vector3
+import com.monkfitness.app.poses.PoseRegistry
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -290,14 +294,129 @@ class MonkRigPivotsTest {
         return normalize(Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]))
     }
 
-    // ------------------------------------------------------------------ the still-open gates
+    // ------------------------------------------------------------------ the range measurement
 
     /**
-     * P0's diagnostic rows. The skinning contract is asserted; the weight gradient and the rest-pose
-     * range corrections are printed because P4/P5 are the steps that close them.
+     * The rest-pose range gate: a joint that reads 90 degrees at the bind is measuring the wrong
+     * vector. Every joint the profile references must be measured, read zero with no pose applied,
+     * and leave the pass nothing to clamp.
      */
     @Test
-    fun theSkinningContractHoldsAndTheOpenGatesArePrinted() {
+    fun everyReferencedJointIsMeasuredAndReadsZeroAtTheRestPose() {
+        val solver = solver()
+        val rotations = restRotations()
+        val positions = rig.restWorldTranslations()
+        solver.solve(rotations, positions)
+        val angles = reportRange("rest", solver, rotations, positions)
+        val rom = RomProfile.forPreset(preset)
+        val referenced = rom.limits.keys.count { rom.referenceOf(it) != null }
+        assertEquals("every joint the profile references must be measured", referenced, angles.size)
+        val worst = angles.maxByOrNull { it.value }!!
+        assertTrue("worst rest deflection ${worst.key} at ${worst.value} deg", worst.value < REST_TOLERANCE_DEG)
+        assertEquals(
+            "a pose with no deflection must need no correction, ${rom.limits.size} limits read",
+            0, solver.report.romCorrections
+        )
+    }
+
+    /**
+     * The same reading at the bottom of the air squat: the measurement has to track the pose, and the
+     * pass has to reach it without clamping anything.
+     */
+    @Test
+    fun theAirSquatBottomIsMeasuredWithoutCorrection() {
+        val solver = solver()
+        val (rotations, positions) = squatBottom()
+        solver.solve(rotations, positions)
+        val angles = reportRange("air squat bottom", solver, rotations, positions)
+        assertEquals("the squat bottom must need no correction", 0, solver.report.romCorrections)
+        val rom = RomProfile.forPreset(preset)
+        for ((bone, angle) in angles) {
+            val limit = rom.limit(bone)?.maxAngleDegrees ?: continue
+            assertTrue(
+                "$bone reads ${"%.1f".format(angle)} at the squat bottom, past its $limit degree range",
+                angle <= limit + RANGE_TOLERANCE_DEG
+            )
+        }
+        assertTrue(
+            "a squat bottom folds the knee past the half-squat angle, read ${"%.1f".format(angles.getValue("LeftLeg"))} deg",
+            angles.getValue("LeftLeg") > 90f
+        )
+        assertTrue(
+            "a squat bottom closes the hip, read ${"%.1f".format(angles.getValue("LeftUpLeg"))} deg",
+            angles.getValue("LeftUpLeg") > 60f
+        )
+    }
+
+    private fun solver(): BiomechanicsSolver =
+        BiomechanicsSolver(rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f)
+
+    private fun restRotations(): FloatArray = FloatArray(rig.nodes.size * 4).also { a ->
+        a[3] = 1f
+        rig.restWorldRotations().forEachIndexed { i, q ->
+            a[i * 4] = q.x
+            a[i * 4 + 1] = q.y
+            a[i * 4 + 2] = q.z
+            a[i * 4 + 3] = q.w
+        }
+    }
+
+    /** The air squat's last frame, walked on the preset's own bind and solved the way the session does. */
+    private fun squatBottom(): Pair<FloatArray, Array<FloatArray>> {
+        val config = requireNotNull(PoseRegistry.getPoseConfig("squat_standard")) {
+            "the corpus must carry the air squat"
+        }
+        val builder = config.builder
+        val pipeline = SkeletonPipeline(definition)
+        val environment = builder.metadata.environment
+        val supported = builder.metadata.support.supportPoints
+        fun frame(progress: Float) = pipeline.produceFrame(
+            builder.build(PoseContext(progress, Side.RIGHT, definition, 0.0166f, 2500f)),
+            environment,
+            supported
+        )
+        repeat(11) { frame(0.3f) }
+        val pose = SkeletonPose().apply { copyFrom(frame(1f).pose) }
+        val retargeter = PoseRetargeter(rig, boneByJoint, BoneMap.basis, definition, solver())
+        retargeter.boneMatrices(pose, unitsPerMetre)
+        return retargeter.worldRotations.copyOf() to
+            Array(retargeter.worldPositions.size) { retargeter.worldPositions[it].copyOf() }
+    }
+
+    /** Prints one frame's whole range table and answers it, so the reading is the evidence. */
+    private fun reportRange(
+        label: String,
+        solver: BiomechanicsSolver,
+        rotations: FloatArray,
+        positions: Array<FloatArray>
+    ): Map<String, Float> {
+        val rom = RomProfile.forPreset(preset)
+        val angles = LinkedHashMap<String, Float>()
+        var unmeasured = 0
+        for ((bone, limit) in rom.limits) {
+            if (rom.referenceOf(bone) == null) continue
+            val angle = solver.jointAngleDegrees(bone, rotations, positions)
+            if (angle.isNaN()) {
+                unmeasured++
+                println("monk $label: $bone is not measurable, limit ${limit.maxAngleDegrees}")
+            } else {
+                angles[bone] = angle
+            }
+        }
+        println(
+            "monk $label: joints=${angles.size} unmeasured=$unmeasured romCorrections=${solver.report.romCorrections} " +
+                "worstExcess=${"%.2f".format(solver.report.worstRomExcessDegrees)} " +
+                "maxAngle=${"%.1f".format(solver.report.maxJointAngleDegrees)}"
+        )
+        println("monk $label angles: " + angles.entries.joinToString(", ") { "${it.key}=${"%.1f".format(it.value)}" })
+        return angles
+    }
+
+    // ------------------------------------------------------------------ the skinning contract
+
+    /** The skin's own contract: one joint slot per bone, four influences, weights that sum to one. */
+    @Test
+    fun theSkinningContractHolds() {
         val glb = Glb(bytes(preset.bodyAssetPath))
         val body = glb.bodyPrimitive()
         val attributes = body.getJSONObject("attributes")
@@ -336,29 +455,24 @@ class MonkRigPivotsTest {
                 worstGradient = maxOf(worstGradient, gradient)
             }
         }
-        // The rest-pose range corrections are the biomechanics report's own diagnostic: the toe rows
-        // clamp 90 degrees against a 60 degree cap until P4 re-reads the profile.
-        val solver = BiomechanicsSolver(rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f)
-        val restRotations = FloatArray(rig.nodes.size * 4).also { a ->
-            a[3] = 1f
-            rig.restWorldRotations().forEachIndexed { i, q ->
-                a[i * 4] = q.x
-                a[i * 4 + 1] = q.y
-                a[i * 4 + 2] = q.z
-                a[i * 4 + 3] = q.w
-            }
-        }
-        solver.solve(restRotations, rig.restWorldTranslations())
         println(
-            "monk diagnostics: gradient share-over-0.35=${overShare(edges, over)} edges=$edges over=$over " +
-                "worst=${"%.2f".format(worstGradient)} romCorrections=${solver.report.romCorrections} " +
-                "capsulePasses=${solver.report.capsulePasses}"
+            "monk skin: maxInfluences=$maxInfluences weightError=$worstWeightError " +
+                "gradient share-over-0.35=${overShare(edges, over)} edges=$edges over=$over " +
+                "worst=" + "%.2f".format(worstGradient)
         )
         assertTrue("the gradient must be finite", worstGradient.isFinite())
     }
 
     private fun overShare(edges: Int, over: Int): String =
         if (edges == 0) "n/a" else "%.4f".format(over.toFloat() / edges)
+
+    private companion object {
+        /** A bind-pose reading is 0; anything a goniometer would call detectable fails the gate. */
+        const val REST_TOLERANCE_DEG = 0.05f
+
+        /** The same allowance the corpus range gate gives a clamped joint, in degrees. */
+        const val RANGE_TOLERANCE_DEG = 0.5f
+    }
 
     private fun sq(v: Float): Float = v * v
 

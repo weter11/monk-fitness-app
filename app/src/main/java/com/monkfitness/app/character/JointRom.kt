@@ -77,6 +77,9 @@ class RomProfile(
                 "RightLeg" to JointRom(KNEE_FLEXION, hinge = true, planeSlackDegrees = 3f),
                 "LeftFoot" to JointRom(50f, hinge = true, planeSlackDegrees = 12f),
                 "RightFoot" to JointRom(50f, hinge = true, planeSlackDegrees = 12f),
+                // A toe is a leaf, so its bone is the link it hangs from and the measured angle is
+                // its deviation from the foot's long axis: neutral reads 0, and 60 degrees is
+                // dorsiflexion past neutral rather than a 90-degree rest offset.
                 "LeftToeBase" to JointRom(60f, hinge = true, planeSlackDegrees = 5f),
                 "RightToeBase" to JointRom(60f, hinge = true, planeSlackDegrees = 5f),
                 "LeftHandThumb" to JointRom(0f), "LeftHandIndex" to JointRom(0f),
