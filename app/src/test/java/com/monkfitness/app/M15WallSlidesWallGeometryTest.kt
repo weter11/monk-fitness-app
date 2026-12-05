@@ -367,6 +367,6 @@ class M15WallSlidesWallGeometryTest {
          * it from a whole-corpus dump diffed against a pristine `origin/main` worktree, never by pasting
          * the new number in.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 8919597839879837757L
+        const val UNAFFECTED_CORPUS_DIGEST = 3609705906693005312L
     }
 }

@@ -764,7 +764,6 @@ class PoseKinematicInvariantTest {
             "reverse_snow_angel_prone" to 98.633f,
             "row_standard" to 121.848f,
             "shoulder_cars_standard" to 84.090f,
-            "squat_jump" to 96.600f,
             "superman_prone" to 80.123f,
             "yt_raises_standard" to 461.713f
         )
@@ -775,22 +774,26 @@ class PoseKinematicInvariantTest {
          * These are authored as a one-way excursion and played by a mode that wraps the clock, so the
          * pose jumps at the loop boundary. Recorded, not fixed: which end of the rep a mode should
          * return from is a per-exercise authoring decision.
+         *
+         * The squat family's seams were re-measured when its gaze was levelled: the neck-to-head link
+         * now stays vertical instead of being carried down with the sternum, so a LOOP wrap moves the
+         * head by a different distance at progress 1 -> 0.
          */
         val knownLoopSeamJumps: Map<String, Float> = mapOf(
-            "ankle_mobility_standard" to 132.412f,
+            "ankle_mobility_standard" to 122.584f,
             "band_pull_aparts_standard" to 724.951f,
-            "calf_stretch_hold" to 138.698f,
+            "calf_stretch_hold" to 127.405f,
             "cat_cow_reps" to 139.881f,
             "face_pull_banded" to 416.900f,
             "glute_bridge_standard" to 230.995f,
-            "horse_stance_hold" to 239.873f,
+            "horse_stance_hold" to 239.822f,
             "ninety_ninety_hips" to 1283.678f,
             "pike_pushup_standard" to 434.276f,
             "scapular_retraction_hold" to 197.151f,
-            "squat_standard" to 754.438f,
-            "squat_sumo" to 796.250f,
+            "squat_standard" to 768.461f,
+            "squat_sumo" to 812.355f,
             "superman_prone" to 316.989f,
-            "wall_sit_hold" to 291.395f,
+            "wall_sit_hold" to 291.447f,
             "wall_slide_standard" to 507.002f
         )
 

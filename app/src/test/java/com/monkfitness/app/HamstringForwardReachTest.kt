@@ -301,7 +301,7 @@ class HamstringForwardReachTest {
          * pass carries the attribution in its own blast-radius gate.
          *
 */
-        const val UNAFFECTED_CORPUS_DIGEST = -995046695218252793L
+        const val UNAFFECTED_CORPUS_DIGEST = 4775671682449358745L
     }
 }
 

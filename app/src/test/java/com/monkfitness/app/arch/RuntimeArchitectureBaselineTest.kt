@@ -132,17 +132,15 @@ class RuntimeArchitectureBaselineTest {
     }
 
     private object SquatPostureGolden {
-        // `SquatPose`'s authored arm target is projected onto its chain's reachable annulus: the
-        // declared hand target sits `10.2` u from the shoulder against `minReach = 40.134` at build
-        // time, so the solver used to relocate the hand onto the minimum-flexion circle
-        // (`maxIkClampAmount` `30.000000`). The projection margin (`REACH_MARGIN = 1e-4` of the
-        // chain's span, `0.004` u here) moves handA/handP by `<= 0.0036` u and takes the stamp to
-        // `0.000000`; the leg target is INSIDE its band here (`120.5` of `[56.009, 205.800]`), so
-        // every other golden — pelvis, ankleF/B, toeF/B, other stamps, hipRom maps — is
-        // byte-identical. Cold frame: the same frame the pose's own build publishes.
+        // `SquatPose`'s arms are authored from the shoulder along the chain's own extension band
+        // (hanging at the top, swinging forward to horizontal at the bottom), so at this mid-rep
+        // frame the hand sits `143.07` u out — the band's `0.98` cap — instead of being relocated
+        // onto the `40.134` minimum-flexion circle (`maxIkClampAmount` `30.000000`). Only
+        // handA/handP move: the gaze/girdle authoring leaves the pelvis, ankleF/B, toeF/B, stamps and
+        // hipRom maps byte-identical. Cold frame: the same frame the pose's own build publishes.
         val pelvis = floatArrayOf(0.0f, 235.0f, 0.0f)
-        val handA = floatArrayOf(8.881805f, 342.44965f, -81.834946f)
-        val handP = floatArrayOf(8.881805f, 342.44965f, 81.834946f)
+        val handA = floatArrayOf(124.20657f, 247.51602f, -45.82496f)
+        val handP = floatArrayOf(124.20657f, 247.51602f, 45.82496f)
         val ankleF = floatArrayOf(-7.6293945E-6f, 115.000015f, -33.0f)
         val ankleB = floatArrayOf(-7.6293945E-6f, 115.000015f, 33.0f)
         val toeF = floatArrayOf(23.105614f, 115.000015f, -23.853815f)

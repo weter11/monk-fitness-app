@@ -15,6 +15,13 @@ abstract class BaseSquatPose : BasePose() {
     abstract val squatH: Float
     abstract val pelvisXEnd: Float
     abstract val leanAngleEnd: Float
+
+    /**
+     * Counterbalance swing held at the bottom of the rep, as a fraction of a 90 degree forward
+     * raise: `0` keeps the arms hanging at the sides through the whole rep, `1` swings them forward
+     * to shoulder height. Authored as an angle so the raise comes from the shoulder rather than
+     * from a world reach in front of the chest.
+     */
     abstract val armLeanEnd: Float
 
     protected open fun computePelvis(progress: Float, def: SkeletonDefinition): Triple<Float, Float, Float> {
@@ -33,11 +40,39 @@ abstract class BaseSquatPose : BasePose() {
         declarePelvisTilt(pelvis!!, jointsBuffer, axisZ, -leanAngle)
         declareJointIntent(Joint.PELVIS, JointRotation(axisZ, -leanAngle))
         chest!!.localPosition.set(0f, def.torsoLength, 0f)
-        buildGaze(neck!!, head!!, def.neckLength, Vector3(0f, 1f, 0f))
+        // Neutral, depressed girdle. A relaxed squat hangs the shoulders off the trapezius instead of
+        // hiked toward the ears, so the clavicle is authored below its bind line on both sides and
+        // carries the shoulder joint with it. Elevation is an intensity (a fixed number of degrees
+        // per unit), not an angle, so the degrees are converted rather than passed straight through.
+        val depression = -CLAVICLE_DEPRESSION_DEGREES * (PI.toFloat() / 180f) /
+            SkeletonMath.CLAVICLE_ELEVATION_TO_RAD
+        buildClavicularRotation(clavicleA!!, depression, 0f, 0f, -1f)
+        buildClavicularRotation(clavicleP!!, depression, 0f, 0f, 1f)
         buildPelvis(pelvis!!, hipF!!, hipB!!, def.hipWidth)
         shoulderA!!.localPosition.set(0f, 0f, -def.shoulderWidth)
         shoulderP!!.localPosition.set(0f, 0f, def.shoulderWidth)
         roots!!.forEach { it.updateWorldTransforms(zeroVector, identityRotation) }
+        declareLevelGaze()
+    }
+
+    /**
+     * A gaze that stays level with the horizon while the trunk leans.
+     *
+     * The finalizer resolves the neck and head offsets by re-propagating them through the CHEST's
+     * world rotation, so a declared world-up target is read as a chest-local up: with a 26 degree
+     * forward hip hinge the head is then carried down with the sternum, which is the chin-tuck this
+     * pose must not have. Declaring the chest's own inverse-up instead makes the published
+     * neck-to-head link vertical at every phase, so the eyes stay on the horizon through the rep.
+     */
+    private fun declareLevelGaze() {
+        SkeletonMath.toLocalDirection(axisY, chest!!.worldRotation, tempV1)
+        val neckWorld = neck!!.worldPosition
+        tempV2.set(
+            neckWorld.x + tempV1.x * GAZE_TARGET_DISTANCE,
+            neckWorld.y + tempV1.y * GAZE_TARGET_DISTANCE,
+            neckWorld.z + tempV1.z * GAZE_TARGET_DISTANCE
+        )
+        SkeletonPose.IntentBuilder(jointsBuffer).headTarget(tempV2.copy())
     }
 
     /**
@@ -68,14 +103,28 @@ abstract class BaseSquatPose : BasePose() {
         outB.set(0f, 25f, def.hipWidth * 1.5f)
     }
 
+    /**
+     * The counterbalance a bodyweight squat needs, authored as a direction from the shoulder so the
+     * arms follow the trunk as it leans: at the top the hands hang at the shoulder's own lateral
+     * line (0 degrees of flexion, palms in toward the thighs); by the bottom they have swung
+     * forward to horizontal. Both ends hold the chain at its extension band, so the elbow stays
+     * straight instead of folding — the chain's 0.98 extension cap, not a locked-out 1.0, is what
+     * makes its straightest reading 156.9 degrees.
+     */
     protected open fun fillArmTargets(
         def: SkeletonDefinition, pelvisY: Float, pelvisX: Float, leanAngle: Float, progress: Float,
         outA: Vector3, outP: Vector3
     ) {
-        val handTargetX = SkeletonMath.lerp(0f, armLeanEnd * 40f, progress)
-        val handTargetY = SkeletonMath.lerp(pelvisY + def.torsoLength, pelvisY + def.torsoLength - 10f, progress)
-        outA.set(handTargetX, handTargetY, -def.shoulderWidth * 1.2f)
-        outP.set(handTargetX, handTargetY, def.shoulderWidth * 1.2f)
+        val flexion = armLeanEnd * (PI.toFloat() / 2f) * progress
+        val reach = SkeletonMath.maxReach(
+            def.upperArmLength, def.forearmLength, def.armIKConstraint
+        ) * (1f - REACH_MARGIN)
+        val forward = sin(flexion) * reach
+        val drop = -cos(flexion) * reach
+        val a = shoulderA!!.worldPosition
+        outA.set(a.x + forward, a.y + drop, a.z)
+        val b = shoulderP!!.worldPosition
+        outP.set(b.x + forward, b.y + drop, b.z)
     }
 
     /** Optional extra articulation (e.g. jump plantar-flexion / wrist flick). No-op by default. */
@@ -128,11 +177,18 @@ abstract class BaseSquatPose : BasePose() {
 
     protected open val legPoleF: Vector3 = Vector3(1f, 0f, -0.2f)
     protected open val legPoleB: Vector3 = Vector3(1f, 0f, 0.2f)
-    protected open val armPoleA: Vector3 = Vector3(0f, -1f, -1f)
-    protected open val armPoleP: Vector3 = Vector3(0f, -1f, 1f)
+
+    /**
+     * Elbow poles for the swing: mostly lateral (the elbow rides outboard of the shoulder-to-hand
+     * line) with enough downward bias to stay well-defined when the arm hangs straight down, where a
+     * purely vertical pole would be parallel to the chain and leave the bend plane to the fallback.
+     */
+    protected open val armPoleA: Vector3 = Vector3(0f, -0.35f, -1f)
+    protected open val armPoleP: Vector3 = Vector3(0f, -0.35f, 1f)
 
     protected var roots: List<SkeletonNode>? = null
     protected var pelvis: SkeletonNode? = null; protected var chest: SkeletonNode? = null; protected var neck: SkeletonNode? = null; protected var head: SkeletonNode? = null
+    protected var clavicleA: SkeletonNode? = null; protected var clavicleP: SkeletonNode? = null
     protected var shoulderA: SkeletonNode? = null; protected var elbowA: SkeletonNode? = null; protected var handA: SkeletonNode? = null; protected var palmA: SkeletonNode? = null; protected var knucklesA: SkeletonNode? = null; protected var fingertipsA: SkeletonNode? = null
     protected var shoulderP: SkeletonNode? = null; protected var elbowP: SkeletonNode? = null; protected var handP: SkeletonNode? = null; protected var palmP: SkeletonNode? = null; protected var knucklesP: SkeletonNode? = null; protected var fingertipsP: SkeletonNode? = null
     protected var hipF: SkeletonNode? = null; protected var kneeF: SkeletonNode? = null; protected var ankleF: SkeletonNode? = null; protected var heelF: SkeletonNode? = null; protected var toeF: SkeletonNode? = null
@@ -168,6 +224,8 @@ abstract class BaseSquatPose : BasePose() {
         palmP = nodes.palmP
         knucklesP = nodes.knucklesP
         fingertipsP = nodes.fingertipsP
+        clavicleA = nodes.clavicleA
+        clavicleP = nodes.clavicleP
         hipF = nodes.hipF
         kneeF = nodes.kneeF
         ankleF = nodes.ankleF
@@ -238,5 +296,17 @@ abstract class BaseSquatPose : BasePose() {
          * and pull the counterbalance hand `0.80` u in — geometry the reach defect does not require.
          */
         const val REACH_MARGIN = 1e-4f
+
+        /**
+         * How far the clavicles sit below their bind line, in degrees.
+         *
+         * A squat's girdle is depressed and retracted, not hiked: dropping the glenoid a few degrees
+         * keeps the trapezius off the jaw and gives the neck its own visible clearance. Small
+         * deliberately — a depression that large would read as a shoulders-back brace.
+         */
+        const val CLAVICLE_DEPRESSION_DEGREES = 5f
+
+        /** The gaze target's stand-off along the (chest-local) horizon direction. */
+        const val GAZE_TARGET_DISTANCE = 100f
     }
 }

@@ -11,30 +11,31 @@ import kotlin.math.sqrt
  * `AirSquatPose` + `SquatPose` reach-target authoring.
  *
  * Both poses inherit `BaseSquatPose`'s default authored geometry: the ankle target is the FLOOR-frame
- * rest position `(0, 25, ±1.5·hipWidth)` and the hand target is the counterbalance reach
- * (`x: 0 → armLeanEnd·40`, `y: the shoulder's own height − 10·p`, `z: ±1.2·shoulderWidth`).
- * Measured pre-fix through `SkeletonPipeline.produceFrame(pose, ctx)`, four of those targets sit
- * OUTSIDE their own chain's reachable annulus `[SkeletonMath.minReach, maxReach]`, so the solver
- * relocated the realized end-effector along the authored ray:
+ * rest position `(0, 25, ±1.5·hipWidth)` and the hand target is the counterbalance swing, authored
+ * from the shoulder along the chain's own extension band. Measured pre-fix through
+ * `SkeletonPipeline.produceFrame(pose, ctx)`, four of those targets sat OUTSIDE their own chain's
+ * reachable annulus `[SkeletonMath.minReach, maxReach]`, so the solver relocated the realized
+ * end-effector along the authored ray:
  *
  * | target | phase | declared root→target | band | relocation |
  * |---|---|---|---|---|
  * | `AirSquatPose` / `SquatPose` ankle | 0.00 | `210.288` | `≤ 205.800` | **`4.488`** |
  * | `AirSquatPose` ankle | 0.95 … 1.00 | `55.112 … 48.435` | `≥ 56.009` | **`0.897 … 7.574`** |
  * | `SquatPose` ankle | 0.90 … 1.00 | `49.244 … 31.953` | `≥ 56.009` | **`6.765 … 24.056`** |
- * | both, hands (the WHOLE rep) | 0.00 … 1.00 | `9.200 … 15.886` | `≥ 40.134` | **`24.248 … 30.934`** |
+ * | both, hands, PRE-FIX authoring | 0.00 … 1.00 | `9.200 … 15.886` | `≥ 40.134` | **`24.248 … 30.934`** |
  *
  * Verdict: **unintended authoring error**, not an intentional ROM limit — a standing leg locked out
  * past the engine's `0.98` extension cap, a squat bottom folded past the chain's `30°` flexion stop,
  * and a "`40`-unit counterbalance reach" (`armLeanEnd = 1.0f`) authored at the shoulder's own height
- * so the hand never leaves a `9 … 16` unit radius. The published geometry is the projection, not the
+ * so the hand never left a `9 … 16` unit radius. The published geometry was the projection, not the
  * authoring.
  *
  * Fix: project the authored target onto its own chain's annulus along its own ray. The margin is a
  * hundredth of a percent of the chain's span (`BaseSquatPose.REACH_MARGIN`), not the helper's
  * canonical `0.02` and not `0`: each of these targets *is* the intended end position, and the
  * solver's own relocation is exactly a boundary projection, so the realized geometry is preserved to
- * `0.021` u while the relocation stamp returns to exactly `0`.
+ * `0.021` u while the relocation stamp returns to exactly `0`. The hands are authored inside their
+ * band rather than projected into it: a hanging-then-forward swing at the chain's own extension.
  *
  * The guard reads the PUBLISHED frame on both frame conditions (a cold first frame and an advancing
  * pipeline's frames) during the single pass, since `produceFrame(...).pose` is a reused buffer.
@@ -83,7 +84,9 @@ class SquatReachBandAuthoringTest {
         val maxReach: Float,
         val relocation: Float,
         val clampStamp: Float,
+        val effectorX: Float,
         val effectorY: Float,
+        val effectorZ: Float,
         val support: String,
         val minJointY: Float,
         val groundLevel: Float
@@ -122,7 +125,9 @@ class SquatReachBandAuthoringTest {
                 maxReach = SkeletonMath.maxReach(target.length1, target.length2, constraint),
                 relocation = sqrt(rx * rx + ry * ry + rz * rz),
                 clampStamp = stamp,
+                effectorX = effector.x,
                 effectorY = effector.y,
+                effectorZ = effector.z,
                 support = support,
                 minJointY = minJointY,
                 groundLevel = groundLevel
@@ -278,12 +283,23 @@ class SquatReachBandAuthoringTest {
                 handPositions.size >= phases.size - 1
             )
 
-            // …and the reach-band property must be measured across a rep that actually moves.
-            val effectorYs = playing.filter { it.chain == Joint.HAND_A }.map { it.effectorY }
+            // …and the reach-band property must be measured across a rep that actually moves. The
+            // counterbalance swings FORWARD, so the displacement is measured on all three axes: its
+            // vertical travel alone is a fraction of it, and a Y-only floor would forbid the swing.
+            val handPoints = playing.filter { it.chain == Joint.HAND_A }
+            var travel = 0f
+            for (a in handPoints) {
+                for (b in handPoints) {
+                    val dx = a.effectorX - b.effectorX
+                    val dy = a.effectorY - b.effectorY
+                    val dz = a.effectorZ - b.effectorZ
+                    travel = maxOf(travel, sqrt(dx * dx + dy * dy + dz * dz))
+                }
+            }
             assertTrue(
-                "$name: the arm effector must travel through the rep (spread " +
-                    "${"%.4f".format(effectorYs.max() - effectorYs.min())})",
-                effectorYs.max() - effectorYs.min() > 40f
+                "$name: the arm effector must travel through the rep (displacement " +
+                    "${"%.4f".format(travel)})",
+                travel > 40f
             )
         }
     }

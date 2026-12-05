@@ -543,6 +543,6 @@ class M1StepUpGeometryTest {
          * a pristine `origin/main` worktree, and let each pass's own scope guard (e.g.
          * `M15WallSlidesWallGeometryTest.UNAFFECTED_CORPUS_DIGEST`) gate the narrower claim.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -9003351421109700471L
+        const val UNAFFECTED_CORPUS_DIGEST = -484921402345443813L
     }
 }

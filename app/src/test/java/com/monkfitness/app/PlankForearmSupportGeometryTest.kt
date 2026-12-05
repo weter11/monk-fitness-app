@@ -522,6 +522,6 @@ class PlankForearmSupportGeometryTest {
          * equal on both trees), so this value moves by exactly the corrected poses' rows.
          *
 */
-        const val UNAFFECTED_CORPUS_DIGEST = 6719121633150436891L
+        const val UNAFFECTED_CORPUS_DIGEST = 6997646083672048045L
     }
 }

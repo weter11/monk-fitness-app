@@ -7,14 +7,15 @@ class AirSquatPose : BaseSquatPose() {
     override val squatH = 65f
     override val pelvisXEnd = -25f
     override val leanAngleEnd = 0.45f
-    override val armLeanEnd = 1.0f // 1.0 * 40f = 40f reach
+
+    /** Straight arms swing forward to horizontal at the bottom: the natural squat counterbalance. */
+    override val armLeanEnd = 1.0f
 
 /**
- * Both authored targets fall OUTSIDE their own chain's reachable annulus at this variant's
- * parameters: the standing-phase ankle is a locked-out leg (`210.288` against the engine's `0.98`
- * extension cap → `205.800`), and the counterbalance reach never leaves a `9.2 … 15.9` radius
- * (the arm chain's `minReach = 40.134`). Each target is therefore projected onto its chain's own
- * annulus — the family's reachable-by-construction convention.
+ * The standing-phase ankle is a locked-out leg (`210.288` against the engine's `0.98` extension cap →
+ * `205.800`), so the target is projected onto its own chain's annulus — the family's
+ * reachable-by-construction convention. The arms need no projection: the base authors them from the
+ * shoulder at the chain's own extension band, so they are reachable by construction.
  */
     override fun fillLegTargets(
         def: SkeletonDefinition, pelvisY: Float, pelvisX: Float, leanAngle: Float, progress: Float,

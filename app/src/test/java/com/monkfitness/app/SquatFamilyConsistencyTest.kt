@@ -33,10 +33,14 @@ class SquatFamilyConsistencyTest {
         // point its planted ankles can still be reached from (the earliest stops are the deepest
         // authored bottoms — SquatPose's 55 and AirSquatPose's 65 both sit under the 56.009 hip-to-
         // ankle floor the 30-degree knee leaves at a 25-unit ankle plant).
-        "SquatPose" to 167.4f,
-        "AirSquatPose" to 176.6f,
-        "SumoSquatPose" to 191.9f,
-        "JumpSquatPose" to 95.5f,
+        //
+        // Re-measured again for the level gaze and depressed girdle: the neck-to-head link now stays
+        // vertical while the trunk hinges, so the head sits several units higher at the bottom of
+        // every upright variant than it did when it was carried down with the sternum.
+        "SquatPose" to 164.6f,
+        "AirSquatPose" to 173.0f,
+        "SumoSquatPose" to 195.0f,
+        "JumpSquatPose" to 91.9f,
         "DeepSquatHoldPose" to 0.0f
     )
 

@@ -10,12 +10,12 @@ class SquatPose : BaseSquatPose() {
     override val armLeanEnd = 1.0f
 
     /**
-     * Two family-default targets fall outside their own chain's annulus at this variant's
-     * parameters: the standing-phase ankle is a locked-out leg (`210.288` against the `0.98` cap →
-     * `205.800`) and the counterbalance reach never leaves a `9.2 … 11.4` u radius (the arm chain's
-     * `minReach = 40.134`). The solver relocated the realized end-effector along the authored ray
-     * (`4.488 … 30.934`, up to `24.056` at this variant's bottom of rep), so the published geometry was
-     * the projection, not the authoring. Project each target onto its own annulus (family convention).
+     * The family-default ankle target falls outside its own chain's annulus at this variant's
+     * parameters: the standing-phase leg is locked out (`210.288` against the `0.98` cap →
+     * `205.800`) and the shallow bottom folds it under the chain's floor. The solver relocated the
+     * realized end-effector along the authored ray (`4.488 … 24.056`), so the published geometry was
+     * the projection, not the authoring. Project each target onto its own annulus (family
+     * convention); the arms are authored inside their band by the base and need no projection.
      */
     override fun fillLegTargets(
         def: SkeletonDefinition, pelvisY: Float, pelvisX: Float, leanAngle: Float, progress: Float,
