@@ -3,6 +3,7 @@ package com.monkfitness.app.character
 import com.monkfitness.app.anatomy.MuscleLayer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -244,11 +245,13 @@ class MonkCharacterTest {
     }
 
     @Test
-    fun theBodySurfaceTheMusclesWereSculptedForIsTheSameSurface() {
-        // Reusing muscles_sup/deep is only sound if the monk's surface is the athletic surface: the
-        // muscles sit within 1.5 mm of the skin they were clamped to. The monk's chart has more
-        // vertices (its UV seams are split), so the test compares the *surface*: every triangle,
-        // wound the same way over welded positions, as a sorted digest.
+    fun theMonkIsHisOwnSurfaceAndNotTheAthleticBodyUnderAnotherName() {
+        // The monk used to be the athletic surface re-skinned, and this test pinned the two digests
+        // together so the muscle pair could be shared. He is his own frame now (a leaner ribcage, a
+        // longer neck, a smaller skull), so what has to hold is the opposite: a body silently rebuilt
+        // from the athletic preset — which would leave his muscles clamped to a surface that is not
+        // drawn — has to fail here. The pairing itself is gated by MonkMuscleContainmentTest, which
+        // reads the shipped skin and refuses a ring vertex that crosses it.
         val monk = GlbDoc(bytes(preset.bodyAssetPath))
         val athletic = GlbDoc(bytes(CharacterPreset.MALE_ATHLETIC.bodyAssetPath))
         val monkPrim = monk.primitive(0)
@@ -256,7 +259,7 @@ class MonkCharacterTest {
         val monkSurface = surfaceDigest(monkPrim, monk)
         val athSurface = surfaceDigest(athPrim, athletic)
         println("body surface digest=$athSurface/$monkSurface")
-        assertEquals("surface", athSurface, monkSurface)
+        assertNotEquals("the monk must not carry the athletic body's surface", athSurface, monkSurface)
         val monkTargets = monkPrim.getJSONArray("targets")
         val athTargets = athPrim.getJSONArray("targets")
         assertEquals("morph count", athTargets.length(), monkTargets.length())

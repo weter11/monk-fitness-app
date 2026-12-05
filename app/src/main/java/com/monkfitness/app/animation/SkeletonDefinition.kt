@@ -62,6 +62,14 @@ interface SkeletonDefinition {
             headOffset = 2.6963158f,
             armAbductionDegrees = 41.1247f
         )
+
+        /**
+         * The female frame's humeral head sits 21 mm inboard of the male's: a female deltoid pinned to
+         * the male joint measures 446 mm across, 128 mm wider than her own shoulder markers. Her body
+         * asset is generated against `export_glb.SHOULDER_METRES`, so this is the same number, and the
+         * muscle paths are solved on it.
+         */
+        val FEMALE: SkeletonDefinition = HumanSkeletonDefinition(shoulderWidth = 38.775f)
     }
 }
 

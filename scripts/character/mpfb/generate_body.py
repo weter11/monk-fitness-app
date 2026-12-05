@@ -38,7 +38,7 @@ sys.path.insert(0, HERE)
 # The bind stance comes from the writer, not a second copy of it: `bones_for` re-expresses the joint
 # table below at the arm abduction this body is bound in, so the mesh's warp targets and the exported
 # nodes cannot drift apart.
-from export_glb import ARM_ABDUCTION_DEGREES, bones_for, repair_surface  # noqa: E402
+from export_glb import ARM_ABDUCTION_DEGREES, SHOULDER_METRES, bones_for, repair_surface  # noqa: E402
 
 # --------------------------------------------------------------------------- the frozen skeleton
 # (name, parent, rest offset from the parent) in glTF space: Y up, metres, +Z forward.
@@ -104,7 +104,7 @@ MESH_BONES = [
 ]
 
 # The arms-down rows above are the writer's own table; the stance is applied once, here.
-BONES = bones_for(ARM_ABDUCTION_DEGREES, MESH_BONES)
+BONES = bones_for(ARM_ABDUCTION_DEGREES, MESH_BONES, shoulder=SHOULDER_METRES["male"])
 
 # Which MPFB/Mixamo bones feed which of ours, proximal first. An empty list is a bone the engine
 # drives but no skin follows — legal, and what the mannequin also shipped.
@@ -177,9 +177,13 @@ OFFSET_AXES = {"LeftScapula": (1.0, 0.0, 1.0), "RightScapula": (1.0, 0.0, 1.0)}
 # asset named `humanoid_athletic` was a female body and `humanoid_female_athletic` a male one; the two
 # differed by a whole silhouette, not by the muscle slider. `cupsize` is inert on a male body and
 # carries the bust on a female one, which is what the muscle atlas is clamped against.
+#
+# The monk is his own row rather than the male's: a figure is identified by its frame, and the two
+# people the app draws are an athletic adult and a lean, long-necked ascetic, not one body twice.
 PRESETS = {
     "male": dict(gender=1.0, muscle=0.80, weight=0.45, height=0.52, proportions=0.55, cupsize=0.0),
-    "female": dict(gender=0.0, muscle=0.65, weight=0.45, height=0.50, proportions=0.42, cupsize=0.55),
+    "female": dict(gender=0.0, muscle=0.62, weight=0.42, height=0.50, proportions=0.40, cupsize=0.55),
+    "monk": dict(gender=1.0, muscle=0.70, weight=0.40, height=0.52, proportions=0.55, cupsize=0.0),
 }
 
 # Beyond the macro blend, per-gender measurement targets. A macro preset alone still leaves both
@@ -193,12 +197,35 @@ TARGETS = {
         ("torso-muscle-pectoral-decr", 0.60),
         ("measure-waist-circ-decr", 0.30),
     ),
+    # The female frame is narrowed in three places the shoulder pin cannot reach: the biacromial line,
+    # the ribcage (width and depth — hers measured 12 mm deeper than the male's) and the waist, with
+    # the pelvis widened under it. The shoulders themselves are re-placed by `SHOULDER_METRES`.
     "female": (
-        ("measure-shoulder-dist-decr", 0.35),
-        ("measure-waist-circ-decr", 0.50),
+        ("measure-shoulder-dist-decr", 0.70),
+        ("measure-underbust-circ-decr", 0.55),
+        ("torso-vshape-decr", 0.30),
         ("torso-scale-horiz-decr", 0.20),
-        ("measure-bust-circ-incr", 0.30),
-        ("measure-hips-circ-incr", 0.20),
+        ("measure-frontchest-dist-decr", 0.45),
+        ("measure-waist-circ-decr", 0.60),
+        ("measure-bust-circ-incr", 0.35),
+        ("measure-hips-circ-incr", 0.35),
+    ),
+    # The monk is lean and long: the trapezius shelf that reached his jaw comes down with the muscle
+    # macro, a narrower neck and a slimmer upper arm; the skull shrinks so the figure reads ~7.5 heads
+    # instead of 7.0. Lengthening the neck itself is not used — it stretches the head's own skin region
+    # rather than opening the gap a viewer reads.
+    "monk": (
+        ("measure-neck-circ-decr", 0.45),
+        ("torso-muscle-dorsi-decr", 0.80),
+        ("torso-muscle-pectoral-decr", 0.55),
+        ("measure-underbust-circ-decr", 0.45),
+        ("head-scale-vert-decr", 0.45),
+        ("head-scale-horiz-decr", 0.05),
+        ("measure-shoulder-dist-decr", 0.15),
+        ("measure-waist-circ-decr", 0.35),
+        ("measure-hips-circ-decr", 0.30),
+        ("l-upperarm-scale-horiz-decr", 0.15),
+        ("r-upperarm-scale-horiz-decr", 0.15),
     ),
 }
 
@@ -941,7 +968,7 @@ def edge_stretch(before, after, faces):
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
-    ap.add_argument("--gender", choices=["male", "female"], required=True)
+    ap.add_argument("--gender", choices=["male", "female", "monk"], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", required=True)
     ap.add_argument("--subdiv-z", type=float, default=1.545)
@@ -953,9 +980,9 @@ def main():
                     help="bind-stance arm abduction in degrees; 0 reproduces the arms-down stance")
     args = ap.parse_args(argv)
     global BONES
-    BONES = bones_for(args.arm_abduction, MESH_BONES)
+    BONES = bones_for(args.arm_abduction, MESH_BONES, shoulder=SHOULDER_METRES[args.gender])
 
-    report = {"gender": args.gender}
+    report = {"gender": args.gender, "shoulder_m": SHOULDER_METRES[args.gender]}
     # factory settings first: it unregisters add-ons, and an add-on enabled before it loses its
     # property groups — which silently leaves gender/muscle/weight at their defaults.
     bpy.ops.wm.read_factory_settings(use_empty=True)

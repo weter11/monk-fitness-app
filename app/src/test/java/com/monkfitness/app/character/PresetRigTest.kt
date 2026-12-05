@@ -82,6 +82,7 @@ class PresetRigTest {
             // A preset that authors a bone its surface was built around may move it; everything the
             // asset does not author must still be the baseline's byte for byte.
             val moved = movedPivots(preset)
+            val carriedNames = if (moved.isEmpty()) emptySet() else carried(body, moved)
             if (moved.isNotEmpty()) {
                 // An exemption that hides nothing is a stale claim: each authored bone must differ.
                 val names = body.jointNodes.map { body.nodes[it].name }
@@ -99,7 +100,7 @@ class PresetRigTest {
             // The baseline predates the articulated digits, so only the shared prefix is comparable.
             for (index in 0 until minOf(base.jointNodes.size, body.jointNodes.size)) {
                 val name = body.nodes[body.jointNodes[index]].name
-                if (name in moved) continue
+                if (name in moved || name in carriedNames) continue
                 val expected = baseWorld[base.jointNodes[index]]
                 val actual = world[body.jointNodes[index]]
                 for (entry in 0 until 16) {
@@ -138,8 +139,34 @@ class PresetRigTest {
         "RightHandRing", "RightHandPinky"
     )
 
-    private fun movedPivots(preset: CharacterPreset): Set<String> =
-        if (preset == CharacterPreset.MONK) MONK_AUTHORED else emptySet()
+    /**
+     * The female asset authors the humeral head itself — that is the one joint that makes her read as
+     * her own frame rather than a narrow male — and the elbow, hand and digits hang off it, so they
+     * carry its offset without stating one of their own.
+     */
+    private val FEMALE_AUTHORED = setOf("LeftArm", "RightArm")
+
+    private fun movedPivots(preset: CharacterPreset): Set<String> = when (preset) {
+        CharacterPreset.MONK -> MONK_AUTHORED
+        CharacterPreset.FEMALE_ATHLETIC -> FEMALE_AUTHORED
+        else -> emptySet()
+    }
+
+    /** A joint whose nearest authored ancestor moved with it: it states no offset of its own. */
+    private fun carried(body: GltfRig, authored: Set<String>): Set<String> {
+        val out = HashSet<String>()
+        for (index in body.jointNodes) {
+            var parent = body.nodes[index].parent
+            while (parent >= 0) {
+                if (body.nodes[parent].name in authored) {
+                    out += body.nodes[index].name
+                    break
+                }
+                parent = body.nodes[parent].parent
+            }
+        }
+        return out
+    }
 
     @Test
     fun everyPresetResolvesEveryMappedJoint() {

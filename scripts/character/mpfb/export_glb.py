@@ -91,6 +91,31 @@ REST_BONES = [
 # athletic bodies shipped in, so the stance is a parameter of the table, not of the writer.
 ARM_ABDUCTION_DEGREES = 41.12474284
 
+# The one row a body may re-place. Every other joint is the frozen table, but the humeral head is a
+# property of the frame: MPFB's female shoulder markers sit 26 mm inboard per side of the male ones,
+# and `warp_to_rig` pins this joint, so leaving it at the male value drags a female deltoid out to a
+# male span (measured: 0.2075 m of its own shoulder, 0.2725 m after the pin). The male and the monk
+# keep the historical value, which is what makes their assets byte-reproducible.
+SHOULDER_METRES = {"male": 0.1859574, "female": 0.1650, "monk": 0.1859574}
+
+# The neck/head pivots are the one pair of rows a body states for itself. The monk's head bone is the
+# whole skull, so its pivots sit at the mesh's own neck junction (1.4471 m) and skull base (1.4580 m);
+# the athletic bodies keep the older convention, where the head bone is the brow (1.5079 / 1.5806),
+# because their bind — and the appearance cut on it — is built there.
+NECK_PIVOTS = {
+    "male": {"Neck": 0.072766, "Head": 0.072766, "HeadTop_End": 0.072766},
+    "female": {"Neck": 0.072766, "Head": 0.072766, "HeadTop_End": 0.072766},
+    "monk": {"Neck": 0.0119936, "Head": 0.0109, "HeadTop_End": 0.2002},
+}
+
+
+def table_for(gender):
+    """The frozen table with this body's neck/head pivots, which REST_BONES states for the monk."""
+    pivots = NECK_PIVOTS.get(gender, {})
+    return [(name, parent, (offset[0], pivots[name], offset[2]) if name in pivots else offset)
+            for name, parent, offset in REST_BONES]
+
+
 # Every row below a shoulder: its offset is stated in the parent's frame, which the abduction rotates,
 # so the elbow, the hand and each digit swing with the arm instead of shearing off it.
 ARM_ROWS = frozenset([
@@ -104,16 +129,22 @@ ARM_ROWS = frozenset([
 ])
 
 
-def bones_for(abduction_degrees, table=None):
-    """`table` re-expressed at an arm abduction: every arm row rotates about its shoulder."""
+def bones_for(abduction_degrees, table=None, shoulder=None):
+    """`table` re-expressed at an arm abduction: every arm row rotates about its shoulder.
+
+    `shoulder` re-places the humeral head laterally (metres, unsigned). The arm rows below it hang in
+    its frame, so the elbow, hand and digits follow without a second offset.
+    """
     table = REST_BONES if table is None else table
-    if abduction_degrees == 0.0:
+    if abduction_degrees == 0.0 and shoulder is None:
         return list(table)
     theta = math.radians(abduction_degrees)
     cos, sin = math.cos(theta), math.sin(theta)
     out = []
     for name, parent, (x, y, z) in table:
-        if name in ARM_ROWS:
+        if shoulder is not None and name in ("LeftArm", "RightArm"):
+            x = shoulder if name.startswith("Left") else -shoulder
+        if name in ARM_ROWS and abduction_degrees != 0.0:
             sign = 1.0 if name.startswith("Left") else -1.0
             x, y = x * cos - sign * y * sin, sign * x * sin + y * cos
         out.append((name, parent, (x, y, z)))
@@ -524,7 +555,9 @@ def main():
     ap.add_argument("--arm-abduction", type=float, default=ARM_ABDUCTION_DEGREES,
                     help="bind-stance arm abduction in degrees; 0 reproduces the arms-down stance")
     a = ap.parse_args()
-    report = build(a.npz, a.out, a.gender, a.check, bones_for(a.arm_abduction))
+    report = build(a.npz, a.out, a.gender, a.check,
+                   bones_for(a.arm_abduction, table_for(a.gender),
+                             shoulder=SHOULDER_METRES.get(a.gender)))
     with open(a.report, "w") as fh:
         json.dump(report, fh, indent=1)
     print("GLB " + json.dumps(report))

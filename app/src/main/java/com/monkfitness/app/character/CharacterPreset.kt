@@ -61,7 +61,10 @@ enum class CharacterPreset(
         bodyAssetPath = "characters/humanoid_female_athletic.glb",
         superficialAssetPath = "characters/muscles_sup_female.glb",
         deepAssetPath = "characters/muscles_deep_female.glb",
-        appearanceAssetPath = "characters/appearance_female_athletic.glb"
+        appearanceAssetPath = "characters/appearance_female_athletic.glb",
+        // Her humeral heads sit 21 mm inboard of the male's, so the bind and every muscle path have to
+        // be solved on her own frame rather than on the shared adult one.
+        bindDefinition = SkeletonDefinition.FEMALE
     ),
 
     /**
