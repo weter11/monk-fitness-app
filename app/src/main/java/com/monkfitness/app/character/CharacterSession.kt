@@ -395,13 +395,22 @@ class CharacterSession(
     }
 
     /**
-     * Installs or removes the rig's spring chains. Chains are the debug host's anatomy lesson: a
-     * shipped body declares none, so this is a no-op outside a device session.
+     * Installs the rig's spring chains: the ones the preset's own cloth declares, plus the debug
+     * host's finger chains when it asks for them.
+     *
+     * A shipped rig that declares cloth chains gets them in production — the secondary pass is not a
+     * debug-only layer, and a robe whose hem cannot move is a static skirt.
      */
-    private fun applySecondary(body: RigBody?) {
+    private fun applySecondary(body: RigBody?, target: CharacterPreset = preset) {
         val mapper = body?.retargeter ?: return
         val rig = body.rig ?: return
-        mapper.springs = if (secondaryDemo) SpringBoneSolver(rig, SpringChains.digits(rig)) else null
+        // The preset is passed in, not read from the field: a body is built before the session adopts
+        // it, so the field still names the body being replaced when the chains are installed.
+        val declared = SpringChains.forPreset(target, rig)
+        val chains = if (secondaryDemo) declared + SpringChains.digits(rig) else declared
+        mapper.springs = if (chains.isEmpty()) null else SpringBoneSolver(rig, chains)
+        mapper.springCapsules = if (chains.isEmpty()) null else
+            SpringCapsules(rig, BodyCapsuleSet.forPreset(target))
     }
 
     /** Re-derives the camera for the surface it is drawing on; a zero size is not a frame yet. */
@@ -441,7 +450,9 @@ class CharacterSession(
             TAG,
             "environment room=${next.id} indirectIntensity=${environmentStage?.ambientLux ?: 0f} " +
                 "keyLux=${next.key.intensity} ev100=${next.exposure.ev100} " +
-                "parts=${environmentStage?.liveParts ?: 0} triangles=${environmentStage?.triangles ?: 0}"
+                "parts=${environmentStage?.liveParts ?: 0} triangles=${environmentStage?.triangles ?: 0} " +
+                "skybox=${environmentStage?.hasSkybox ?: false} " +
+                "skyboxError=${environmentStage?.skyboxFailure}"
         )
     }
 
@@ -486,6 +497,14 @@ class CharacterSession(
         environmentError = stage.prepareLights()
 
         view.setShadowType(View.ShadowType.PCF)
+        // Grounded shadows: the key light is the caster, the drawn floor the receiver. Enabled here
+        // rather than per location, because a view that never turns shadowing on draws every frame as
+        // if the figure were floating.
+        view.setShadowingEnabled(true)
+        view.setSoftShadowOptions(View.SoftShadowOptions().apply {
+            penumbraScale = 2.0f
+            penumbraRatioScale = 1.6f
+        })
         view.setAntiAliasing(View.AntiAliasing.FXAA)
         // A view with no scene draws nothing at all: the surface keeps its default black and even
         // the clear colour never lands.
@@ -519,6 +538,14 @@ class CharacterSession(
             framing.targetX.toDouble(), framing.targetY.toDouble(), framing.targetZ.toDouble(),
             framing.upX.toDouble(), framing.upY.toDouble(), framing.upZ.toDouble()
         )
+        // The backdrop is authored in a dropped frame, so the direction the lens actually points is
+        // the one number that decides where its rail lands: log it beside the framing it belongs to.
+        val lookX = (framing.targetX - framing.eyeX).toDouble()
+        val lookY = (framing.targetY - framing.eyeY).toDouble()
+        val lookZ = (framing.targetZ - framing.eyeZ).toDouble()
+        val pitch = Math.toDegrees(kotlin.math.atan2(lookY, kotlin.math.hypot(lookX, lookZ)))
+        Log.i(TAG, "framing pitch=${"%.1f".format(pitch)} fov=${framing.fovVerticalDegrees} " +
+            "surface=${width}x$height")
     }
 
     fun attach(textureView: TextureView) {
@@ -961,10 +988,10 @@ class CharacterSession(
                 )
                 this@RigBody.biomechanics = biomechanics
                 val mapper = PoseRetargeter(
-                    rig, boneByJoint, BoneMap.basis, definition, biomechanics
+                    rig, boneByJoint, BoneMap.basis, preset.bindDefinition, biomechanics
                 )
                 retargeter = mapper
-                applySecondary(this@RigBody)
+                applySecondary(this@RigBody, preset)
 
                 val instance = loaded.instance
                 jointCount = if (instance.skinCount > 0) instance.getJointCountAt(0) else 0
@@ -979,6 +1006,13 @@ class CharacterSession(
                 skinnedRenderables = loaded.renderableEntities
                     .filter { loaded.getName(it) in skinnedNames }.toIntArray()
                 if (skinnedRenderables.isEmpty()) return "$assetPath has no skinned renderable"
+                // The figure is what casts onto the ground floor; the room's own parts never cast.
+                // It also receives, which is what puts the chin's shade on the neck and the arms'
+                // shade on the torso: without self-receipt a directional key flattens the body.
+                for (entity in skinnedRenderables) {
+                    engine.renderableManager.setCastShadows(entity, true)
+                    engine.renderableManager.setReceiveShadows(entity, true)
+                }
 
                 morphTargetsByRenderable = skinnedRenderables.associateWith { entity ->
                     loaded.getMorphTargetNames(entity)?.size ?: 0
@@ -1178,6 +1212,9 @@ class CharacterSession(
             // muscle's reference length and the character's reference pose cannot drift apart.
             val solver = AnatomySolver(anatomy, definition, unitsPerMetre.toDouble(), bind, lanes = SOLVE_LANES)
             val frame = AnatomyFrame.of(anatomy)
+            // The stance this body was bound in, solved once: helper frames are re-read here so a
+            // body whose bind differs from the manifest's own stance still starts undeformed.
+            val rest = AnatomyFrame.of(anatomy).also { solver.solve(bind, it) }
             val mesh = ProceduralMuscleMesh(anatomy, unitsPerMetre.toDouble())
             anatomySolver = solver
             anatomyFrame = frame
@@ -1203,14 +1240,18 @@ class CharacterSession(
             )
             tubeMesh = tubes
             tubeError = tubes.prepare()
-            prepareMuscleLayer(frame, sectionFrame.partition)
+            prepareMuscleLayer(frame, sectionFrame.partition, rest)
         }
 
         /**
          * Loads one helper-bound asset per partition and the skinner that drives it. A failure is
          * reported and the body still draws: a layer is an overlay, not a character failure.
          */
-        private fun prepareMuscleLayer(frame: AnatomyFrame, partition: MuscleSectionPartition) {
+        private fun prepareMuscleLayer(
+            frame: AnatomyFrame,
+            partition: MuscleSectionPartition,
+            rest: AnatomyFrame
+        ) {
             try {
                 val atlas = HelperBindSet.read(
                     context.assets.open(HelperBindSet.ASSET_PATH).bufferedReader().use { it.readText() }
@@ -1221,6 +1262,7 @@ class CharacterSession(
                 val layerIndex = HashMap<MuscleLayer, Int>(MuscleLayer.entries.size)
                 for (layer in MuscleLayer.entries) {
                     val binds = atlas.partition(layer)
+                        .reboundTo(rest, frame.heads, unitsPerMetre)
                     val bytes = context.assets.open(preset.muscleAssetPath(layer)).use { it.readBytes() }
                     val skinner = MuscleLayerSkinner(
                         rig = GltfRig.parse(bytes),

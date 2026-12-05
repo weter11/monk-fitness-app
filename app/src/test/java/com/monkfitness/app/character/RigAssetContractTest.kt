@@ -77,9 +77,10 @@ class RigAssetContractTest {
             BoneMap.VISUAL_ONLY.filter { rig().nodeByName(it) != null }.toSet(),
             baseline.visualOnly.toSet()
         )
-        for (name in listOf("humanoid_athletic.glb", "humanoid_female_athletic.glb")) {
+        for (preset in CharacterPreset.entries) {
+            val name = preset.bodyAssetPath.substringAfterLast('/')
             val report = RigAssetValidator.audit(rig(name))
-            assertEquals("$name joints", 52, report.jointCount)
+            assertEquals("$name joints", preset.jointCount, report.jointCount)
             assertEquals("$name visual-only bones", BoneMap.VISUAL_ONLY.toSet(), report.visualOnly.toSet())
             assertTrue("$name: ${report.summary()}", report.ok)
         }
@@ -91,14 +92,20 @@ class RigAssetContractTest {
         // joint inserted before them would silently shift every one of those uploads.
         val baseline = rig()
         val baselineNames = baseline.jointNodes.map { baseline.nodes[it].name }
-        for (name in listOf("humanoid_athletic.glb", "humanoid_female_athletic.glb")) {
+        for (preset in CharacterPreset.entries) {
+            val name = preset.bodyAssetPath.substringAfterLast('/')
             val body = rig(name)
             val names = body.jointNodes.map { body.nodes[it].name }
             assertEquals("$name keeps the frozen palette prefix", baselineNames, names.take(baseline.jointNodes.size))
             assertEquals(
-                "$name appends exactly the new digit joints",
+                "$name appends exactly the new digit joints inside the shared rig",
                 BoneMap.VISUAL_ONLY.filterNot { it in baselineNames }.toSet(),
-                names.drop(baseline.jointNodes.size).toSet()
+                names.take(CharacterPreset.BASE_JOINTS).drop(baseline.jointNodes.size).toSet()
+            )
+            assertEquals(
+                "$name declares only its own cloth bones past the shared rig",
+                preset.appendedBones,
+                names.size - CharacterPreset.BASE_JOINTS
             )
         }
     }

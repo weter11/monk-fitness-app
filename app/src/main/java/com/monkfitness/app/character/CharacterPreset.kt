@@ -1,6 +1,7 @@
 package com.monkfitness.app.character
 
 import com.monkfitness.app.anatomy.MuscleLayer
+import com.monkfitness.app.animation.SkeletonDefinition
 
 /**
  * A body archetype: the skin asset the camera sees and the muscle layers sculpted to sit inside it.
@@ -18,7 +19,33 @@ enum class CharacterPreset(
     private val superficialAssetPath: String,
     private val deepAssetPath: String,
     /** The eyes, haircuts and garments cut on this preset's own skin. */
-    val appearanceAssetPath: String
+    val appearanceAssetPath: String,
+    /**
+     * Bones the asset carries after its 52 rig joints that only cloth is skinned to.
+     *
+     * They ride the same skin as the body so the wardrobe shares one palette upload; a body that
+     * declares none is a body whose garment cannot swing.
+     */
+    val clothBones: Int = 0,
+    /**
+     * Whether the asset also carries the stationary floor root the ground quad rides.
+     *
+     * The floor is a primitive of the body's own skinned renderable, and the root is outside the
+     * pelvis subtree so a squat cannot move it: one more entity beside the figure is what faults this
+     * driver's render pass, while one more primitive costs a draw range.
+     */
+    val groundAnchored: Boolean = false,
+    /**
+     * Whether this preset is a whole look rather than a body: its own garment family and its baked
+     * skin. The athlete garments are cut for the athlete assets and the monk's skin maps are the
+     * surface itself, so a body switch may only carry over what the target can actually draw.
+     */
+    val ownLook: Boolean = false,
+    /**
+     * The bind stance this preset's rig was authored in. Poses stay on the engine's shared
+     * definition; only a body whose mesh moved a pivot states its own.
+     */
+    val bindDefinition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
 ) {
     MALE_ATHLETIC(
         id = "male_athletic",
@@ -34,8 +61,37 @@ enum class CharacterPreset(
         bodyAssetPath = "characters/humanoid_female_athletic.glb",
         superficialAssetPath = "characters/muscles_sup_female.glb",
         deepAssetPath = "characters/muscles_deep_female.glb",
-        appearanceAssetPath = "characters/appearance_female_athletic.glb"
+        appearanceAssetPath = "characters/appearance_female_athletic.glb",
+        // Her humeral heads sit 21 mm inboard of the male's, so the bind and every muscle path have to
+        // be solved on her own frame rather than on the shared adult one.
+        bindDefinition = SkeletonDefinition.FEMALE
+    ),
+
+    /**
+     * The Shaolin monk: the athletic male surface the muscle atlas is calibrated against, dressed in
+     * a loose linen tunic, trousers and sash, with ten cloth bones after the rig's fifty-two so the
+     * hem and the sash ends can be sprung.
+     */
+    MONK(
+        id = "monk",
+        label = "monk",
+        bodyAssetPath = "characters/humanoid_monk.glb",
+        // Its own pair: the sections are clamped to the skin they are drawn on, and this body binds
+        // its arms in MPFB's A-pose where the athletic one hangs them.
+        superficialAssetPath = "characters/muscles_sup_monk.glb",
+        deepAssetPath = "characters/muscles_deep_monk.glb",
+        appearanceAssetPath = "characters/appearance_monk.glb",
+        clothBones = 10,
+        groundAnchored = true,
+        ownLook = true,
+        bindDefinition = SkeletonDefinition.MONK
     );
+
+    /** Every joint the asset carries: the 52 the pose drives, then the cloth and floor roots. */
+    val jointCount: Int get() = BASE_JOINTS + appendedBones
+
+    /** Bones past the shared rig: the cloth chains, then the stationary floor root when it has one. */
+    val appendedBones: Int get() = clothBones + if (groundAnchored) 1 else 0
 
     /** The GLB that skins [layer] for this preset: each partition is exported under the 255-bone limit. */
     fun muscleAssetPath(layer: MuscleLayer): String = when (layer) {
@@ -44,6 +100,9 @@ enum class CharacterPreset(
     }
 
     companion object {
+        /** The rig every preset shares; a preset's [jointCount] adds its own cloth bones to it. */
+        const val BASE_JOINTS = 52
+
         val DEFAULT: CharacterPreset = MALE_ATHLETIC
 
         fun byId(id: String): CharacterPreset = entries.firstOrNull { it.id == id } ?: DEFAULT

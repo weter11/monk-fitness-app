@@ -27,6 +27,39 @@ abstract class BaseSquatPose : BasePose() {
         )
     }
 
+    /** The pelvis, trunk and girdle of one height: the half of the pose the legs are solved against. */
+    private fun placeTorso(def: SkeletonDefinition, pelvisY: Float, pelvisX: Float, leanAngle: Float) {
+        pelvis!!.localPosition.set(pelvisX, pelvisY, 0f)
+        declarePelvisTilt(pelvis!!, jointsBuffer, axisZ, -leanAngle)
+        declareJointIntent(Joint.PELVIS, JointRotation(axisZ, -leanAngle))
+        chest!!.localPosition.set(0f, def.torsoLength, 0f)
+        buildGaze(neck!!, head!!, def.neckLength, Vector3(0f, 1f, 0f))
+        buildPelvis(pelvis!!, hipF!!, hipB!!, def.hipWidth)
+        shoulderA!!.localPosition.set(0f, 0f, -def.shoulderWidth)
+        shoulderP!!.localPosition.set(0f, 0f, def.shoulderWidth)
+        roots!!.forEach { it.updateWorldTransforms(zeroVector, identityRotation) }
+    }
+
+    /**
+     * The lowest pelvis the authored foot plants allow: each hip must stay at least the leg chain's
+     * minimum reach from the ankle it is trying to plant, and the hip sits straight above the pelvis
+     * (the hip offsets are lateral), so the constraint is solved for the pelvis's own height.
+     */
+    private fun plantedPelvisHeight(def: SkeletonDefinition, pelvisX: Float): Float {
+        val near = SkeletonMath.minReach(def.thighLength, def.shinLength, def.legIKConstraint)
+        var lowest = -Float.MAX_VALUE
+        for (side in 0..1) {
+            val target = if (side == 0) legTargetF else legTargetB
+            val hipZ = if (side == 0) -def.hipWidth else def.hipWidth
+            val dx = target.x - pelvisX
+            val dz = target.z - hipZ
+            val horizontal = sqrt(dx * dx + dz * dz)
+            val drop = if (near > horizontal) sqrt(near * near - horizontal * horizontal) else 0f
+            lowest = max(lowest, target.y + drop)
+        }
+        return lowest
+    }
+
     protected open fun fillLegTargets(
         def: SkeletonDefinition, pelvisY: Float, pelvisX: Float, leanAngle: Float, progress: Float,
         outF: Vector3, outB: Vector3
@@ -49,27 +82,37 @@ abstract class BaseSquatPose : BasePose() {
     protected open fun articulateExtras(def: SkeletonDefinition, progress: Float, leanAngle: Float, footLift: Float) {}
 
     /**
-     * Reach-band authoring for the family's DEFAULT geometry.
+     * Reach-band authoring for the family's planted feet.
      *
-     * The default hooks author their targets in the FLOOR frame, and two of them sit OUTSIDE their own
-     * chain's reachable annulus: the standing-phase ankle is a locked-out leg (`210.288` against the
-     * engine's `0.98` extension cap → `205.800`), and the counterbalance reach never leaves a
-     * `9.2 … 15.9` unit radius (the arm chain's `minReach = 40.134`). The solver answers by relocating
-     * the realized end-effector along the authored ray, so the published frame is the projection, not
-     * the authoring. These helpers project the authored target onto its own chain's annulus along its
-     * own ray — the family's reachable-by-construction convention — to the BOUNDARY (`margin = 0`),
-     * because each target *is* the intended end position and the solver's relocation was exactly that
-     * projection. Pose-side only: `maxIkClampAmount` stays live for any genuinely out-of-band target.
+     * The default hooks author the ankle in the FLOOR frame, and at the standing phase that target is
+     * a locked-out leg (`210.288` against the engine's `0.98` extension cap → `205.800`). A leg
+     * target is a FOOT PLANT, so it is corrected vertically only: the chain's own answer to an
+     * out-of-band target is to slide the end-effector along the ray, which for a planted foot means
+     * dragging it across the floor (measured `1.72 u` of lateral skate at the bottom of the air
+     * squat). Keeping `x`/`z` and moving the ankle in `y` alone preserves the contact. Pose-side
+     * only: `maxIkClampAmount` stays live for any genuinely out-of-band target.
      */
     protected fun projectLegTargetsToReach(def: SkeletonDefinition, outF: Vector3, outB: Vector3) {
-        SkeletonMath.clampTargetToReach(
-            hipF!!.worldPosition, outF, def.thighLength, def.shinLength, def.legIKConstraint,
-            outF, REACH_MARGIN
-        )
-        SkeletonMath.clampTargetToReach(
-            hipB!!.worldPosition, outB, def.thighLength, def.shinLength, def.legIKConstraint,
-            outB, REACH_MARGIN
-        )
+        projectOntoReachBand(hipF!!.worldPosition, outF, def.thighLength, def.shinLength, def.legIKConstraint)
+        projectOntoReachBand(hipB!!.worldPosition, outB, def.thighLength, def.shinLength, def.legIKConstraint)
+    }
+
+    /**
+     * Raises a target the chain is too short to reach; it never lowers one. A target closer than the
+     * folded chain's minimum reach is the PELVIS's constraint, answered by [plantedPelvisHeight] —
+     * pushing the ankle down to satisfy it is exactly the floor penetration this guards against.
+     */
+    private fun projectOntoReachBand(
+        root: Vector3, target: Vector3, upper: Float, lower: Float, constraint: IKConstraint
+    ) {
+        val far = SkeletonMath.maxReach(upper, lower, constraint) * (1f - REACH_MARGIN)
+        val dx = target.x - root.x
+        val dz = target.z - root.z
+        val horizontal = sqrt(dx * dx + dz * dz)
+        if (far <= horizontal) return
+        val deepest = sqrt(far * far - horizontal * horizontal)
+        val drop = root.y - target.y
+        if (drop > deepest) target.y = root.y - deepest
     }
 
     protected fun projectArmTargetsToReach(def: SkeletonDefinition, outA: Vector3, outP: Vector3) {
@@ -144,21 +187,23 @@ abstract class BaseSquatPose : BasePose() {
         // shape-driven root, so it opts into CUSTOM (the solver leaves the authored root untouched).
         declarePosture(jointsBuffer, PostureIntent.Kind.CUSTOM)
 
-        val (pelvisY, pelvisX, leanAngle) = computePelvis(context.progress, def)
-
-        pelvis!!.localPosition.set(pelvisX, pelvisY, 0f)
-        declarePelvisTilt(pelvis!!, jointsBuffer, axisZ, -leanAngle)
-        declareJointIntent(Joint.PELVIS, JointRotation(axisZ, -leanAngle))
-
-        chest!!.localPosition.set(0f, def.torsoLength, 0f)
-        buildGaze(neck!!, head!!, def.neckLength, Vector3(0f, 1f, 0f))
-        buildPelvis(pelvis!!, hipF!!, hipB!!, def.hipWidth)
-        shoulderA!!.localPosition.set(0f, 0f, -def.shoulderWidth)
-        shoulderP!!.localPosition.set(0f, 0f, def.shoulderWidth)
-
-        roots!!.forEach { it.updateWorldTransforms(zeroVector, identityRotation) }
+        val authored = computePelvis(context.progress, def)
+        val pelvisX = authored.second
+        val leanAngle = authored.third
+        var pelvisY = authored.first
+        placeTorso(def, pelvisY, pelvisX, leanAngle)
 
         fillLegTargets(def, pelvisY, pelvisX, leanAngle, context.progress, legTargetF, legTargetB)
+        // A planted foot is a closed-chain constraint: the descent stops where the leg can still reach
+        // it. Past that point the solver honors the target by relocating the ankle onto the chain's
+        // boundary — lifting it off the floor and swinging it outwards — which is the feet skating
+        // apart at the bottom of the squat. The pelvis is the half that gives.
+        val planted = plantedPelvisHeight(def, pelvisX)
+        if (planted > pelvisY) {
+            pelvisY = planted
+            placeTorso(def, pelvisY, pelvisX, leanAngle)
+            fillLegTargets(def, pelvisY, pelvisX, leanAngle, context.progress, legTargetF, legTargetB)
+        }
         val footLift = legTargetF.y - 25f // captured for articulateExtras (0 for grounded variants)
 
         bakeIkLimb(hipF!!.worldPosition, legTargetF, def.thighLength, def.shinLength, legPoleF, def.legIKConstraint, pelvis!!.worldRotation, kneeF!!, ankleF!!, legFBuffer)

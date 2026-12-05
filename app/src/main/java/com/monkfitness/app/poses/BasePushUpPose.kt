@@ -67,6 +67,31 @@ abstract class BasePushUpPose : BasePose() {
         declareJointIntent(Joint.CHEST, JointRotation(axisZ, trunkFrameRoll))
     }
 
+    /**
+     * The flat plank's trunk frame, carried by the PELVIS instead of the chest.
+     *
+     * An upright pelvis under a horizontal trunk is a 90-degree lumbopelvic angle. The range pass
+     * reads that as spinal flexion, clamps it on every frame, and carries the planted hands 0.41 m
+     * off the floor doing it. The pelvis is the joint that is actually laying the body down, so the
+     * frame belongs there; the chest keeps only the pitch it adds beyond the pelvis, which leaves its
+     * world frame — the frame every arm below is baked in — exactly where it was.
+     */
+    protected fun declareProneTrunkOnPelvis() {
+        val chestPitch = if (declineTrunkPitch != 0f) declineTrunkPitch else trunkFrameRoll
+        pelvis!!.localRotation.set(axisZ, trunkFrameRoll)
+        declareJointIntent(Joint.PELVIS, JointRotation(axisZ, trunkFrameRoll))
+        chest!!.localRotation.set(axisZ, chestPitch - trunkFrameRoll)
+        declareJointIntent(Joint.CHEST, JointRotation(axisZ, chestPitch - trunkFrameRoll))
+    }
+
+    /**
+     * Lays the trunk one torso length along the pelvis's own up axis: with the pelvis pitched by
+     * [trunkFrameRoll] that is the same world -X segment [buildTorso] authored in an upright frame.
+     */
+    protected fun buildProneTorso(def: SkeletonDefinition) {
+        chest!!.localPosition.set(0f, def.torsoLength, 0f)
+    }
+
     protected var roots: List<SkeletonNode>? = null
     protected var ankleF: SkeletonNode? = null; protected var kneeF: SkeletonNode? = null; protected var hipF: SkeletonNode? = null; protected var pelvis: SkeletonNode? = null; protected var chest: SkeletonNode? = null; protected var neck: SkeletonNode? = null; protected var head: SkeletonNode? = null
     protected var shoulderA: SkeletonNode? = null; protected var elbowA: SkeletonNode? = null; protected var handA: SkeletonNode? = null; protected var palmA: SkeletonNode? = null; protected var knucklesA: SkeletonNode? = null; protected var fingertipsA: SkeletonNode? = null
@@ -85,6 +110,10 @@ abstract class BasePushUpPose : BasePose() {
 
     // Head gaze direction for the prone push-up posture (read-only, shared across frames).
     protected val pushUpHeadDirection = Vector3(-1f, 0.2f, 0f).normalize()
+
+    /** The pitch the prone chest carries above the pelvis: the trunk roll, or a decline's own tilt. */
+    protected val proneChestPitch: Float
+        get() = if (declineTrunkPitch != 0f) declineTrunkPitch else trunkFrameRoll
 
     protected fun ensureHierarchy(def: SkeletonDefinition) {
         if (roots != null) return
@@ -182,7 +211,7 @@ abstract class BasePushUpPose : BasePose() {
             kneeF!!.localRotation.set(axisZ, -theta)
             hipF!!.localPosition.set(-def.thighLength, 0f, 0f)
             pelvis!!.localPosition.set(0f, 0f, def.hipWidth)
-            buildTorso(pelvis!!, chest!!, def.torsoLength)
+            buildProneTorso(def)
 
             // 3. Knee-pivot descent: the trunk flexes at the hip with progress, so the shoulders descend
             // toward the hands and the arm IK bends the elbows — the BPS §9 rep. The flexion is authored on
@@ -196,8 +225,10 @@ abstract class BasePushUpPose : BasePose() {
             // solver's declared knee→hip and ankle→knee deltas traversed down the other leg (bone-exact), so
             // the mirror knee lands on the same support surface and both feet stay floor-aligned.
             hipB!!.localPosition.set(0f, 0f, def.hipWidth)
-            hipB!!.localRotation.set(axisZ, theta - hipFlexion)
-            declareJointIntent(Joint.HIP_B, JointRotation(axisZ, theta - hipFlexion))
+            // The mirror leg cancels the pelvis's trunk roll so the planted back leg does not turn.
+            val hipBCancel = theta - hipFlexion - trunkFrameRoll
+            hipB!!.localRotation.set(axisZ, hipBCancel)
+            declareJointIntent(Joint.HIP_B, JointRotation(axisZ, hipBCancel))
             kneeB!!.localPosition.set(
                 solverGeometry.kneeX - PushUpPlank.PELVIS_ANCHOR_X,
                 solverGeometry.kneeHeight - solverGeometry.pelvisHeight,
@@ -238,19 +269,17 @@ abstract class BasePushUpPose : BasePose() {
             kneeF!!.localPosition.set(uxF * def.shinLength, uyF * def.shinLength, 0f)
             hipF!!.localPosition.set(uxF * def.thighLength, uyF * def.thighLength, 0f)
             pelvis!!.localPosition.set(0f, 0f, def.hipWidth)
-            buildTorso(pelvis!!, chest!!, def.torsoLength)
+            buildProneTorso(def)
 
-            // Decline tilt: slope the plank by pitching the chest (the pelvis is left untouched so the
-            // planted legs stay on the box; the IK below re-solves the hands to the floor, preserving both
-            // contacts).
-            if (declineTrunkPitch != 0f) {
-                chest!!.localRotation.set(axisZ, declineTrunkPitch)
-                declareJointIntent(Joint.CHEST, JointRotation(axisZ, declineTrunkPitch))
-            }
+            // A decline's trunk slope is part of the frame declaration below (the chest keeps the
+            // pitch it adds beyond the pelvis), so the planted legs and the hands are both preserved:
+            // only the chest's world orientation is stated, never the contacts.
 
             // Back leg mirrors the slope but is rooted at the raised hip: hip (root) -> knee (thigh)
             // -> ankle (shin), each segment along the hip->ankle unit direction down to the floor.
             hipB!!.localPosition.set(0f, 0f, def.hipWidth)
+            // The pelvis carries the trunk roll; the mirror leg cancels it to keep its world frame.
+            hipB!!.localRotation.set(axisZ, -trunkFrameRoll)
             val riseB = bodyH - ankleHeightVal
             val runB = sqrt(max(legTargetLen * legTargetLen - riseB * riseB, 1f))
             val lenB = sqrt(runB * runB + riseB * riseB)
@@ -268,7 +297,7 @@ abstract class BasePushUpPose : BasePose() {
         // the fallback's write survived in the reused node buffer and was read back as authored intent, so
         // the fallback early-returned — steady-state correctness was a property of cross-build buffer reuse,
         // not of the frame.
-        declareFlatPlankTrunkFrame()
+        declareProneTrunkOnPelvis()
 
         // The girdle's own share of the press, authored before the FK pass so the arm IK below reads
         // the glenoid the scapula actually places. Protraction at lockout is what holds the top of a
@@ -287,7 +316,14 @@ abstract class BasePushUpPose : BasePose() {
             0f, clavicularProtraction, 0f, clavicleA!!.localRotation, clavicleP!!.localRotation
         )
 
-        buildGaze(neck!!, head!!, def.neckLength, pushUpHeadDirection)
+        // The head target is written into the neck's parent (chest) frame, not world space, so a pose
+        // whose chest is pitched must state its gaze in that frame. Authored in world it came out
+        // 79 degrees below the trunk — a chin-to-chest droop the range pass read as 78.7 degrees of
+        // chest flexion against a 40-degree cap, and then corrected by dragging the planted hands off
+        // the floor.
+        val headDirection = Vector3().set(pushUpHeadDirection)
+        SkeletonMath.rotAround(headDirection, axisZ, -proneChestPitch, headDirection)
+        buildGaze(neck!!, head!!, def.neckLength, headDirection)
 
         // Seat the shoulder girdle on the chest (this places shoulderA/P at the girdle's ±shoulderWidth,
         // rotated by whatever scapular/clavicular articulation the frame authored). Required before the
@@ -333,10 +369,10 @@ abstract class BasePushUpPose : BasePose() {
         // a contact-bearing bake) because the push-up authors its plank by FK and bakes the arms without a
         // ContactConstraint.
 
-        // Heading (exercise intent): the forward direction in root-relative space; the Finalizer transforms
-        // it to world space using the pelvis rotation and projects it onto the support plane. BODY_FORWARD
-        // = -X in the pelvis frame (the skeleton faces -X).
-        val bodyForward = Vector3(-1f, 0f, 0f)
+        // Heading (exercise intent), authored in the pelvis's own frame: the Finalizer rotates it by the
+        // pelvis rotation and lays it into the support plane. The pelvis carries the trunk roll, so the
+        // body's world forward (-X) is its +Y — authoring -X here would point the palms at the feet.
+        val bodyForward = Vector3(0f, 1f, 0f)
         setHeading(Extremity.HAND_A, bodyForward)
         setHeading(Extremity.HAND_P, bodyForward)
 

@@ -229,9 +229,18 @@ class HelperBindTest {
     @Test
     fun everyMuscleAssetKeepsTheBodyRigAsItsJointPrefix() {
         // The host passes the body's own skinning buffer into the layer's palette, so the first joints
-        // must be the rig's, matrix for matrix: any edit there would move the whole body.
+        // must be the rig's, matrix for matrix: any edit there would move the whole body. A preset
+        // that reuses another preset's muscle files did not export them — the prefix is the exporting
+        // body's, and the runtime still uploads whichever body is drawn.
         for (layer in layers) {
-            val body = layer.body
+            val owner = CharacterPreset.entries.first {
+                it.muscleAssetPath(layer.layer) == layer.preset.muscleAssetPath(layer.layer)
+            }
+            val body = if (owner === layer.preset) {
+                layer.body
+            } else {
+                GltfRig.parse(File("src/main/assets/${owner.bodyAssetPath}").readBytes())
+            }
             assertTrue(
                 "${layer.name} prefixes the rig's ${body.jointNodes.size} joints",
                 body.jointNodes.size >= layer.binds.skinJoints
@@ -620,10 +629,10 @@ class HelperBindTest {
      */
     @Test
     fun theSurfaceStaysWithinTheHelperChordBudget() {
-        val frame = restFrame()
         var worst = 0.0
         var worstWhere = ""
         for (layer in layers) {
+            val frame = restFrame(layer.preset)
             val binds = layer.binds
             for (primitive in layer.asset.primitives) {
                 val side = MuscleSide.entries.first { primitive.name.endsWith("_${it.name}") }
@@ -673,8 +682,8 @@ class HelperBindTest {
      */
     @Test
     fun everyMuscleVertexStaysShortOfTheSkin() {
-        val frame = restFrame()
         for (layer in layers) {
+            val frame = restFrame(layer.preset)
             val skin = layer.skin
             var vertices = 0
             var beyond = 0
@@ -1133,6 +1142,23 @@ class HelperBindTest {
         val solver = AnatomySolver(definition, skeleton, scale.toDouble(), restPose)
         val frame = AnatomyFrame.of(definition)
         return solver.solve(restPose, frame)
+    }
+
+    /**
+     * The rest frame a preset's pair was sculpted on: the same atlas, solved on the stance that
+     * body binds in. The monk's arms stand 41 degrees abducted, so its sections cannot be measured
+     * against the arms-down frame the shared manifest describes.
+     */
+    private fun restFrame(preset: CharacterPreset): AnatomyFrame {
+        val bind = preset.bindDefinition
+        val pose = AnatomyPoseFixture.bindPose(bind)
+        val solver = AnatomySolver(definition, bind, X1Bind.unitsPerMetre(bind).toDouble(), pose)
+        val frame = AnatomyFrame.of(definition)
+        return try {
+            solver.solve(pose, frame)
+        } finally {
+            solver.close()
+        }
     }
 
     private fun slotOf(frame: AnatomyFrame, helper: JSONObject): Int {

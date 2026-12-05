@@ -20,10 +20,15 @@ class MuscleMeshReproductionTest {
         val definition = AnatomyDefinitionLoader.load(File(MuscleExportFixture.ANATOMY).readText())
         val atlas = HelperBindSet.read(File(MuscleExportFixture.MANIFEST).readText())
 
-        for (preset in CharacterPreset.entries) {
+        // One export per distinct asset pair: a preset that reuses another's muscle files did not
+        // write them, so the bytes are reproduced once from the body that did.
+        val exporters = CharacterPreset.entries.distinctBy { preset ->
+            preset.muscleAssetPath(MuscleLayer.SUPERFICIAL) to preset.muscleAssetPath(MuscleLayer.DEEP)
+        }
+        for (preset in exporters) {
             val rig = File(MuscleExportFixture.bodyPath(preset))
             assertTrue("generated rig missing: ${rig.absolutePath}", rig.isFile)
-            val input = MuscleMeshBuild.Input.of(definition, atlas, rig.readBytes())
+            val input = MuscleMeshBuild.Input.of(definition, atlas, rig.readBytes(), preset.bindDefinition)
             for (layer in MuscleExportFixture.LAYERS) {
                 val built = MuscleMeshBuild.build(input, layer)
                 val shipped = File(MuscleExportFixture.assetPath(layer, preset)).readBytes()

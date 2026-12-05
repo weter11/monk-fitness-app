@@ -24,11 +24,11 @@ import org.junit.Test
  * correctness was a property of cross-build buffer reuse, not of the frame.
  *
  * The fix (production side): the trunk frame is POSE-owned intent, so the affected families declare it
- * through the single existing path (the chest node write plus its joint carrier — the form every other
- * authored articulation uses): `BasePushUpPose.declareFlatPlankTrunkFrame` (both pivot branches +
- * `PikePushUpPose`, which authors its own `onBuild`) and `IsometricSidePlankPose`. The Finalizer's
- * fallback is untouched; its trigger condition (an identity chest) is simply no longer met for these
- * poses.
+ * through the single existing path (a joint write plus its carrier — the form every other authored
+ * articulation uses): `BasePushUpPose.declareProneTrunkOnPelvis` (both pivot branches, to the PELVIS,
+ * which is the joint a prone body is actually laid down at) and `IsometricSidePlankPose` (to the
+ * chest). The Finalizer's fallback is untouched, and where a plank's chest is left upright the frame
+ * it derives from the trunk is the one build authored — asserted here, not assumed.
  *
  * What these tests prove: the trunk frame is authoritative BEFORE the limb realization (asserted on a
  * bare `build()`, bit-equal to the frame the cold and the settled published frames carry, i.e. the
@@ -97,6 +97,9 @@ class ColdFrameLimbRealizationTest {
     private fun chestNode(pose: SkeletonPose): SkeletonNode? =
         pose.roots.firstOrNull()?.let { node(it, Joint.CHEST) }
 
+    private fun pelvisNode(pose: SkeletonPose): SkeletonNode? =
+        pose.roots.firstOrNull()?.let { node(it, Joint.PELVIS) }
+
     /** Snapshot BY VALUE: `produceFrame` publishes a reused buffer and the node tree is reused too. */
     private fun snapshot(pose: SkeletonPose): Frame {
         val m = HashMap<Joint, Vector3>()
@@ -151,14 +154,21 @@ class ColdFrameLimbRealizationTest {
             assertNotNull("$name: build() must publish a CHEST node", chest)
             // Copied out of the node: the node tree is reused across builds.
             val authored = JointRotation().also { it.copyFrom(chest!!.localRotation) }
+            val pelvis = pelvisNode(built)
+            assertNotNull("$name: build() must publish a PELVIS node", pelvis)
+            val trunk = JointRotation().also { it.copyFrom(pelvis!!.localRotation) }
 
-            // (a) The frame is authored before the limb realization: non-identity at build time, i.e.
-            // the fallback's trigger condition (`chest.localRotation.angle == 0`) is no longer met.
+            // (a) The trunk's frame is authored before the limb realization. A prone plank lays the
+            // trunk down AT THE PELVIS and leaves the chest to add only its own thoracic share, so the
+            // frame may be carried by either joint; what the fallback must never see is both of them
+            // upright, which is exactly the pre-fix B-8 state in which `reconstructChestFrame`
+            // supplies the frame AFTER limb realization.
             assertTrue(
-                "$name: the trunk frame must be declared during build (angle=${f(authored.angle)}); " +
-                    "an identity chest here is exactly the pre-fix B-8 state in which the Phase-3 " +
-                    "fallback `reconstructChestFrame` supplies the frame AFTER limb realization",
-                abs(authored.angle) > 1.0f
+                "$name: the trunk frame must be declared during build (chest=${f(authored.angle)}, " +
+                    "pelvis=${f(trunk.angle)}); two upright joints here are exactly the pre-fix B-8 " +
+                    "state in which the Phase-3 fallback `reconstructChestFrame` supplies the frame " +
+                    "AFTER limb realization",
+                abs(authored.angle) > 1.0f || abs(trunk.angle) > 1.0f
             )
 
             // (b) The declaration runs through the SINGLE existing path: the chest joint carrier.

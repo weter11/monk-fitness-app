@@ -430,6 +430,6 @@ class M8M9M10SupportDeclarationTest {
          * from a whole-corpus dump diffed against a pristine `origin/main` worktree, never by pasting the
          * new number in.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 2591671124285107054L
+        const val UNAFFECTED_CORPUS_DIGEST = -6521958744313584563L
     }
 }

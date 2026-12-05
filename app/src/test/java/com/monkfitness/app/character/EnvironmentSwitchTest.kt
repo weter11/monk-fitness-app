@@ -43,14 +43,15 @@ class EnvironmentSwitchTest {
         val recorder = Recorder()
         val switch = EnvironmentSwitch(recorder)
 
-        assertTrue(switch.apply(CharacterEnvironment.OUTDOOR_TERRACE))
+        // The default is already drawn, so the steady-frame case needs a location the session is not in.
+        assertTrue(switch.apply(CharacterEnvironment.STUDIO))
         repeat(120) {
-            assertFalse("frame $it re-applied the location it already drew", switch.apply(CharacterEnvironment.OUTDOOR_TERRACE))
+            assertFalse("frame $it re-applied the location it already drew", switch.apply(CharacterEnvironment.STUDIO))
         }
 
         assertEquals("one transition for 120 frames", 1, switch.transitions)
         assertEquals("one write for 120 frames", 1, switch.writes)
-        assertEquals(listOf(CharacterEnvironment.OUTDOOR_TERRACE), recorder.applied)
+        assertEquals(listOf(CharacterEnvironment.STUDIO), recorder.applied)
     }
 
     @Test
@@ -76,30 +77,29 @@ class EnvironmentSwitchTest {
         val recorder = Recorder(accepts = { it == CharacterEnvironment.DEFAULT })
         val switch = EnvironmentSwitch(recorder)
 
-        assertFalse(switch.apply(CharacterEnvironment.OUTDOOR_TERRACE))
-        repeat(120) { switch.apply(CharacterEnvironment.OUTDOOR_TERRACE) }
+        assertFalse(switch.apply(CharacterEnvironment.STUDIO))
+        repeat(120) { switch.apply(CharacterEnvironment.STUDIO) }
 
         assertEquals("a refused location must not be retried every frame", 1, recorder.attempts)
         assertEquals("the transition still happened", 1, switch.transitions)
         assertEquals(0, switch.writes)
-        assertTrue("the refusal is named for the readout", switch.refused.contains("terrace"))
+        assertTrue("the refusal is named for the readout", switch.refused.contains("studio"))
     }
 
     @Test
-    fun theFirstLocationIsAnEnclosedRoomAndNotTheClearColour() {
-        // A backdrop the eye cannot locate is the same as no backdrop: the default has to put a
-        // ceiling over the figure, because a body against the renderer's clear colour reads as grey.
-        val mesh = EnvironmentGeometry.build(CharacterEnvironment.DEFAULT)
-        val lid = mesh.parts.firstOrNull { part ->
-            part.minY >= 4f && (0 until part.normals.size step 3).all { part.normals[it + 1] < 0f }
-        }
-        assertTrue(
-            "the default location has no ceiling: ${mesh.parts.map { it.name }}",
-            lid != null
-        )
-        assertTrue(
-            "the default location's ceiling is above the corridor the figure moves in",
-            lid!!.minY > 2.4f
-        )
+    fun theFirstLocationIsTheMonasteryTerraceAndNotTheClearColour() {
+        // A backdrop the eye cannot locate is the same as no backdrop. The default is the terrace:
+        // a painted skybox behind generated hills, so the first frame is a place, not grey — and it
+        // draws no ceiling, because an outdoor deck has none.
+        val environment = CharacterEnvironment.DEFAULT
+        assertEquals("terrace", environment.id)
+        assertEquals(ShaolinTerracePanorama.ID, environment.panorama)
+
+        val mesh = EnvironmentGeometry.build(environment)
+        val names = mesh.parts.map { it.name }
+        assertTrue("the default location has no hills: $names", names.contains("Hills"))
+        assertTrue("the default location has no sky: $names", names.contains("Sky"))
+        assertTrue("the default location has no deck: $names", names.contains("Deck"))
+        assertFalse("an outdoor terrace must not draw a ceiling: $names", names.contains("Ceiling"))
     }
 }

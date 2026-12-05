@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -53,8 +54,12 @@ class BiomechanicsStageTest {
         val rom = RomProfile.forPreset(preset)
         val capsules = BodyCapsuleSet.forPreset(preset)
         val solver = BiomechanicsSolver(rig, rom, capsules, floorY = 0f)
-        val solvedRetarget = PoseRetargeter(rig, MonkJointResolver.resolve(rig), BoneMap.basis, DEF, solver)
-        val rawRetarget = PoseRetargeter(rig, MonkJointResolver.resolve(rig), BoneMap.basis, DEF, null)
+        // The poses stay on the shared definition, but the bind the bones are aimed from is the one
+        // the body was authored in: the runtime reads `preset.bindDefinition` here, and a preset whose
+        // mesh binds in its own stance would otherwise be swept against a stance it does not have.
+        val bind = preset.bindDefinition
+        val solvedRetarget = PoseRetargeter(rig, MonkJointResolver.resolve(rig), BoneMap.basis, bind, solver)
+        val rawRetarget = PoseRetargeter(rig, MonkJointResolver.resolve(rig), BoneMap.basis, bind, null)
         val frames = ArrayList<Frame>(2048)
         val solved = ArrayList<FloatArray>(2048)
         val solvedPositions = ArrayList<Array<FloatArray>>(2048)
@@ -112,9 +117,14 @@ class BiomechanicsStageTest {
                     }
                     if (limit.hinge) {
                         val plane = solver.hingePlaneDeviationDegrees(bone, sweep.solved[index], sweep.solvedPositions[index])
-                        if (!plane.isNaN() && plane > limit.planeSlackDegrees + PLANE_TOLERANCE_DEG) {
+                        // The allowance is the one the pass enforces: a stance that already leaves the
+                        // plane by θ spends it, so the corpus is judged against the hinge it has.
+                        val slack = solver.hingePlaneSlackDegrees(
+                            bone, sweep.solved[index], sweep.solvedPositions[index]
+                        )
+                        if (!plane.isNaN() && plane > slack + PLANE_TOLERANCE_DEG) {
                             violations += "${sweep.preset.id} ${sweep.frames[index].id}@${sweep.frames[index].progress} " +
-                                "$bone ${plane}deg out of its hinge plane"
+                                "$bone ${plane}deg out of its hinge plane, slack $slack"
                         }
                     }
                     if (angle > limit.maxAngleDegrees * 0.98f) frameClamped = true
@@ -126,6 +136,67 @@ class BiomechanicsStageTest {
         assertTrue("joints outside their range:\n" + violations.take(20).joinToString("\n"), violations.isEmpty())
         assertTrue("anti-vacuity: the sweep covers every exercise on both sides (measured $frames frames)", frames >= 3000)
         assertTrue("anti-vacuity: some frames must sit near a limit, or the range was never reached ($clamped)", clamped > 0)
+    }
+
+    /**
+     * The oracle, re-derived from the frame the skin was drawn from: on a limb whose two bones share
+     * an axis at rest the joint angle *is* the angle between the drawn segments. The pass used to
+     * measure a vector that was neither bone — 90 degrees at rest on every elbow and knee — which is
+     * why the range gate could read green over a folded joint.
+     */
+    @Test
+    fun theMeasuredAngleIsTheAngleTheDrawnBonesMake() {
+        val limbs = listOf(
+            Triple("LeftArm", "LeftForeArm", "LeftHand"),
+            Triple("RightArm", "RightForeArm", "RightHand"),
+            Triple("LeftUpLeg", "LeftLeg", "LeftFoot"),
+            Triple("RightUpLeg", "RightLeg", "RightFoot")
+        )
+        var worst = 0f
+        var worstWhere = ""
+        var frames = 0
+        for (sweep in SWEEPS) {
+            val solver = BiomechanicsSolver(sweep.rig, sweep.rom, sweep.capsules, floorY = 0f)
+            val nodes = limbs.map {
+                intArrayOf(
+                    sweep.rig.nodeByName(it.first)!!,
+                    sweep.rig.nodeByName(it.second)!!,
+                    sweep.rig.nodeByName(it.third)!!
+                )
+            }
+            val names = limbs.map { it.second }
+            for (index in sweep.frames.indices) {
+                frames++
+                val positions = sweep.solvedPositions[index]
+                for (limb in nodes.indices) {
+                    val joints = nodes[limb]
+                    val drawn = segmentAngle(positions[joints[0]], positions[joints[1]], positions[joints[2]])
+                    val measured = solver.jointAngleDegrees(names[limb], sweep.solved[index], positions)
+                    val error = abs(measured - drawn)
+                    if (error > worst) {
+                        worst = error
+                        worstWhere = "${sweep.preset.id} ${sweep.frames[index].id}@${sweep.frames[index].progress} " +
+                            "${names[limb]} measured ${"%.2f".format(measured)} deg, drawn ${"%.2f".format(drawn)} deg"
+                    }
+                }
+            }
+        }
+        println("AUDIT angle oracle: $frames frames x ${limbs.size} limbs, worst disagreement ${"%.4f".format(worst)} deg")
+        assertTrue(
+            "the measured joint angle must be the angle the bones were drawn at, worst at $worstWhere",
+            worst < 0.05f
+        )
+    }
+
+    /** Angle between the segments `a→b` and `b→c`, in degrees, from world positions alone. */
+    private fun segmentAngle(a: FloatArray, b: FloatArray, c: FloatArray): Float {
+        val ux = b[0] - a[0]; val uy = b[1] - a[1]; val uz = b[2] - a[2]
+        val vx = c[0] - b[0]; val vy = c[1] - b[1]; val vz = c[2] - b[2]
+        val cx = uy * vz - uz * vy
+        val cy = uz * vx - ux * vz
+        val cz = ux * vy - uy * vx
+        val dot = ux * vx + uy * vy + uz * vz
+        return Math.toDegrees(kotlin.math.atan2(sqrt(cx * cx + cy * cy + cz * cz), dot).toDouble()).toFloat()
     }
 
     /** The same measurement without the pass: the corpus does leave joints outside their range. */

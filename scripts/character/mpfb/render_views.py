@@ -19,6 +19,7 @@ ap.add_argument("--tag", default="view")
 ap.add_argument("--views", default="front,side,back,head,torso,hands")
 ap.add_argument("--samples", type=int, default=24)
 ap.add_argument("--res", default="420x700")
+ap.add_argument("--materials", choices=["preview", "native"], default="preview")
 a = ap.parse_args(argv)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -41,7 +42,7 @@ scene = bpy.context.scene
 scene.render.engine = "CYCLES"
 scene.cycles.device = "CPU"
 scene.cycles.samples = a.samples
-scene.cycles.use_denoising = False
+scene.cycles.use_denoising = False  # this Blender build has no OpenImageDenoise
 scene.render.film_transparent = False
 scene.render.resolution_x, scene.render.resolution_y = (int(v) for v in a.res.split("x"))
 world = bpy.data.worlds.new("W")
@@ -51,7 +52,7 @@ world.node_tree.nodes["Background"].inputs[1].default_value = 0.35
 scene.world = world
 
 for o in meshes:
-    if o.name.startswith("Ground"):
+    if o.name.startswith("Ground") or a.materials == "native":
         continue
     mat = bpy.data.materials.new("Preview_" + o.name)
     mat.use_nodes = True

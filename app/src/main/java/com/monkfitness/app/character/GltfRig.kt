@@ -193,7 +193,7 @@ class GltfRig(
                             val pos = prim.getJSONObject("attributes").getInt("POSITION")
                             accessors.getJSONObject(pos).getInt("count") / 3
                         }
-                        morphs += prim.optJSONArray("targets")?.length() ?: 0
+                        morphs = maxOf(morphs, prim.optJSONArray("targets")?.length() ?: 0)
                         influences = maxOf(influences, maxInfluences(g, bin, prim))
                         val declared = meshes.getJSONObject(m).optJSONObject("extras")
                             ?.optJSONArray("targetNames")

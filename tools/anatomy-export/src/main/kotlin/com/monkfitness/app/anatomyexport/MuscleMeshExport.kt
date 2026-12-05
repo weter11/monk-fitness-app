@@ -35,7 +35,12 @@ object MuscleMeshExport {
         var written = 0
         for (preset in CharacterPreset.entries) {
             val bodyFile = File(root, "app/src/main/assets/${preset.bodyAssetPath}")
-            val input = MuscleMeshBuild.Input.of(definition, atlas, bodyFile.readBytes())
+            // The paths must be solved on the stance the body binds in: the monk's arms stand 41.1
+            // degrees abducted, so solving them on the shared arms-down definition would sculpt every
+            // arm section beside the arm it is meant to cover.
+            val input = MuscleMeshBuild.Input.of(
+                definition, atlas, bodyFile.readBytes(), preset.bindDefinition
+            )
             for (layer in MuscleLayer.entries) {
                 val bytes = MuscleMeshBuild.build(input, layer)
                 val outFile = File(root, "app/src/main/assets/${preset.muscleAssetPath(layer)}")

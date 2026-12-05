@@ -33,7 +33,7 @@ class PresetRigTest {
             val body = rig(preset.bodyAssetPath)
             val report = RigAssetValidator.audit(body)
             assertTrue("${preset.id} rig contract failures: ${report.summary()}", report.ok)
-            assertEquals("${preset.id} joint count", 52, report.jointCount)
+            assertEquals("${preset.id} joint count", preset.jointCount, report.jointCount)
             assertEquals("${preset.id} visual-only bones", BoneMap.VISUAL_ONLY.toSet(), report.visualOnly.toSet())
             assertTrue(
                 "${preset.id} must not be the baseline under a new name",
@@ -56,12 +56,18 @@ class PresetRigTest {
                 baseNames,
                 names.take(baseNames.size)
             )
+            // Every preset shares the 52 rig joints exactly; a preset with cloth appends bones of its
+            // own after them, which the muscle palette's 34-joint prefix and the wardrobe never see.
             assertEquals(
-                "${preset.id} appends the same articulated digits",
+                "${preset.id} appends past the shared rig",
                 rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).jointNodes
-                    .map { rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).nodes[it].name }
-                    .drop(baseNames.size),
-                names.drop(baseNames.size)
+                    .map { rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).nodes[it].name },
+                names.take(CharacterPreset.BASE_JOINTS)
+            )
+            assertEquals(
+                "${preset.id} declares the cloth bones it owns",
+                preset.appendedBones,
+                names.size - CharacterPreset.BASE_JOINTS
             )
         }
     }
@@ -73,9 +79,28 @@ class PresetRigTest {
         for (preset in CharacterPreset.entries) {
             val body = rig(preset.bodyAssetPath)
             val world = body.restWorldTransforms()
+            // A preset that authors a bone its surface was built around may move it; everything the
+            // asset does not author must still be the baseline's byte for byte.
+            val moved = movedPivots(preset)
+            val carriedNames = if (moved.isEmpty()) emptySet() else carried(body, moved)
+            if (moved.isNotEmpty()) {
+                // An exemption that hides nothing is a stale claim: each authored bone must differ.
+                val names = body.jointNodes.map { body.nodes[it].name }
+                for (name in moved) {
+                    val index = names.indexOf(name)
+                    assertTrue("${preset.id} authors $name, but the bone is missing", index >= 0)
+                    val actual = world[body.jointNodes[index]]
+                    val expected = baseWorld[base.jointNodes[index]]
+                    assertTrue(
+                        "${preset.id} $name is exempt from the shared rig but did not move",
+                        (0 until 16).any { abs(expected[it] - actual[it]) > 1e-4f }
+                    )
+                }
+            }
             // The baseline predates the articulated digits, so only the shared prefix is comparable.
             for (index in 0 until minOf(base.jointNodes.size, body.jointNodes.size)) {
                 val name = body.nodes[body.jointNodes[index]].name
+                if (name in moved || name in carriedNames) continue
                 val expected = baseWorld[base.jointNodes[index]]
                 val actual = world[body.jointNodes[index]]
                 for (entry in 0 until 16) {
@@ -96,6 +121,51 @@ class PresetRigTest {
                 }
             }
         }
+    }
+
+    /**
+     * Bones the monk's asset authors rather than inherits, within the shared 34-bone prefix: the
+     * neck/head chain its own bind moves (the pivot is at the skull's base, not the brow) and each
+     * arm's chain from the elbow down, which hangs in MPFB's own A-pose instead of straight down.
+     * Everything else in the prefix stays the baseline's byte for byte, and each name here must
+     * actually differ. The digits past the prefix are appended and the baseline has no row to
+     * compare them with.
+     */
+    private val MONK_AUTHORED = setOf(
+        "Neck", "Head", "HeadTop_End",
+        "LeftForeArm", "LeftHand", "LeftHandThumb", "LeftHandIndex", "LeftHandMiddle",
+        "LeftHandRing", "LeftHandPinky",
+        "RightForeArm", "RightHand", "RightHandThumb", "RightHandIndex", "RightHandMiddle",
+        "RightHandRing", "RightHandPinky"
+    )
+
+    /**
+     * The female asset authors the humeral head itself — that is the one joint that makes her read as
+     * her own frame rather than a narrow male — and the elbow, hand and digits hang off it, so they
+     * carry its offset without stating one of their own.
+     */
+    private val FEMALE_AUTHORED = setOf("LeftArm", "RightArm")
+
+    private fun movedPivots(preset: CharacterPreset): Set<String> = when (preset) {
+        CharacterPreset.MONK -> MONK_AUTHORED
+        CharacterPreset.FEMALE_ATHLETIC -> FEMALE_AUTHORED
+        else -> emptySet()
+    }
+
+    /** A joint whose nearest authored ancestor moved with it: it states no offset of its own. */
+    private fun carried(body: GltfRig, authored: Set<String>): Set<String> {
+        val out = HashSet<String>()
+        for (index in body.jointNodes) {
+            var parent = body.nodes[index].parent
+            while (parent >= 0) {
+                if (body.nodes[parent].name in authored) {
+                    out += body.nodes[index].name
+                    break
+                }
+                parent = body.nodes[parent].parent
+            }
+        }
+        return out
     }
 
     @Test

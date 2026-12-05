@@ -12,7 +12,9 @@ import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
+import com.google.android.filament.Skybox
 import com.google.android.filament.SurfaceOrientation
+import com.google.android.filament.Texture
 import com.google.android.filament.VertexBuffer
 import com.google.android.filament.gltfio.MaterialProvider
 import com.google.android.filament.gltfio.UbershaderProvider
@@ -54,7 +56,12 @@ internal class EnvironmentStage(
         val environment: CharacterEnvironment,
         val parts: List<BuiltPart>,
         val indirect: IndirectLight,
-        val clear: Renderer.ClearOptions
+        val clear: Renderer.ClearOptions,
+        /** The procedural backdrop, when this location paints one; a texture, never a renderable. */
+        val skybox: Skybox? = null,
+        val skyTexture: Texture? = null,
+        /** Kept alive until teardown: the driver reads the face bytes asynchronously. */
+        val skyUploads: List<ByteBuffer> = emptyList()
     )
 
     /** The ambient illuminance the scene is being lit at, in lux; a readout, never a decision. */
@@ -96,6 +103,13 @@ internal class EnvironmentStage(
 
     val vertices: Int get() = built[environment]?.parts?.sumOf { it.vertexBuffer.vertexCount } ?: 0
 
+    /** Whether the current location paints a procedural skybox; a readout, not a scene count. */
+    val hasSkybox: Boolean get() = built[environment]?.skybox != null
+
+    /** Why the panorama could not be uploaded, or null when it drew. */
+    var skyboxFailure: String? = null
+        private set
+
     /**
      * Builds the three directional lights and puts the default location's mood on them. Called from
      * the session's scene setup, before any asset exists: the lights are not the environment's asset.
@@ -122,11 +136,18 @@ internal class EnvironmentStage(
 
     private fun createLight(castShadows: Boolean): Int {
         val entity = EntityManager.get().create()
+        // A 2048 map over a single figure is what makes a chin cast onto a neck instead of a soft
+        // smear: the default 1024 spends most of its texels on the empty room the light spans.
+        val shadows = LightManager.ShadowOptions().apply {
+            mapSize = SHADOW_MAP_SIZE
+            stable = true
+        }
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1f, 1f, 1f)
             .intensity(1f)
             .direction(0f, -1f, 0f)
             .castShadows(castShadows)
+            .shadowOptions(shadows)
             .build(engine, entity)
         scene.addEntity(entity)
         return entity
@@ -185,7 +206,54 @@ internal class EnvironmentStage(
             clear = true
             discard = false
         }
-        return Built(environment, parts, indirect, clear)
+        val sky = environment.panorama?.let { ShaolinTerracePanorama.forId(it) }
+        val (skybox, skyTexture, skyUploads) = if (sky != null) {
+            buildSkybox(sky) ?: Triple<Skybox?, Texture?, List<ByteBuffer>>(null, null, emptyList())
+        } else {
+            Triple<Skybox?, Texture?, List<ByteBuffer>>(null, null, emptyList())
+        }
+        return Built(environment, parts, indirect, clear, skybox, skyTexture, skyUploads)
+    }
+
+    /**
+     * Uploads the panorama as one cubemap and binds it as the scene's skybox. A failure here is a
+     * fallback, never a reason to lose the room's lights: the clear colour still paints the backdrop.
+     */
+    private fun buildSkybox(panorama: ShaolinTerracePanorama): Triple<Skybox?, Texture?, List<ByteBuffer>>? {
+        var texture: Texture? = null
+        val uploads = ArrayList<ByteBuffer>(6)
+        try {
+            val built = Texture.Builder()
+                .width(panorama.size)
+                .height(panorama.size)
+                .levels(1)
+                .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
+                .format(Texture.InternalFormat.SRGB8_A8)
+                .build(engine)
+            texture = built
+            val faces = panorama.srgbBytes()
+            for (face in faces.indices) {
+                val upload = direct(faces[face])
+                uploads += upload
+                val descriptor = Texture.PixelBufferDescriptor(
+                    upload, Texture.Format.RGBA, Texture.Type.UBYTE,
+                    1, 0, 0, panorama.size, null, null
+                )
+                // Cubemaps are a 2D array of six layers: `zoffset` selects the face, depth is one.
+                built.setImage(engine, 0, 0, 0, face, panorama.size, panorama.size, 1, descriptor)
+            }
+            val skybox = Skybox.Builder()
+                .environment(built)
+                .intensity(SKYBOX_INTENSITY)
+                .build(engine)
+            skyboxFailure = null
+            return Triple<Skybox?, Texture?, List<ByteBuffer>>(skybox, built, uploads)
+        } catch (error: Throwable) {
+            skyboxFailure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+            android.util.Log.w("EnvironmentStage", "skybox upload failed: $skyboxFailure", error)
+            texture?.let { engine.destroyTexture(it) }
+            return null
+        }
     }
 
     private fun buildPart(
@@ -193,6 +261,10 @@ internal class EnvironmentStage(
         part: EnvironmentPart,
         provider: UbershaderProvider
     ): BuiltPart {
+        // The floor is the only part a drawn location leaves under the figure, and the only one that
+        // has to catch the figure's shadow.
+        // Shadow catcher for the one part a location leaves under the figure.
+        val receivesShadow = part.name == environment.floorPart && RoomProbe.enabled
         val instance = when (part.surface) {
             EnvironmentSurface.GLOW -> glow ?: throw IllegalStateException("no glow material")
             EnvironmentSurface.LIT -> {
@@ -278,8 +350,9 @@ internal class EnvironmentStage(
             // faults inside the render pass.
             .culling(false)
             .castShadows(false)
-            // The room neither casts nor receives a shadow; the figure's own material keeps its own.
-            .receiveShadows(false)
+            // A drawn floor is the shadow catcher: it is the only part in the scene that a grounded
+            // figure has to land on, and a room that receives nothing hides the contact.
+            .receiveShadows(receivesShadow)
             .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vertexBuffer, indexBuffer, 0, part.indices.size)
             .material(0, instance)
             .build(engine, entity)
@@ -311,6 +384,7 @@ internal class EnvironmentStage(
         val target = built[next]
         if (target != null) {
             scene.indirectLight = target.indirect
+            scene.skybox = target.skybox
             val current = built[environment]
             if (current !== null && current !== target) {
                 for (part in current.parts) setShown(part, false)
@@ -322,9 +396,16 @@ internal class EnvironmentStage(
     }
 
     private fun enter(environment: CharacterEnvironment) {
-        if (!drawsRoom) return
         val next = built[environment] ?: return
-        for (part in next.parts) setShown(part, true)
+        if (!drawsRoom && !environment.drawsFloor) return
+        for (part in next.parts) {
+            // A location that draws its floor alone keeps the walls out of the scene entirely: the
+            // probe's own limit is what the render pass tolerates, not what the room would like.
+            // The terrace deck is the probe's: with the monk's five skinned renderables in the frame,
+            // a generated static part faults the render pass on this driver (see docs/qa/stage6b).
+            val show = drawsRoom || (RoomProbe.enabled && part.name == environment.floorPart)
+            setShown(part, show)
+        }
     }
 
     /**
@@ -336,6 +417,7 @@ internal class EnvironmentStage(
         if (destroyed) return false
         val target = built[environment] ?: return false
         scene.indirectLight = target.indirect
+        scene.skybox = target.skybox
         writeLights(environment)
         applyClear(environment)
         return true
@@ -381,6 +463,7 @@ internal class EnvironmentStage(
         if (destroyed) return
         destroyed = true
         scene.indirectLight = null
+        scene.skybox = null
         releaseBuilt()
         for (index in 0 until LIGHT_COUNT) {
             if (lights[index] == 0) continue
@@ -405,6 +488,8 @@ internal class EnvironmentStage(
                 engine.destroyIndexBuffer(part.indexBuffer)
             }
             engine.destroyIndirectLight(entry.indirect)
+            entry.skybox?.let { engine.destroySkybox(it) }
+            entry.skyTexture?.let { engine.destroyTexture(it) }
         }
         built.clear()
     }
@@ -447,6 +532,11 @@ internal class EnvironmentStage(
         const val FILL = 1
         const val RIM = 2
         const val LIGHT_COUNT = 3
+
+        const val SHADOW_MAP_SIZE = 2048
+
+        /** The skybox is a backdrop, not a light: its radiance is authored already exposed. */
+        const val SKYBOX_INTENSITY = 0.9f
 
         const val UV_SETS = 8
         const val BASE_COLOR = "baseColorFactor"

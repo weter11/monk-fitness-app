@@ -655,6 +655,10 @@ def main():
     gb.add_rig(human)
     body_co = gb.mesh_world_coords(human)
     markers = gb.read_joint_markers(human, body_co)
+    # The parts are carried onto the same joint table the body was written against, so a frame whose
+    # humeral head sits inboard of the shared one gets a garment fitted to its own shoulders.
+    gb.BONES = gb.bones_for(gb.ARM_ABDUCTION_DEGREES, gb.MESH_BONES,
+                            shoulder=gb.SHOULDER_METRES[args.gender])
     ours_pos = gb.joint_positions()
     bpy.context.view_layer.objects.active = human
     human.select_set(True)

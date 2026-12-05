@@ -110,9 +110,11 @@ class RuntimeArchitectureBaselineTest {
         val handA = floatArrayOf(-58.32159f, 7.6293945E-6f, -69.0f)
         val handP = floatArrayOf(-58.32159f, 7.6293945E-6f, 69.0f)
         val ankleF = floatArrayOf(268.00098f, 25.0f, -22.0f)
-        val ankleB = floatArrayOf(268.00098f, 25.0f, 22.0f)
+        // The mirror side is 2e-6 off its own 22: the pelvis now carries the plank's 90-degree frame,
+        // so the back leg's cancel rotates through one more quaternion product than before.
+        val ankleB = floatArrayOf(268.00098f, 25.0f, 21.999998f)
         val toeF = floatArrayOf(285.57257f, 42.5716f, -22.0f)
-        val toeB = floatArrayOf(285.57257f, 42.5716f, 22.0f)
+        val toeB = floatArrayOf(285.57257f, 42.5716f, 21.999998f)
         const val maxIkClampAmount = 0.0f
         const val straightIntentDropped = false
         const val boneLengthsVerified = true
@@ -120,8 +122,11 @@ class RuntimeArchitectureBaselineTest {
         const val rootRotationDelta = 0.0f
         const val bilateralSymmetryDelta = 0.0f
         const val bilateralOppositeBend = false
-        val hipRomExcursion = mapOf("HIP_B" to 82.07055f, "HIP_F" to 82.07055f)
-        val hipRomSagittal = mapOf("HIP_B" to 82.07053f, "HIP_F" to 82.07053f)
+        // The hip's excursion is measured against the PELVIS, and the pelvis now carries the plank's
+        // frame instead of standing upright under a horizontal trunk: a straight prone body reads the
+        // 7.9 degrees it actually holds, not the 82 the upright pelvis frame attributed to it.
+        val hipRomExcursion = mapOf("HIP_B" to 7.9294686f, "HIP_F" to 7.9294686f)
+        val hipRomSagittal = mapOf("HIP_B" to -7.9294486f, "HIP_F" to -7.9294486f)
         val hipRomFrontal = mapOf("HIP_B" to 0.0f, "HIP_F" to -0.0f)
         val hipRomAxial = mapOf("HIP_B" to 0.0f, "HIP_F" to -0.0f)
     }

@@ -29,6 +29,15 @@ internal class AppearancePart(
     val triangleCount: Int get() = primitives.sumOf { it.indices.size } / 3
 }
 
+/** The image each of a material's texture slots reads, in image indices; -1 when the slot is a factor. */
+internal class MaterialTextureIndices(
+    val baseColor: Int = -1,
+    val normal: Int = -1,
+    val metallicRoughness: Int = -1
+) {
+    val any: Boolean get() = baseColor >= 0 || normal >= 0 || metallicRoughness >= 0
+}
+
 /**
  * The appearance GLB read without gltfio: its skin's joint names and every part's primitives.
  *
@@ -38,7 +47,11 @@ internal class AppearancePart(
  */
 internal class AppearanceAsset private constructor(
     val jointNames: List<String>,
-    val parts: List<AppearancePart>
+    val parts: List<AppearancePart>,
+    /** The asset's own PNG maps, by image index: the linen weave and the iris. */
+    val images: List<ByteArray>,
+    /** Which image each material's slots read, or -1 for a slot the asset leaves as a factor. */
+    val textures: Map<String, MaterialTextureIndices>
 ) {
 
     fun part(name: String?): AppearancePart? = parts.firstOrNull { it.name == name }
@@ -249,7 +262,39 @@ internal class AppearanceAsset private constructor(
                 )
             }
             require(parts.isNotEmpty()) { "the appearance GLB carries no part" }
-            return AppearanceAsset(jointNames, parts)
+
+            val imageBytes = ArrayList<ByteArray>(json.optJSONArray("images")?.length() ?: 0)
+            val declaredImages = json.optJSONArray("images")
+            if (declaredImages != null) {
+                for (index in 0 until declaredImages.length()) {
+                    val view = views.getJSONObject(declaredImages.getJSONObject(index).getInt("bufferView"))
+                    val start = view.optInt("byteOffset", 0)
+                    val length = view.getInt("byteLength")
+                    imageBytes += ByteArray(length) { entry -> bin.get(start + entry) }
+                }
+            }
+            val textureIndexToImage = IntArray(json.optJSONArray("textures")?.length() ?: 0) { -1 }
+            json.optJSONArray("textures")?.let { declared ->
+                for (index in 0 until declared.length()) {
+                    textureIndexToImage[index] = declared.getJSONObject(index).optInt("source", -1)
+                }
+            }
+            fun imageOf(textureIndex: Int): Int =
+                if (textureIndex in textureIndexToImage.indices) textureIndexToImage[textureIndex] else -1
+
+            val textureSlots = HashMap<String, MaterialTextureIndices>(4)
+            for (index in 0 until (materials?.length() ?: 0)) {
+                val material = materials!!.getJSONObject(index)
+                val pbr = material.optJSONObject("pbrMetallicRoughness")
+                textureSlots[materialName(index)] = MaterialTextureIndices(
+                    baseColor = imageOf(pbr?.optJSONObject("baseColorTexture")?.optInt("index", -1) ?: -1),
+                    normal = imageOf(material.optJSONObject("normalTexture")?.optInt("index", -1) ?: -1),
+                    metallicRoughness = imageOf(
+                        pbr?.optJSONObject("metallicRoughnessTexture")?.optInt("index", -1) ?: -1
+                    )
+                )
+            }
+            return AppearanceAsset(jointNames, parts, imageBytes, textureSlots)
         }
     }
 

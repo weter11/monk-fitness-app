@@ -33,13 +33,23 @@ from mathutils import Quaternion, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, HERE)
+
+# The bind stance comes from the writer, not a second copy of it: `bones_for` re-expresses the joint
+# table below at the arm abduction this body is bound in, so the mesh's warp targets and the exported
+# nodes cannot drift apart.
+from export_glb import ARM_ABDUCTION_DEGREES, SHOULDER_METRES, bones_for, repair_surface  # noqa: E402
 
 # --------------------------------------------------------------------------- the frozen skeleton
 # (name, parent, rest offset from the parent) in glTF space: Y up, metres, +Z forward.
-BONES = [
+MESH_BONES = [
     ('Hips', None, (-0.0, 0.95, 0.0)),
     ('Spine', 'Hips', (0.0, 0.0, 0.0)),
     ('Chest', 'Spine', (0.0, 0.4851064, 0.0)),
+    # Mesh-space pivots. `warp_to_rig` slides each bone region onto these points, so this table is
+    # what authored the surface's height; the runtime rig's neck/head pivots are written by
+    # export_glb.py at the mesh's own landmarks (1.4471 / 1.4580). Following them here would drag
+    # the head 60.7 mm down and re-cut the subdivision threshold.
     ('Neck', 'Chest', (0.0, 0.072766, 0.0)),
     ('Head', 'Neck', (0.0, 0.072766, 0.0)),
     ('HeadTop_End', 'Head', (0.0, 0.072766, 0.0)),
@@ -67,11 +77,13 @@ BONES = [
     ('RightArm', 'RightScapula', (-0.1859574, 0.0, 0.0)),
     ('RightForeArm', 'RightArm', (0.0, -0.3234043, 0.0)),
     ('RightHand', 'RightForeArm', (0.0, -0.2668085, 0.0)),
-    ('RightHandThumb', 'RightHand', (0.0202128, -0.0161702, 0.0242553)),
-    ('RightHandIndex', 'RightHand', (0.0121277, -0.0485106, 0.0)),
-    ('RightHandMiddle', 'RightHand', (0.0040426, -0.0505319, 0.0)),
-    ('RightHandRing', 'RightHand', (-0.0040426, -0.0485106, 0.0)),
-    ('RightHandPinky', 'RightHand', (-0.0121277, -0.0444681, 0.0)),
+    # Mirrored in x, not copied: the right hand's digits fan outward from the palm, so its proximal
+    # bones point 14 deg lateral instead of 14 deg across the palm.
+    ('RightHandThumb', 'RightHand', (-0.0202128, -0.0161702, 0.0242553)),
+    ('RightHandIndex', 'RightHand', (-0.0121277, -0.0485106, 0.0)),
+    ('RightHandMiddle', 'RightHand', (-0.0040426, -0.0505319, 0.0)),
+    ('RightHandRing', 'RightHand', (0.0040426, -0.0485106, 0.0)),
+    ('RightHandPinky', 'RightHand', (0.0121277, -0.0444681, 0.0)),
     ('RightHandThumb2', 'RightHandThumb', (0.03034, 0.00612, 0.08231)),
     ('RightHandIndex2', 'RightHandIndex', (7e-05, -0.02534, 0.0841)),
     ('RightHandIndex3', 'RightHandIndex2', (0.01383, -0.02159, 3e-05)),
@@ -90,6 +102,9 @@ BONES = [
     ('RightFoot', 'RightLeg', (0.0, -0.3961702, 0.0)),
     ('RightToeBase', 'RightFoot', (0.0, 0.0, 0.1004574)),
 ]
+
+# The arms-down rows above are the writer's own table; the stance is applied once, here.
+BONES = bones_for(ARM_ABDUCTION_DEGREES, MESH_BONES, shoulder=SHOULDER_METRES["male"])
 
 # Which MPFB/Mixamo bones feed which of ours, proximal first. An empty list is a bone the engine
 # drives but no skin follows — legal, and what the mannequin also shipped.
@@ -162,9 +177,13 @@ OFFSET_AXES = {"LeftScapula": (1.0, 0.0, 1.0), "RightScapula": (1.0, 0.0, 1.0)}
 # asset named `humanoid_athletic` was a female body and `humanoid_female_athletic` a male one; the two
 # differed by a whole silhouette, not by the muscle slider. `cupsize` is inert on a male body and
 # carries the bust on a female one, which is what the muscle atlas is clamped against.
+#
+# The monk is his own row rather than the male's: a figure is identified by its frame, and the two
+# people the app draws are an athletic adult and a lean, long-necked ascetic, not one body twice.
 PRESETS = {
     "male": dict(gender=1.0, muscle=0.80, weight=0.45, height=0.52, proportions=0.55, cupsize=0.0),
-    "female": dict(gender=0.0, muscle=0.65, weight=0.45, height=0.50, proportions=0.42, cupsize=0.55),
+    "female": dict(gender=0.0, muscle=0.62, weight=0.42, height=0.50, proportions=0.40, cupsize=0.55),
+    "monk": dict(gender=1.0, muscle=0.70, weight=0.40, height=0.52, proportions=0.55, cupsize=0.0),
 }
 
 # Beyond the macro blend, per-gender measurement targets. A macro preset alone still leaves both
@@ -178,12 +197,35 @@ TARGETS = {
         ("torso-muscle-pectoral-decr", 0.60),
         ("measure-waist-circ-decr", 0.30),
     ),
+    # The female frame is narrowed in three places the shoulder pin cannot reach: the biacromial line,
+    # the ribcage (width and depth — hers measured 12 mm deeper than the male's) and the waist, with
+    # the pelvis widened under it. The shoulders themselves are re-placed by `SHOULDER_METRES`.
     "female": (
-        ("measure-shoulder-dist-decr", 0.35),
-        ("measure-waist-circ-decr", 0.50),
+        ("measure-shoulder-dist-decr", 0.70),
+        ("measure-underbust-circ-decr", 0.55),
+        ("torso-vshape-decr", 0.30),
         ("torso-scale-horiz-decr", 0.20),
-        ("measure-bust-circ-incr", 0.30),
-        ("measure-hips-circ-incr", 0.20),
+        ("measure-frontchest-dist-decr", 0.45),
+        ("measure-waist-circ-decr", 0.60),
+        ("measure-bust-circ-incr", 0.35),
+        ("measure-hips-circ-incr", 0.35),
+    ),
+    # The monk is lean and long: the trapezius shelf that reached his jaw comes down with the muscle
+    # macro, a narrower neck and a slimmer upper arm; the skull shrinks so the figure reads ~7.5 heads
+    # instead of 7.0. Lengthening the neck itself is not used — it stretches the head's own skin region
+    # rather than opening the gap a viewer reads.
+    "monk": (
+        ("measure-neck-circ-decr", 0.45),
+        ("torso-muscle-dorsi-decr", 0.80),
+        ("torso-muscle-pectoral-decr", 0.55),
+        ("measure-underbust-circ-decr", 0.45),
+        ("head-scale-vert-decr", 0.45),
+        ("head-scale-horiz-decr", 0.05),
+        ("measure-shoulder-dist-decr", 0.15),
+        ("measure-waist-circ-decr", 0.35),
+        ("measure-hips-circ-decr", 0.30),
+        ("l-upperarm-scale-horiz-decr", 0.15),
+        ("r-upperarm-scale-horiz-decr", 0.15),
     ),
 }
 
@@ -327,24 +369,6 @@ def grow_unweighted(W, co, ours_pos):
     return W, int(len(empty))
 
 
-def seed_empty_joints(W, co, ours_pos, share=0.02, near=8):
-    """Give a weightless bone a token foothold.
-
-    Blender's glTF exporter omits a joint nothing is weighted to, and the contract needs all 52 in
-    the skin even when (as in the shipped asset) a bone like HeadTop_End drives nothing. A 2 % share
-    of the eight nearest vertices keeps the joint without visibly moving anything.
-    """
-    heads = np.array([np.array(gltf_to_blender(ours_pos[n])) for n in OUR_BONES])
-    seeded = []
-    for j, name in enumerate(OUR_BONES):
-        if W[:, j].sum() > 1e-9:
-            continue
-        nearest = np.argsort(np.linalg.norm(co - heads[j], axis=1))[:near]
-        W[nearest, j] = share
-        seeded.append(name)
-    return W, seeded
-
-
 def prune_and_normalise(W, limit=MAX_INFLUENCES):
     if W.shape[1] > limit:
         cut = np.partition(W, -limit, axis=1)[:, -limit][:, None]
@@ -420,12 +444,13 @@ def marker_map(markers):
 
 
 def pose_change(co, W, markers, ours_pos, frames=None):
-    """A-pose -> our arms-down rest pose, propagated down the chain.
+    """MPFB's A-pose -> our bind stance, propagated down the chain.
 
     Each bone rotates about the mesh's own joint marker and inherits its parent's rotation, so the
-    hand follows the forearm instead of spinning in place. A bone whose rest direction is degenerate
-    in our rig (Shoulder and Scapula share a position, so their lengths are zero) gets no rotation at
-    all: inventing one is what tears the armpit.
+    hand follows the forearm instead of spinning in place. Our bind carries the abduction the mesh was
+    modelled in, so the arm chain barely rotates here and the armpit keeps the surface it was cut
+    with. A bone whose rest direction is degenerate in our rig (Shoulder and Scapula share a position,
+    so their lengths are zero) gets no rotation at all: inventing one is what tears the armpit.
     """
     mm = marker_map(markers)
     parent_of = {name: parent for name, parent, _ in BONES}
@@ -661,10 +686,47 @@ def build_armature(ours_pos, report):
     return obj
 
 
-def build_mesh(co, faces, W, arm_obj):
+def split_by_uv(mesh, co, faces, W, uv):
+    """Rebuild the surface with one vertex per UV corner, so a chart seam stays a seam.
+
+    Averaging a seam vertex's two UVs tears the texture across the head: the atlas' frame and the
+    face's do not meet, and every feature painted near the seam smears. Duplicating the vertex at the
+    seam costs vertices and changes nothing about the surface — the copies sit on the same point.
+    """
+    if uv is None:
+        return co, faces, W, None
+    layer = mesh.uv_layers.active
+    corners = {}
+    out_co, out_uv, out_w, out_faces = [], [], [], []
+    for poly in mesh.polygons:
+        face_verts = []
+        for loop_index in poly.loop_indices:
+            source = mesh.loops[loop_index].vertex_index
+            u, v = layer.data[loop_index].uv
+            key = (source, round(u, 5), round(v, 5))
+            index = corners.get(key)
+            if index is None:
+                index = len(out_co)
+                corners[key] = index
+                out_co.append(co[source])
+                out_uv.append((u, v))
+                out_w.append(W[source])
+            face_verts.append(index)
+        out_faces.append(face_verts)
+    return np.array(out_co), out_faces, np.array(out_w), np.array(out_uv)
+
+
+def build_mesh(co, faces, W, arm_obj, uv_faces=None):
     mesh = bpy.data.meshes.new("HumanoidBody")
     mesh.from_pydata([tuple(v) for v in co], [], faces)
     mesh.update()
+    if uv_faces is not None:
+        # Per-corner, not per-vertex: the atlas is only meaningful at the seam, and collapsing it
+        # to one coordinate per vertex before the bake is what tore the chart across the face.
+        layer = mesh.uv_layers.new(name="UVMap")
+        for poly, corners in zip(mesh.polygons, uv_faces):
+            for loop_index, (u, v) in zip(poly.loop_indices, corners):
+                layer.data[loop_index].uv = (float(u), float(v))
     obj = bpy.data.objects.new("HumanoidBody", mesh)
     bpy.context.collection.objects.link(obj)
     for j, name in enumerate(OUR_BONES):
@@ -714,6 +776,19 @@ def export(path, body, arm_obj):
 
 
 # --------------------------------------------------------------------------- markers and topology
+def arm_abduction(markers, side="l", shoulder="shoulder", elbow="elbow"):
+    """MPFB's own A-pose, in degrees: the frontal-plane swing of the shoulder -> elbow segment.
+
+    Read off the mesh's `joint-l-shoulder` / `joint-l-elbow` helper vertices rather than assumed, so a
+    base mesh that changes stance fails the check in `main` instead of quietly shearing the armpit.
+    """
+    head = np.asarray(markers["%s-%s" % (side, shoulder)]["point"], dtype=np.float64)
+    tail = np.asarray(markers["%s-%s" % (side, elbow)]["point"], dtype=np.float64)
+    delta = tail - head
+    # Blender is Z-up: down is -Z and the frontal plane is X/Z, so the swing is atan2(|dx|, -dz).
+    return math.degrees(math.atan2(abs(delta[0]), -delta[2]))
+
+
 def read_joint_markers(obj, co_world):
     """The base mesh author's own joint positions: 8 helper vertices per `joint-*` group."""
     out = {}
@@ -742,6 +817,69 @@ def subdivide_to_budget(obj, z_threshold):
     bpy.ops.mesh.subdivide(number_cuts=1, smoothness=0.0)
     bpy.ops.object.mode_set(mode="OBJECT")
     return len(obj.data.polygons)
+
+
+def unwrap_body(obj, island_margin=0.004, angle_limit=66.0):
+    """Cut one coherent atlas for the finished surface.
+
+    MPFB's own chart is a patchwork of hundreds of tiny islands: a face vertex's texels can land
+    anywhere in the atlas, so a bake has no neighbourhood to filter against and every island edge
+    pulls in an unrelated colour. A smart projection at this resolution gives the face a single
+    chart with a real margin, which is what a 2048 skin map needs.
+    """
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(
+        angle_limit=math.radians(angle_limit),
+        island_margin=island_margin,
+        area_weight=0.0,
+        correct_aspect=True,
+        scale_to_bounds=False,
+    )
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return len(obj.data.uv_layers)
+
+
+def split_uv_seams(obj, tolerance=1e-5):
+    """Duplicate every vertex that sits on a UV chart seam.
+
+    A glTF vertex carries one texture coordinate, so a vertex shared by two atlas charts has to be
+    split there or a triangle crossing the seam interpolates between two unrelated islands. The
+    averaged per-vertex UV used to leave exactly that: the bake and the sampled chart disagreed,
+    which read as dark streaks up the forehead and pale texels between the triangles on the nose.
+    """
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    try:
+        layer = bm.loops.layers.uv.active
+        if layer is None:
+            return len(bm.verts)
+        seams = []
+        uv_of = {}
+        for face in bm.faces:
+            for loop in face.loops:
+                uv_of[(face.index, loop.vert.index)] = loop[layer].uv.copy()
+        for edge in bm.edges:
+            if len(edge.link_faces) != 2:
+                continue
+            first, second = edge.link_faces
+            for vert in edge.verts:
+                a = uv_of[(first.index, vert.index)]
+                b = uv_of[(second.index, vert.index)]
+                if (a - b).length > tolerance:
+                    seams.append(edge)
+                    break
+        if seams:
+            bmesh.ops.split_edges(bm, edges=seams)
+        count = len(bm.verts)
+        bm.to_mesh(obj.data)
+        obj.data.update()
+        return count
+    finally:
+        bm.free()
 
 
 def triangulate(faces):
@@ -830,7 +968,7 @@ def edge_stretch(before, after, faces):
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
-    ap.add_argument("--gender", choices=["male", "female"], required=True)
+    ap.add_argument("--gender", choices=["male", "female", "monk"], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", required=True)
     ap.add_argument("--subdiv-z", type=float, default=1.545)
@@ -838,9 +976,13 @@ def main():
     # to a temporary directory so a run can never leave 600 kB of it inside the app's asset tree, where
     # the APK would package it.
     ap.add_argument("--npz", default=None)
+    ap.add_argument("--arm-abduction", type=float, default=ARM_ABDUCTION_DEGREES,
+                    help="bind-stance arm abduction in degrees; 0 reproduces the arms-down stance")
     args = ap.parse_args(argv)
+    global BONES
+    BONES = bones_for(args.arm_abduction, MESH_BONES, shoulder=SHOULDER_METRES[args.gender])
 
-    report = {"gender": args.gender}
+    report = {"gender": args.gender, "shoulder_m": SHOULDER_METRES[args.gender]}
     # factory settings first: it unregisters add-ons, and an add-on enabled before it loses its
     # property groups — which silently leaves gender/muscle/weight at their defaults.
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -853,10 +995,20 @@ def main():
     mesh = human.data
     co = mesh_world_coords(human)
     markers = read_joint_markers(human, co)
+    measured = arm_abduction(markers)
+    report["arm_abduction_deg"] = round(measured, 4)
+    if args.arm_abduction and abs(measured - args.arm_abduction) > 0.5:
+        raise SystemExit("the base mesh's A-pose is %.2f deg, not the %.2f requested"
+                         % (measured, args.arm_abduction))
     polys = [list(p.vertices) for p in mesh.polygons]
+    uv_layer = mesh.uv_layers.active
+    corner_uvs = ([[tuple(uv_layer.data[li].uv) for li in p.loop_indices] for p in mesh.polygons]
+                  if uv_layer is not None else None)
     keep = body_vertex_mask(human)
+    kept_faces = [i for i, p in enumerate(polys) if all(keep[v] for v in p)]
     co_body, faces = compact_geometry(co, polys, keep)
     comp = largest_component_mask(len(co_body), faces)
+    component_faces = [kept_faces[i] for i, p in enumerate(faces) if all(comp[v] for v in p)]
     co_body, faces = compact_geometry(co_body, faces, comp)
     report["source"] = {"verts_all": int(len(co)), "verts_body": int(len(co_body)),
                         "dropped_helpers": int(len(co) - int(keep.sum())),
@@ -869,11 +1021,16 @@ def main():
     W, unmapped = weights_into_our_bones(human, compact_of)
     report["unmapped_source_bones"] = dict(unmapped)
 
+    uv_faces = ([corner_uvs[i] for i in component_faces]
+                if corner_uvs is not None and len(component_faces) == len(faces) else None)
+
     ours_pos = joint_positions()
     W, adopted = grow_unweighted(W, co_body, ours_pos)
     report["vertices_bound_to_nearest_joint"] = adopted
-    W, seeded = seed_empty_joints(W, co_body, ours_pos)
-    report["seed_joints"] = seeded
+    # The clavicle bones used to be seeded with a 2 % share of their eight nearest vertices to keep
+    # them in the skin; at the midline those eight sit behind the sternum, so the seed dented the chest
+    # for a joint that only ever duplicates Chest's frame. The writer lists all 52 joints regardless,
+    # so a bone nothing is weighted to costs nothing.
     W = prune_and_normalise(W)
     report["influences_max"] = int((W > 1e-5).sum(axis=1).max())
 
@@ -908,13 +1065,22 @@ def main():
                         for k, n in enumerate(names)]
 
     arm_obj = build_armature(ours_pos, report)
-    obj = build_mesh(warped, faces, W, arm_obj)
+    obj = build_mesh(warped, faces, W, arm_obj, uv_faces)
     report["pre_subdiv"] = surface_stats(warped, faces)
     report["subdivided_faces"] = subdivide_to_budget(obj, args.subdiv_z)
+    report["uv_layers"] = unwrap_body(obj)
+    report["uv_split_verts"] = split_uv_seams(obj)
 
     faces, warped, uv, normals = reread(obj)
     names, delta_fn = morph_source()
-    targets = morph_targets(np.array([blender_to_gltf(v) for v in warped]), names, delta_fn)
+    # The unwrap split every chart boundary, so the seam copies shade only their own chart and draw
+    # a crease along a surface that is continuous. They are welded for shading here, and microless
+    # triples are dropped, before the geometry is handed to the writer.
+    faces_tri = triangulate(faces)
+    positions_gltf = np.array([blender_to_gltf(v) for v in warped])
+    normals_gltf = np.array([blender_to_gltf(n) for n in normals])
+    faces_tri, normals_gltf = repair_surface(positions_gltf, normals_gltf, faces_tri)
+    targets = morph_targets(positions_gltf, names, delta_fn)
     W_final = weights_from_groups(obj)
     report["output"] = surface_stats(warped, faces)
     report["influences_max"] = int((W_final > 1e-5).sum(axis=1).max())
@@ -926,10 +1092,10 @@ def main():
         tempfile.mkdtemp(prefix="monk-body-"), os.path.basename(args.out).replace(".glb", ".npz"))
     np.savez_compressed(
         npz,
-        positions=np.array([blender_to_gltf(v) for v in warped], dtype=np.float32),
-        normals=np.array([blender_to_gltf(n) for n in normals], dtype=np.float32),
+        positions=positions_gltf.astype(np.float32),
+        normals=normals_gltf.astype(np.float32),
         uv=np.array(uv, dtype=np.float32),
-        faces=np.array(triangulate(faces), dtype=np.int64),
+        faces=faces_tri.astype(np.int64),
         weights=W_final.astype(np.float32),
         targets=np.array(targets, dtype=np.float32),
         bone_names=np.array(OUR_BONES),

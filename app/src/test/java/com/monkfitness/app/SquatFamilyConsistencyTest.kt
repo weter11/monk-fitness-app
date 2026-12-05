@@ -29,8 +29,12 @@ class SquatFamilyConsistencyTest {
     // (+1.0 / +1.7 / +2.5 units). The epsilon is unchanged (0.5) and every variant is still pinned
     // individually; SumoSquat and DeepSquatHold did not move.
     private val baselineTravel = mapOf(
-        "SquatPose" to 192.3f,
-        "AirSquatPose" to 185.5f,
+        // Re-measured after the closed-chain descent clamp: a pose may no longer descend past the
+        // point its planted ankles can still be reached from (the earliest stops are the deepest
+        // authored bottoms — SquatPose's 55 and AirSquatPose's 65 both sit under the 56.009 hip-to-
+        // ankle floor the 30-degree knee leaves at a 25-unit ankle plant).
+        "SquatPose" to 167.4f,
+        "AirSquatPose" to 176.6f,
         "SumoSquatPose" to 191.9f,
         "JumpSquatPose" to 95.5f,
         "DeepSquatHoldPose" to 0.0f

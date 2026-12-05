@@ -64,7 +64,13 @@ enum class SkinTone(
 /** A modular garment set; [meshName] is the part of the appearance asset it draws. */
 enum class ApparelSet(val id: String, val meshName: String?) {
     NONE("none", null),
-    COMPRESSION_SET("compression_set", "Apparel_CompressionSet")
+    COMPRESSION_SET("compression_set", "Apparel_CompressionSet"),
+
+    /**
+     * The monk's training robe: one merged linen mesh holding the sleeveless tunic, the trousers and
+     * the waist sash, so the whole outfit is one skinned renderable and one draw of the scene budget.
+     */
+    SHAOLIN_ROBE("shaolin_robe", "Apparel_ShaolinRobe")
 }
 
 /** What a garment draws as this frame, once the muscle layers have had their say. */
