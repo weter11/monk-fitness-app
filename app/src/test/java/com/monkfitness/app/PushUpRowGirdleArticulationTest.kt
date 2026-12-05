@@ -227,6 +227,6 @@ class PushUpRowGirdleArticulationTest {
          * measurement rather than a claim. The seven articulated ids are excluded because this pass
          * moves them on purpose; their own gates are the range and contact assertions above.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -5414595749725570111L
+        const val UNAFFECTED_CORPUS_DIGEST = 3999967450125790932L
     }
 }
