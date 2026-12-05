@@ -1212,6 +1212,9 @@ class CharacterSession(
             // muscle's reference length and the character's reference pose cannot drift apart.
             val solver = AnatomySolver(anatomy, definition, unitsPerMetre.toDouble(), bind, lanes = SOLVE_LANES)
             val frame = AnatomyFrame.of(anatomy)
+            // The stance this body was bound in, solved once: helper frames are re-read here so a
+            // body whose bind differs from the manifest's own stance still starts undeformed.
+            val rest = AnatomyFrame.of(anatomy).also { solver.solve(bind, it) }
             val mesh = ProceduralMuscleMesh(anatomy, unitsPerMetre.toDouble())
             anatomySolver = solver
             anatomyFrame = frame
@@ -1237,14 +1240,18 @@ class CharacterSession(
             )
             tubeMesh = tubes
             tubeError = tubes.prepare()
-            prepareMuscleLayer(frame, sectionFrame.partition)
+            prepareMuscleLayer(frame, sectionFrame.partition, rest)
         }
 
         /**
          * Loads one helper-bound asset per partition and the skinner that drives it. A failure is
          * reported and the body still draws: a layer is an overlay, not a character failure.
          */
-        private fun prepareMuscleLayer(frame: AnatomyFrame, partition: MuscleSectionPartition) {
+        private fun prepareMuscleLayer(
+            frame: AnatomyFrame,
+            partition: MuscleSectionPartition,
+            rest: AnatomyFrame
+        ) {
             try {
                 val atlas = HelperBindSet.read(
                     context.assets.open(HelperBindSet.ASSET_PATH).bufferedReader().use { it.readText() }
@@ -1255,6 +1262,7 @@ class CharacterSession(
                 val layerIndex = HashMap<MuscleLayer, Int>(MuscleLayer.entries.size)
                 for (layer in MuscleLayer.entries) {
                     val binds = atlas.partition(layer)
+                        .reboundTo(rest, frame.heads, unitsPerMetre)
                     val bytes = context.assets.open(preset.muscleAssetPath(layer)).use { it.readBytes() }
                     val skinner = MuscleLayerSkinner(
                         rig = GltfRig.parse(bytes),

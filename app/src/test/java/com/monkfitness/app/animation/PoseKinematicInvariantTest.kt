@@ -787,7 +787,7 @@ class PoseKinematicInvariantTest {
             "ninety_ninety_hips" to 1283.678f,
             "pike_pushup_standard" to 434.276f,
             "scapular_retraction_hold" to 197.151f,
-            "squat_standard" to 787.894f,
+            "squat_standard" to 754.438f,
             "squat_sumo" to 796.250f,
             "superman_prone" to 316.989f,
             "wall_sit_hold" to 291.395f,

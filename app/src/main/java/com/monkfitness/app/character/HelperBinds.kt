@@ -1,8 +1,10 @@
 package com.monkfitness.app.character
 
+import com.monkfitness.app.anatomy.AnatomyFrame
 import com.monkfitness.app.anatomy.MuscleHeadId
 import com.monkfitness.app.anatomy.MuscleLayer
 import com.monkfitness.app.anatomy.MuscleSide
+import com.monkfitness.app.anatomy.PathStatus
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -101,6 +103,49 @@ class HelperBinds(
 
     /** Registers a group's helper indices are contiguous, so a group is `group * stationCount + s`. */
     fun helperIndexOf(group: Int, stationIndex: Int): Int = group * stationCount + stationIndex
+
+    /**
+     * The same helpers with their frames taken at [frame]'s stance instead of the one the exporter
+     * baked them in.
+     *
+     * A manifest is one file for every body, but a body's bind is its own: the monk binds its arms in
+     * MPFB's 41-degree A-pose while the manifest was authored against the arms-down athletic stance,
+     * so every helper on that arm solved to a frame the muscle mesh was never clamped to (measured:
+     * 50 of 208 helpers displaced, up to 446 mm, at the monk's own rest). Sampling the bind at the
+     * body's rest puts each helper back on the mesh at the stance the mesh was built in.
+     *
+     * A head this frame cannot solve keeps its authored bind, as does one this partition does not
+     * carry: the alternative is a helper at the origin.
+     */
+    fun reboundTo(frame: AnatomyFrame, heads: List<MuscleHeadId>, unitsPerMetre: Float): HelperBinds {
+        val slotOf = HashMap<MuscleHeadId, Int>(heads.size)
+        heads.forEachIndexed { slot, head -> slotOf[head] = slot }
+        val sampler = HelperFrameSampler(unitsPerMetre, frame.pointCapacity)
+        val rebound = ArrayList<HelperBind>(binds.size)
+        for (bind in binds) {
+            val slot = slotOf[bind.head] ?: -1
+            val count = if (slot >= 0) frame.pointCounts[slot] else 0
+            val solvable = slot >= 0 && count >= 2 && frame.statuses[slot] == PathStatus.VALID.ordinal
+            val total = if (solvable) sampler.arcLength(frame, slot, count) else 0.0
+            if (!solvable || !(total > 0.0) || !total.isFinite()) {
+                rebound += bind
+                continue
+            }
+            sampler.frameInto(frame, slot, count, total, bind.station)
+            val world = sampler.world
+            rebound += HelperBind(
+                head = bind.head,
+                station = bind.station,
+                position = floatArrayOf(world[12], world[13], world[14]),
+                basis = floatArrayOf(
+                    world[0], world[1], world[2],
+                    world[4], world[5], world[6],
+                    world[8], world[9], world[10]
+                )
+            )
+        }
+        return HelperBinds(skinJoints, stations, rebound, layer)
+    }
 }
 
 /**

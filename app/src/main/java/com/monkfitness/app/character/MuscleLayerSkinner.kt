@@ -27,6 +27,13 @@ class MuscleLayerSkinner(
     /** The partition's bind group per frame slot, or -1 for a head this partition does not carry. */
     private val groupBySlot: IntArray
 
+    /**
+     * The helper range's inverse binds, taken from the binds this skinner was handed rather than from
+     * the asset: the bind is the stance the helper's mesh was clamped in, and a body whose bind the
+     * caller re-solved (see [HelperBinds.reboundTo]) must skin against that stance, not the file's.
+     */
+    private val helperInverseBinds = FloatArray(binds.helperCount * 16)
+
     init {
         require(unitsPerMetre > 0f) { "unitsPerMetre must be positive, was $unitsPerMetre" }
         require(pointCapacity >= 2) { "pointCapacity $pointCapacity cannot hold a path" }
@@ -35,6 +42,11 @@ class MuscleLayerSkinner(
         }
         require(rig.inverseBinds.size >= binds.palette) {
             "the rig carries ${rig.inverseBinds.size} inverse binds for ${binds.palette} joints"
+        }
+        val inverse = FloatArray(16)
+        for (helper in 0 until binds.helperCount) {
+            binds.inverseBindInto(helper, inverse)
+            inverse.copyInto(helperInverseBinds, helper * 16)
         }
         groupBySlot = IntArray(heads.size) { slot -> binds.groupOf(heads[slot]) }
         var bound = 0
@@ -82,7 +94,7 @@ class MuscleLayerSkinner(
     private fun writeHead(frame: AnatomyFrame, slot: Int, group: Int, out: FloatArray) {
         val count = frame.pointCounts[slot]
         val path = frame.statuses[slot] == PathStatus.VALID.ordinal && count >= 2
-        val total = if (path) arcLength(frame, slot, count) else 0.0
+        val total = if (path) sampler.arcLength(frame, slot, count) else 0.0
         if (!path || !(total > 0.0) || !total.isFinite()) {
             // A head with no path has no frame to follow. Identity leaves its vertices at the bind
             // instead of at NaN or at last frame's pose; the instance is not drawn either way.
@@ -93,14 +105,60 @@ class MuscleLayerSkinner(
         }
         val stations = binds.stations
         for (station in 0 until binds.stationCount) {
-            sampleInto(frame, slot, count, total, stations[station])
-            writeMatrix(world, rig.inverseBinds[binds.paletteIndex(binds.helperIndexOf(group, station))],
-                out, helperOffset(group, station))
+            val helper = binds.helperIndexOf(group, station)
+            sampler.frameInto(frame, slot, count, total, stations[station])
+            writeMatrix(sampler.world, helperInverseBinds, helper * 16, out, helperOffset(group, station))
         }
     }
 
+    private fun helperOffset(group: Int, station: Int): Int =
+        binds.paletteIndex(binds.helperIndexOf(group, station)) * 16
+
+    private fun writeMatrix(
+        world: FloatArray, inverseBind: FloatArray, inverseOffset: Int, out: FloatArray, offset: Int
+    ) {
+        for (column in 0 until 4) {
+            for (row in 0 until 4) {
+                var sum = 0f
+                for (k in 0 until 4) sum += world[k * 4 + row] * inverseBind[inverseOffset + column * 4 + k]
+                out[offset + column * 4 + row] = sum
+            }
+        }
+    }
+
+    private fun identityInto(out: FloatArray, offset: Int) {
+        for (entry in 0 until 16) out[offset + entry] = 0f
+        out[offset] = 1f
+        out[offset + 5] = 1f
+        out[offset + 10] = 1f
+        out[offset + 15] = 1f
+    }
+
+    // Reused every frame: a per-frame allocation here is a per-frame GC cost on the render thread.
+    private val sampler = HelperFrameSampler(unitsPerMetre, pointCapacity)
+}
+
+/**
+ * One helper station's world frame, sampled off a solved head path in the rig's asset space.
+ *
+ * The skinner and the rest-pose rebind both read a helper frame through this one implementation: if
+ * they disagreed by a float, a body whose bind was re-solved here would still deform at its own rest.
+ */
+internal class HelperFrameSampler(private val unitsPerMetre: Float, pointCapacity: Int) {
+
+    /** Column-major 4x4 the last [frameInto] produced. */
+    val world = FloatArray(16)
+
+    private val cumulative = DoubleArray(pointCapacity)
+    private val pointEngine = Vector3()
+    private val axisEngine = Vector3()
+    private val assetPoint = FloatArray(3)
+    private val assetAxis = FloatArray(3)
+    private val enginePoint = FloatArray(3)
+    private val basisAsset = FloatArray(9)
+
     /** Arc length from the first point to every later one; the last entry is the head's total. */
-    private fun arcLength(frame: AnatomyFrame, slot: Int, count: Int): Double {
+    fun arcLength(frame: AnatomyFrame, slot: Int, count: Int): Double {
         cumulative[0] = 0.0
         for (index in 1 until count) {
             var sum = 0.0
@@ -117,10 +175,10 @@ class MuscleLayerSkinner(
     }
 
     /**
-     * Rewrites [world] with the helper frame at [station]: the point and the path's own direction,
+     * Writes [world] with the helper frame at [station]: the point and the path's own direction,
      * carried into the rig's asset space the way the exporter carries a bind.
      */
-    private fun sampleInto(frame: AnatomyFrame, slot: Int, count: Int, total: Double, station: Float) {
+    fun frameInto(frame: AnatomyFrame, slot: Int, count: Int, total: Double, station: Float) {
         val target = total * station.toDouble()
         var segment = 0
         while (segment < count - 2 && cumulative[segment + 1] < target) segment++
@@ -195,35 +253,4 @@ class MuscleLayerSkinner(
         world[8] = basisAsset[6]; world[9] = basisAsset[7]; world[10] = basisAsset[8]; world[11] = 0f
         world[12] = point[0]; world[13] = point[1]; world[14] = point[2]; world[15] = 1f
     }
-
-    private fun helperOffset(group: Int, station: Int): Int =
-        binds.paletteIndex(binds.helperIndexOf(group, station)) * 16
-
-    private fun writeMatrix(world: FloatArray, inverseBind: FloatArray, out: FloatArray, offset: Int) {
-        for (column in 0 until 4) {
-            for (row in 0 until 4) {
-                var sum = 0f
-                for (k in 0 until 4) sum += world[k * 4 + row] * inverseBind[column * 4 + k]
-                out[offset + column * 4 + row] = sum
-            }
-        }
-    }
-
-    private fun identityInto(out: FloatArray, offset: Int) {
-        for (entry in 0 until 16) out[offset + entry] = 0f
-        out[offset] = 1f
-        out[offset + 5] = 1f
-        out[offset + 10] = 1f
-        out[offset + 15] = 1f
-    }
-
-    // Reused every frame: a per-frame allocation here is a per-frame GC cost on the render thread.
-    private val cumulative = DoubleArray(pointCapacity)
-    private val pointEngine = Vector3()
-    private val axisEngine = Vector3()
-    private val assetPoint = FloatArray(3)
-    private val assetAxis = FloatArray(3)
-    private val enginePoint = FloatArray(3)
-    private val basisAsset = FloatArray(9)
-    private val world = FloatArray(16)
 }
