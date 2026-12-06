@@ -23,6 +23,12 @@ internal class MonkBodyFixture private constructor(
 ) {
 
     val vertexCount: Int get() = bindPositions.size / 3
+
+    /** The skin slot's joint index, for a gate that has to name the bone a vertex belongs to. */
+    fun jointOf(vertex: Int, slot: Int): Int = joints[vertex * 4 + slot]
+
+    /** The skin slot's weight, for the same reason. */
+    fun weightOf(vertex: Int, slot: Int): Float = weights[vertex * 4 + slot]
     val triangleCount: Int get() = indices.size / 3
 
     /** The bind surface carried by a skinning palette: four weighted matrices per vertex. */

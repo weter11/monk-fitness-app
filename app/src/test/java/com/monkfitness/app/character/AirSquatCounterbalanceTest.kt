@@ -63,7 +63,6 @@ class AirSquatCounterbalanceTest {
         val dx = hand.x - shoulder.x
         val dy = hand.y - shoulder.y
         val dz = hand.z - shoulder.z
-        val reach = sqrt(dx * dx + dy * dy + dz * dz)
 
         val clavicleLength = sqrt(
             (shoulder.x - chest.x) * (shoulder.x - chest.x) +
@@ -79,7 +78,9 @@ class AirSquatCounterbalanceTest {
         return Phase(
             progress = progress,
             // Anterior flexion: 0 is the arm hanging straight down, 90 is horizontal forward.
-            shoulderFlexionDegrees = degrees(acos((-dy / reach).coerceIn(-1f, 1f))),
+            // Measured in the sagittal plane only, so the idle arm's lateral abduction does not read
+            // as forward flexion.
+            shoulderFlexionDegrees = degrees(kotlin.math.atan2(dx, -dy)),
             elbowInteriorDegrees = interiorDegrees(shoulder, elbow, hand),
             handMinusShoulderY = dy,
             handMinusShoulderX = dx,
@@ -105,9 +106,12 @@ class AirSquatCounterbalanceTest {
             top.handBelowHip > 0f
         )
         assertTrue(
-            "the hanging hand must stay on the shoulder's own lateral line (a bent or abducted arm " +
-                "swings it out): %.1f mm out".format(kotlin.math.abs(top.handMinusShoulderZ) / unitsPerMetre * 1000f),
-            kotlin.math.abs(top.handMinusShoulderZ) <= 2f
+            "the hanging hand must sit just outboard of the tunic's hip flare, not on the shoulder's " +
+                "lateral line (a vertical arm buries the hand in the skirt): %.1f mm out".format(
+                    -top.handMinusShoulderZ / unitsPerMetre * 1000f
+                ),
+            -top.handMinusShoulderZ >= 0.030f * unitsPerMetre &&
+                -top.handMinusShoulderZ <= 0.160f * unitsPerMetre
         )
         // The chain's 0.98 extension cap, not a locked-out 1.0, is its straightest: 156.9 degrees.
         assertTrue(

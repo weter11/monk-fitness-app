@@ -145,10 +145,22 @@ class AppearanceAssetTest {
             }
             assertTrue("${preset.id} garment must use the torso", used.any { it in torso })
             assertTrue("${preset.id} garment must use the legs", used.any { it in legs })
+            // A sleeved robe is bound to the arm it covers and a shoe to the toe it holds; what no
+            // wardrobe may do is follow a hand (a cuff that rides a finger shears at the wrist).
+            val sleevesAndFeet = if (preset.clothBones > 0) {
+                setOf("LeftArm", "RightArm", "LeftForeArm", "RightForeArm",
+                    "LeftToeBase", "RightToeBase")
+            } else {
+                emptySet()
+            }
             assertEquals(
-                "${preset.id} garment binds ${used - torso - legs - cloth}",
+                "${preset.id} garment binds ${used - torso - legs - cloth - sleevesAndFeet}",
                 emptySet<String>(),
-                used - torso - legs - cloth
+                used - torso - legs - cloth - sleevesAndFeet
+            )
+            assertTrue(
+                "${preset.id} garment must not bind a hand",
+                used.none { it.startsWith("LeftHand") || it.startsWith("RightHand") }
             )
         }
     }
@@ -330,7 +342,9 @@ class AppearanceAssetTest {
             // A robe covers the leg to the ankle; a shorts set stops above the knee. Either is a cut,
             // and neither may reach the floor.
             val fullLength = low < knee
-            assertTrue("${preset.id} garment reaches the floor at ${low} m", low > 0.03f)
+            // The monk wears shoes: his wardrobe is the only one that may touch the ground.
+            val floor = if (preset.clothBones > 0) 0f else 0.03f
+            assertTrue("${preset.id} garment reaches the floor at ${low} m", low > floor)
             if (!fullLength) {
                 assertTrue(
                     "${preset.id} garment starts at ${low} m, at or below the knee at ${knee} m",
@@ -362,13 +376,15 @@ class AppearanceAssetTest {
                 )
             }
             // The body's widest point is a hand hanging beside the hip, so cloth over a hip may stand a
-            // centimetre or two outside it and still be worn rather than carried. A cape would be much
-            // wider than that.
+            // centimetre or two outside it and still be worn rather than carried. A loose sleeve hangs
+            // outboard of the arm it covers, so a robe gets the sleeve's own width on top of that; a
+            // cape would be much wider than either.
             val widest = (0 until garment.vertexCount).maxOf { abs(garment.positions[it * 3]) }
             val bodyWidest = skin(preset).maxOf { abs(it[0]) }
+            val sleeveAllowance = if (preset.clothBones > 0) 0.04f else 0.02f
             assertTrue(
                 "${preset.id} garment reaches ${widest} m across, the body ${bodyWidest} m",
-                widest < bodyWidest + 0.02f
+                widest < bodyWidest + sleeveAllowance
             )
         }
     }
@@ -512,16 +528,20 @@ class AppearanceAssetTest {
         for (preset in CharacterPreset.entries) {
             val parts = appearance(preset).parts
             val total = parts.sumOf { it.triangleCount }
-            assertTrue("${preset.id} wardrobe costs $total triangles", total in 1..12_000)
+            // The robe is cut from the body's own surface, so its budget is the body's own cost: a
+            // wardrobe that outweighs the figure it dresses is the line worth holding, not a constant.
+            val bodyCost = body(preset).triangleCount
+            assertTrue("${preset.id} wardrobe costs $total triangles", total in 1..bodyCost)
             val hair = parts.filter { it.name.startsWith("Hair_") }
             if (preset.clothBones == 0) assertEquals("three haircuts", 3, hair.size)
             for (part in hair) {
                 assertTrue("${preset.id} ${part.name} costs ${part.triangleCount} triangles", part.triangleCount < 5_000)
             }
             val garment = parts.first { it.name == AppearanceDefaults.forPreset(preset).apparel.meshName }
+            val garmentBudget = if (preset.clothBones > 0) bodyCost else 3_000
             assertTrue(
                 "${preset.id} garment set costs ${garment.triangleCount} triangles",
-                garment.triangleCount in 1..3_000
+                garment.triangleCount in 1..garmentBudget
             )
             val body = body(preset)
             assertTrue(

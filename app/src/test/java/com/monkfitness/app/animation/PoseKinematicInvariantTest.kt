@@ -777,7 +777,9 @@ class PoseKinematicInvariantTest {
          *
          * The squat family's seams were re-measured when its gaze was levelled: the neck-to-head link
          * now stays vertical instead of being carried down with the sternum, so a LOOP wrap moves the
-         * head by a different distance at progress 1 -> 0.
+         * head by a different distance at progress 1 -> 0. The air squat's seam also shrank by 24 mm
+         * when the idle arm was relaxed (14 -> 11 degrees of abduction and a sagittal elbow pole): the
+         * hand starts the rep 29 mm closer to the shoulder's lateral line, so the wrap moves it less.
          */
         val knownLoopSeamJumps: Map<String, Float> = mapOf(
             "ankle_mobility_standard" to 122.584f,
@@ -790,7 +792,7 @@ class PoseKinematicInvariantTest {
             "ninety_ninety_hips" to 1283.678f,
             "pike_pushup_standard" to 434.276f,
             "scapular_retraction_hold" to 197.151f,
-            "squat_standard" to 768.461f,
+            "squat_standard" to 761.499f,
             "squat_sumo" to 812.355f,
             "superman_prone" to 316.989f,
             "wall_sit_hold" to 291.447f,

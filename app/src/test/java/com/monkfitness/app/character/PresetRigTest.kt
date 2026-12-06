@@ -140,6 +140,16 @@ class PresetRigTest {
     )
 
     /**
+     * The regenerated athletic asset mirrors the right-hand digits onto its own −x side. HEAD's
+     * baseline pre-dates that fix and still authors both hands at the same +x offsets, so these five
+     * are the joints the corrected preset no longer shares with the baseline. Each must actually
+     * differ (asserted above) so a stale exemption cannot hide a missing fix.
+     */
+    private val MALE_ATHLETIC_AUTHORED = setOf(
+        "RightHandThumb", "RightHandIndex", "RightHandMiddle", "RightHandRing", "RightHandPinky"
+    )
+
+    /**
      * The female asset authors the humeral head itself — that is the one joint that makes her read as
      * her own frame rather than a narrow male — and the elbow, hand and digits hang off it, so they
      * carry its offset without stating one of their own.
@@ -148,8 +158,8 @@ class PresetRigTest {
 
     private fun movedPivots(preset: CharacterPreset): Set<String> = when (preset) {
         CharacterPreset.MONK -> MONK_AUTHORED
+        CharacterPreset.MALE_ATHLETIC -> MALE_ATHLETIC_AUTHORED
         CharacterPreset.FEMALE_ATHLETIC -> FEMALE_AUTHORED
-        else -> emptySet()
     }
 
     /** A joint whose nearest authored ancestor moved with it: it states no offset of its own. */
