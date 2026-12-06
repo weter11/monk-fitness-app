@@ -89,7 +89,7 @@ REST_BONES = [
 # The MPFB base mesh's own A-pose: 41.12 degrees of abduction about the forward axis, measured from
 # its `l-shoulder`/`l-elbow` markers (`generate_body.read_joint_markers`). Arms-down is what the
 # athletic bodies shipped in, so the stance is a parameter of the table, not of the writer.
-ARM_ABDUCTION_DEGREES = 41.12474284
+from character_constants import ARM_ABDUCTION_DEGREES  # noqa: E402
 
 # The one row a body may re-place. Every other joint is the frozen table, but the humeral head is a
 # property of the frame: MPFB's female shoulder markers sit 26 mm inboard per side of the male ones,
@@ -176,7 +176,9 @@ MAX_TRIANGLES = 40_000
 BIND_TOLERANCE = 1e-3
 MAX_INFLUENCES = 4
 
-SKIN = {"baseColor": [0.78, 0.66, 0.58, 1.0], "roughness": 0.55}  # rgba, written as-is
+# Roughness 0.74, not 0.55: at 0.55 the key light laid a white sheen across the chest and the face
+# flattened into it. The albedo is a shade deeper so the lit skin keeps its form under that key.
+from character_constants import SKIN  # noqa: E402  # rgba, written as-is
 
 
 def joint_positions(bones=None):
@@ -214,6 +216,80 @@ def _weld_positions(positions, quantum=1e-4):
     keys = np.round(np.asarray(positions, dtype=np.float64) / quantum).astype(np.int64)
     _, inverse = np.unique(keys, axis=0, return_inverse=True)
     return inverse.reshape(-1)
+
+
+def _smoothstep(x, low, high):
+    t = np.clip((np.asarray(x, dtype=np.float64) - low) / (high - low), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def spine_ramp(weights, positions, names, low=1.10, top=1.45, rise=0.22):
+    """Spend the trunk's hand-over along the whole back instead of across one edge.
+
+    A squat tilts the pelvis 26 degrees and holds the chest up, so `Hips` and `Spine` turn together
+    and the entire bend has to happen between `Spine` and `Chest`. Measured on the shipped male the
+    two bones step 0.38 of weight between neighbouring vertices, which stretches that edge 6.2x at
+    the bottom of the squat. A monotone ramp from the hips to the chest, sampled over half a metre of
+    back, keeps every step small enough that the surface bends instead of tearing.
+    """
+    columns = [names.index(name) for name in SPINE_CHAIN if name in names]
+    if len(columns) < 3:
+        return weights
+    y = np.asarray(positions, dtype=np.float64)[:, 1]
+    chest = _smoothstep(y, low, top)
+    spine = _smoothstep(y, low - rise, low + 0.02) * (1.0 - chest)
+    hips = np.clip(1.0 - chest - spine, 0.0, 1.0)
+    total = chest + spine + hips
+    chain = weights[:, columns].sum(axis=1)
+    out = weights.copy()
+    for column, share in zip(columns, (hips / total, spine / total, chest / total)):
+        out[:, column] = chain * share
+    return out
+
+
+def _joint_centres(document, names):
+    """Every skin joint's rest position; the rig is translation-only, so the offsets accumulate."""
+    nodes = document["nodes"]
+    centres = {}
+
+    def walk(index, base):
+        node = nodes[index]
+        here = base + np.asarray(node.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+        centres[index] = here
+        for child in node.get("children", []):
+            walk(child, here)
+
+    for root in document["scenes"][document.get("scene", 0)]["nodes"]:
+        walk(root, np.zeros(3))
+    return np.array([centres[index] for index in document["skins"][0]["joints"]])
+
+
+def joint_band(positions, centres, radius=None):
+    """Vertices close enough to a tearing joint that its hand-over belongs to them."""
+    points = np.asarray(positions, dtype=np.float64)
+    gaps = np.linalg.norm(points[:, None, :] - centres[None, :, :], axis=2)
+    return gaps.min(axis=1) < (TRUNK_JOINT_RADIUS if radius is None else radius)
+
+
+def trunk_resmooth(weights, faces, positions, names, centres):
+    """The body's back under flexion: relax the trunk, ramp the spine, then spend the joints.
+
+    20 global passes spread the inherited steps, the ramp monotones the spine chain, and 40 more
+    passes inside 16 cm of each tearing joint spend the gradient where the mesh actually shears.
+    Returns weights in the same (vertex, joint) layout it was given.
+    """
+    tips = np.zeros(len(positions), dtype=bool)
+    for name in TRUNK_TIPS:
+        if name in names:
+            tips |= weights[:, names.index(name)] > 0.02
+    weight = smooth_weights(weights, faces, positions, iterations=20, blend=0.5, threshold=0.0,
+                            band=~tips)
+    weight = spine_ramp(weight, positions, names)
+    band = np.zeros(len(positions), dtype=bool)
+    for name in TRUNK_JOINTS:
+        if name in names:
+            band |= joint_band(positions, centres[[names.index(name)]])
+    return smooth_weights(weight, faces, positions, iterations=40, blend=0.5, threshold=0.0, band=band)
 
 
 # How far a collinear sliver's tip moves off its own line: far enough for real area, invisible at any
@@ -334,7 +410,7 @@ def repair_surface(positions, normals, faces, weld=1e-5, min_area=1e-12):
 
 
 
-def smooth_weights(weights, faces, positions, iterations=4, blend=0.5, threshold=0.30):
+def smooth_weights(weights, faces, positions, iterations=4, blend=0.5, threshold=0.30, band=None):
     """Diffuse the weight field where it steps, over the mesh's own edges.
 
     A Laplacian average is the identity on a constant field, so a surface one bone owns is untouched
@@ -342,6 +418,10 @@ def smooth_weights(weights, faces, positions, iterations=4, blend=0.5, threshold
     the deltoid. Vertices whose worst edge step is already below `threshold` keep their bytes; the
     weld matters because two corners of one UV seam are the same surface, and diffusing them apart is
     what tears a chart open.
+
+    `band` restricts the diffusion to a set of vertices and freezes the rest: the neighbours outside
+    carry the boundary value, so a shoulder that has to hand over to the chest and the arm relaxes
+    across the whole girdle instead of stopping at the first edge that was already under threshold.
     """
     positions = np.asarray(positions, dtype=np.float64)
     faces = np.asarray(faces, dtype=np.int64)
@@ -355,6 +435,10 @@ def smooth_weights(weights, faces, positions, iterations=4, blend=0.5, threshold
     count = np.ones(canon_count, dtype=np.float64)
     np.add.at(count, edges[:, 0], 1.0)
     np.add.at(count, edges[:, 1], 1.0)
+    if band is not None:
+        # The mask arrives per vertex, but the diffusion runs on welded corners.
+        corners = np.bincount(inverse[band.astype(bool)], minlength=canon_count)
+        band = corners > 0
     field = np.zeros((canon_count, np.asarray(weights).shape[1]), dtype=np.float64)
     np.add.at(field, inverse, np.asarray(weights, dtype=np.float64))
     field /= np.bincount(inverse, minlength=canon_count)[:, None]
@@ -368,15 +452,18 @@ def smooth_weights(weights, faces, positions, iterations=4, blend=0.5, threshold
         step = np.zeros(canon_count, dtype=np.float64)
         np.maximum.at(step, edges[:, 0], delta)
         np.maximum.at(step, edges[:, 1], delta)
-        hot = step > threshold
+        hot = band if band is not None else step > threshold
         if not hot.any():
             break
         # One ring out, so the shoulder of a step relaxes with its crest instead of leaving a new
-        # corner one edge away from it.
+        # corner one edge away from it. The ring is deliberately allowed to cross the band: clipping
+        # it back to the band froze the crest against the surrounding field, which is why the girdle
+        # pass only moved the worst step from 0.275 to 0.246 while the deltoid still creased at 90°.
         ring = hot.copy()
         ring[edges[hot[edges[:, 0]], 1]] = True
         ring[edges[hot[edges[:, 1]], 0]] = True
-        field[ring] = (1.0 - blend) * field[ring] + blend * average[ring]
+        previous = field[ring]
+        field[ring] = (1.0 - blend) * previous + blend * average[ring]
     return field[inverse]
 
 
@@ -500,7 +587,7 @@ def build(npz_path, out_path, gender, check, bones=None):
         ],
         "materials": [
             {"name": "Skin", "pbrMetallicRoughness": {"baseColorFactor": SKIN["baseColor"],
-                                                     "metallicFactor": 0.0,
+                                                     "metallicFactor": SKIN["metallic"],
                                                      "roughnessFactor": SKIN["roughness"]}},
             {"name": "Ground", "doubleSided": True,
              "pbrMetallicRoughness": {"baseColorFactor": [0.16, 0.17, 0.19, 1.0],
@@ -545,16 +632,220 @@ def build(npz_path, out_path, gender, check, bones=None):
     return report
 
 
+SHOULDER_GIRDLE = ("Chest", "Neck", "LeftShoulder", "RightShoulder", "LeftScapula", "RightScapula",
+                   "LeftArm", "RightArm")
+ARM_HINGES = ("LeftArm", "RightArm", "LeftForeArm", "RightForeArm")
+LEG_HINGES = ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")
+# The spine hands the whole lumbar to `Spine` in one edge (0.87 Spine next to 0.50/0.50 Spine/Chest),
+# and the crotch centreline carries a share of both thighs; both need more than the global pass.
+TORSO_MIDLINE = ("Spine", "Chest")
+PELVIS_GIRDLE = ("Hips", "LeftUpLeg", "RightUpLeg")
+SPINE_CHAIN = ("Hips", "Spine", "Chest")
+# Hands, feet and the skull take no part in the trunk's hand-overs; letting diffusion reach them
+# blurs the fingers and the face for nothing.
+TRUNK_TIPS = ("LeftHand", "RightHand", "LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase", "Head")
+# The joints whose relative rotation tears the back: 26 degrees at the lumbar, 63 at the hip, 82 at
+# the shoulder in a full squat. Each gets its own relaxation inside this radius.
+TRUNK_JOINTS = ("Spine", "LeftArm", "RightArm", "LeftUpLeg", "RightUpLeg")
+TRUNK_JOINT_RADIUS = 0.16
+COMPONENT_OF = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
+WIDTH_OF = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+
+def _read_glb(path):
+    raw = open(path, "rb").read()
+    magic, _version, length = struct.unpack_from("<III", raw, 0)
+    if magic != 0x46546C67:
+        raise SystemExit("%s is not a GLB" % path)
+    offset, document, binary = 12, None, None
+    while offset < length:
+        size, kind = struct.unpack_from("<II", raw, offset)
+        chunk = raw[offset + 8: offset + 8 + size]
+        if kind == 0x4E4F534A:
+            document = json.loads(chunk)
+        elif kind == 0x004E4942:
+            binary = chunk
+        offset += 8 + size
+    return document, binary
+
+
+def _write_glb(path, document, binary):
+    text = json.dumps(document, separators=(",", ":")).encode()
+    while len(text) % 4:
+        text += b" "
+    body = binary + b"\x00" * (-len(binary) % 4)
+    total = 12 + 8 + len(text) + 8 + len(body)
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<III", 0x46546C67, 2, total))
+        fh.write(struct.pack("<II", len(text), 0x4E4F534A))
+        fh.write(text)
+        fh.write(struct.pack("<II", len(body), 0x004E4942))
+        fh.write(body)
+
+
+def _accessor(document, binary, index):
+    item = document["accessors"][index]
+    view = document["bufferViews"][item["bufferView"]]
+    dtype = COMPONENT_OF[item["componentType"]]
+    width = WIDTH_OF[item["type"]]
+    start = view.get("byteOffset", 0) + item.get("byteOffset", 0)
+    stride = view.get("byteStride", 0) or np.dtype(dtype).itemsize * width
+    rows = np.empty((item["count"], width), dtype=dtype)
+    if stride == np.dtype(dtype).itemsize * width:
+        rows[:] = np.frombuffer(binary, dtype=dtype, count=item["count"] * width,
+                                offset=start).reshape(-1, width)
+    else:
+        for row in range(item["count"]):
+            rows[row] = np.frombuffer(binary, dtype=dtype, count=width, offset=start + row * stride)
+    return rows
+
+
+def _store(document, binary, index, rows):
+    item = document["accessors"][index]
+    view = document["bufferViews"][item["bufferView"]]
+    dtype = COMPONENT_OF[item["componentType"]]
+    width = WIDTH_OF[item["type"]]
+    start = view.get("byteOffset", 0) + item.get("byteOffset", 0)
+    stride = view.get("byteStride", 0) or np.dtype(dtype).itemsize * width
+    flat = np.ascontiguousarray(rows, dtype=dtype)
+    if stride == np.dtype(dtype).itemsize * width:
+        binary[start:start + flat.nbytes] = flat.tobytes()
+    else:
+        for row in range(len(flat)):
+            binary[start + row * stride: start + row * stride + flat[row].nbytes] = flat[row].tobytes()
+
+
+def _skinned_primitive(document):
+    for mesh in document["meshes"]:
+        if "HumanoidBody" not in mesh["name"]:
+            continue
+        for primitive in mesh["primitives"]:
+            if "JOINTS_0" in primitive["attributes"]:
+                return primitive
+    raise SystemExit("no skinned body primitive in the asset")
+
+
+def _worst_edge_step(weights, faces, mask):
+    """Half the L1 distance between the two weight vectors of the most disagreeing band edge."""
+    pairs = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
+    pairs = np.unique(np.sort(pairs, axis=1), axis=0)
+    pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+    keep = mask[pairs[:, 0]] | mask[pairs[:, 1]]
+    pairs = pairs[keep]
+    if not len(pairs):
+        return 0.0
+    return float((0.5 * np.abs(weights[pairs[:, 0]] - weights[pairs[:, 1]]).sum(axis=1)).max())
+
+
+def resmooth_glb(src, out, layer1=True, trunk=True):
+    """Re-diffuse the skin weights of a shipped body without touching a single vertex.
+
+    Layer 1's shoulder problem is a weight problem, not a geometry problem: the trapezius hands the
+    whole deltoid to `Arm` in one edge, so at ninety degrees of abduction the shoulder creases like a
+    box. The GLB is therefore rewritten in place — only `JOINTS_0` and `WEIGHTS_0` change — which
+    keeps the bind vertices bit-identical and the muscle meshes contained.
+    """
+    document, binary = _read_glb(src)
+    binary = bytearray(binary)
+    primitive = _skinned_primitive(document)
+    attributes = primitive["attributes"]
+    names = [document["nodes"][i]["name"] for i in document["skins"][0]["joints"]]
+    positions = _accessor(document, binary, attributes["POSITION"]).astype(np.float64)
+    joints = _accessor(document, binary, attributes["JOINTS_0"]).astype(np.int64)
+    weights = _accessor(document, binary, attributes["WEIGHTS_0"]).astype(np.float64)
+    faces = _accessor(document, binary, primitive["indices"]).reshape(-1, 3).astype(np.int64)
+
+    dense = np.zeros((len(positions), len(names)), dtype=np.float64)
+    np.add.at(dense, (np.repeat(np.arange(len(positions)), 4), joints.reshape(-1)), weights.reshape(-1))
+    # A slot the exporter padded with a duplicate of joint 0 must not double-count its weight.
+    total = dense.sum(axis=1, keepdims=True)
+    dense = np.divide(dense, total, out=np.zeros_like(dense), where=total > 1e-12)
+
+    def band(joint_names, floor=0.02):
+        columns = [names.index(name) for name in joint_names if name in names]
+        if not columns:
+            return np.zeros(len(positions), dtype=bool)
+        return dense[:, columns].sum(axis=1) > floor
+
+    girdle = band(SHOULDER_GIRDLE)
+    hinges = band(ARM_HINGES + LEG_HINGES)
+    lumbar = band(TORSO_MIDLINE)
+    pelvis = band(PELVIS_GIRDLE)
+    before = _worst_edge_step(dense, faces, girdle)
+
+    if layer1:
+        smoothed = smooth_weights(dense, faces, positions, iterations=4, blend=0.5, threshold=0.30)
+        smoothed = smooth_weights(smoothed, faces, positions, iterations=24, blend=0.60,
+                                  threshold=0.0, band=girdle)
+        smoothed = smooth_weights(smoothed, faces, positions, iterations=8, blend=0.45,
+                                  threshold=0.0, band=hinges)
+        smoothed = smooth_weights(smoothed, faces, positions, iterations=20, blend=0.55,
+                                  threshold=0.0, band=lumbar)
+        smoothed = smooth_weights(smoothed, faces, positions, iterations=16, blend=0.55,
+                                  threshold=0.0, band=pelvis)
+    else:
+        smoothed = dense
+    if trunk:
+        smoothed = trunk_resmooth(smoothed, faces, positions, names, _joint_centres(document, names))
+    after = _worst_edge_step(smoothed, faces, girdle)
+
+    # Top four, then renormalise: the contract the validator enforces on the drawn asset.
+    order = np.argsort(-smoothed, axis=1)[:, :MAX_INFLUENCES]
+    picked = np.take_along_axis(smoothed, order, axis=1)
+    picked[picked < 1e-4] = 0.0
+    picked /= picked.sum(axis=1, keepdims=True)
+    # Keep the slots in descending weight order, which is the order the exporter writes.
+    rank = np.argsort(-picked, axis=1)
+    picked = np.take_along_axis(picked, rank, axis=1)
+    order = np.take_along_axis(order, rank, axis=1)
+
+    _store(document, binary, attributes["JOINTS_0"], order.astype(np.uint8))
+    _store(document, binary, attributes["WEIGHTS_0"], picked.astype(np.float32))
+    _write_glb(out, document, binary)
+
+    after_dense = np.zeros_like(dense)
+    np.add.at(after_dense, (np.repeat(np.arange(len(picked)), MAX_INFLUENCES), order.reshape(-1)),
+              picked.reshape(-1))
+    moved = float(np.abs(after_dense - dense).sum(axis=1).max())
+    return {
+        "asset": os.path.basename(out),
+        "vertices": int(len(positions)),
+        "joints": len(names),
+        "girdle_vertices": int(girdle.sum()),
+        "hinge_vertices": int(hinges.sum()),
+        "shoulder_edge_step_before": round(before, 4),
+        "shoulder_edge_step_after": round(after, 4),
+        "largest_vertex_weight_change": round(moved, 4),
+        "influences_max": int((picked > 1e-5).sum(axis=1).max()),
+        "weights_sum_min": round(float(picked.sum(axis=1).min()), 6),
+        "weights_sum_max": round(float(picked.sum(axis=1).max()), 6),
+        "bytes": os.path.getsize(out),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--npz", required=True)
+    ap.add_argument("--npz", default=None)
     ap.add_argument("--out", required=True)
     ap.add_argument("--gender", default="male")
-    ap.add_argument("--report", required=True)
+    ap.add_argument("--report", default=None)
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--arm-abduction", type=float, default=ARM_ABDUCTION_DEGREES,
                     help="bind-stance arm abduction in degrees; 0 reproduces the arms-down stance")
+    ap.add_argument("--resmooth", default=None,
+                    help="rewrite a shipped body GLB's skin weights in place instead of building from npz")
+    ap.add_argument("--trunk-only", action="store_true",
+                    help="with --resmooth, run only the trunk pass on an already resmoothed body")
     a = ap.parse_args()
+    if a.resmooth:
+        report = resmooth_glb(a.resmooth, a.out, layer1=not a.trunk_only)
+        if a.report:
+            with open(a.report, "w") as fh:
+                json.dump(report, fh, indent=1)
+        print("RESMOOTH " + json.dumps(report))
+        return
+    if not a.npz or not a.report:
+        raise SystemExit("--npz and --report are required unless --resmooth is given")
     report = build(a.npz, a.out, a.gender, a.check,
                    bones_for(a.arm_abduction, table_for(a.gender),
                              shoulder=SHOULDER_METRES.get(a.gender)))

@@ -33,8 +33,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, HERE)
 
-from export_glb import BONES, SKIN_ORDER, Buffer, joint_positions, smooth_weights  # noqa: E402
+from export_glb import (BONES, SKIN_ORDER, Buffer, joint_positions, smooth_weights,  # noqa: E402
+                        trunk_resmooth)
 from export_appearance import tangents_from_uv  # noqa: E402
+from character_constants import (APPAREL_METALLIC, APPAREL_ROUGHNESS,  # noqa: E402
+                                 SKIN_ROUGHNESS, SHEEN_ROUGHNESS, SHEEN)
 
 # Ten bones after the rig's 52. Rest offsets are metres in glTF space (Y up, +Z forward), measured
 # from the parent. The sash hangs in front of the hips, the hem bones sit at the tunic's front and
@@ -75,6 +78,12 @@ LINEN_SIZE = 1024
 def srgb(value):
     """8-bit display channel from a 0..1 authoring value."""
     return np.clip(value * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+
+def linear(value):
+    """An sRGB authoring value as the linear channel glTF COLOR_0 carries."""
+    v = np.clip(np.asarray(value, np.float64), 0.0, 1.0)
+    return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
 
 
 def png_bytes(image, gray=False):
@@ -215,17 +224,27 @@ LIP_TONE = np.array([0.60, 0.34, 0.32], np.float32)
 BROW_TONE = np.array([0.075, 0.055, 0.045], np.float32)
 SCALP_TONE = np.array([0.70, 0.525, 0.415], np.float32)
 
-# Linear-space vertex tints for the three garments. The linen map is an unbleached neutral, so these
-# are what give the tunic its saffron, the trousers their charcoal and the sash its dark belt. The
-# values are linear because glTF COLOR_0 is not sRGB-decoded.
-GARMENT_TINTS = {
-    "Tunic": (0.55, 0.12, 0.006, 1.0),           # saffron / ochre
-    "Trousers_L": (0.020, 0.020, 0.023, 1.0),    # charcoal
-    "Trousers_R": (0.020, 0.020, 0.023, 1.0),
-    "Sash_Band": (0.050, 0.022, 0.008, 1.0),     # dark leather-brown belt
-    "Sash_Tail_L": (0.050, 0.022, 0.008, 1.0),
-    "Sash_Tail_R": (0.050, 0.022, 0.008, 1.0),
+# sRGB albedo for the wardrobe, one entry per cut panel. A robe has to read as cloth at arm's length
+# under a single key light: the whole garment used to sit below 0.06 linear (a black silhouette with a
+# saffron bib), because these numbers were written in the linear space COLOR_0 needs and read as if
+# they were sRGB. The table is authored in the space a designer picks colours in, and converted once.
+GARMENT_ALBEDO = {
+    "Tunic": (0.38, 0.33, 0.26),        # warm ochre-slate monastic cloth
+    "Collar_L": (0.35, 0.30, 0.23),     # the crossed wrap, a shade deeper than the body of the robe
+    "Collar_R": (0.33, 0.28, 0.21),
+    "Trim": (0.30, 0.25, 0.19),         # hem, cuff and neckline bands
+    "Trousers": (0.30, 0.31, 0.34),     # muted indigo-grey: reads as cloth, not as a silhouette
+    "ShinWrap_L": (0.55, 0.52, 0.45),   # off-white calf bindings, lighter than everything above them
+    "ShinWrap_R": (0.55, 0.52, 0.45),
+    "Shoe_L": (0.22, 0.19, 0.16),       # dark brown cloth shoes
+    "Shoe_R": (0.22, 0.19, 0.16),
+    "Sash_Band": (0.18, 0.15, 0.12),    # dark charcoal-brown belt, the darkest thing worn
+    "Sash_Knot": (0.18, 0.15, 0.12),
+    "Sash_Tail_L": (0.18, 0.15, 0.12),
+    "Sash_Tail_R": (0.18, 0.15, 0.12),
 }
+GARMENT_TINTS = {name: tuple(float(c) for c in linear(rgb)) + (1.0,)
+                 for name, rgb in GARMENT_ALBEDO.items()}
 
 
 def build_skin_textures(npz, masks, size=TEXTURE_SIZE, normal_size=1024, rough_size=512):
@@ -289,7 +308,9 @@ def build_skin_textures(npz, masks, size=TEXTURE_SIZE, normal_size=1024, rough_s
     normal_rgb = srgb(normal * 0.5 + 0.5)
 
     rough_small = smooth_noise((rough_size, rough_size), 48, rng, 2)
-    roughness = 0.56 + 0.06 * (rough_small - 0.5)
+    # A matte skin: 0.56 put a broad white highlight on the forehead and the shoulder that erased
+    # the form underneath it.
+    roughness = 0.72 + 0.05 * (rough_small - 0.5)
     rough_gray = srgb(np.clip(roughness, 0, 1))[..., None]
     return albedo, normal_rgb, rough_gray, covered
 
@@ -349,16 +370,19 @@ def build_eye_texture(size=EYE_TEXTURE_SIZE):
 def build_linen_textures(size=LINEN_SIZE):
     """A plain-weave linen: warp over weft, slub irregularity, and the dye bath's blotches."""
     yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
-    # 32 threads across the tile: one tile is five centimetres, so a thread is ~1.5 mm.
-    threads = 32.0
+    # 88 threads across the tile: one tile is five centimetres, so a thread is ~0.57 mm. At 32 the
+    # plain weave's over/under alternation was the size of a pixel group and read as a checkerboard.
+    threads = 88.0
     warp = np.sin(2 * math.pi * xx * threads / size)
     weft = np.sin(2 * math.pi * yy * threads / size)
     over = ((np.floor(xx * threads / size) + np.floor(yy * threads / size)) % 2.0) * 2.0 - 1.0
     height = 0.55 * warp * over + 0.55 * weft * -over
     rng = np.random.default_rng(31)
-    slub = smooth_noise((size, size), 6, rng, 3) - 0.5
-    height += 0.35 * slub
-    gy, gx = np.gradient(height * 3.0)
+    slub = smooth_noise((size, size), 24, rng, 3) - 0.5
+    height += 0.18 * slub
+    # A shallow relief: a steep normal map turns every thread into a specular facet, which is the
+    # sparkle the cloth showed under the key light.
+    gy, gx = np.gradient(height * 1.3)
     length = np.sqrt(gx * gx + gy * gy + 1.0)
     normal = np.stack([-gx / length, -gy / length, 1.0 / length], axis=-1)
 
@@ -368,9 +392,13 @@ def build_linen_textures(size=LINEN_SIZE):
     tone *= (0.92 + 0.16 * (height[..., None] * 0.5 + 0.5))
     albedo = srgb(np.clip(tone, 0, 1))
 
-    roughness = np.clip(0.80 + 0.10 * (smooth_noise((size, size), 24, rng, 2) - 0.5) +
-                        0.06 * (height * 0.5), 0, 1)
-    return albedo, srgb(normal * 0.5 + 0.5), srgb(roughness)[..., None]
+    # Metallic-roughness is a linear map in glTF: encoding it as sRGB made every texel read about
+    # 0.07 rougher than authored, and the weave's highlights sat just off the cloth's own value.
+    # True matte: linen is a diffuse fibre, and 0.85 still left a broad hotspot on the chest wrap.
+    roughness = np.clip(0.965 + 0.02 * (smooth_noise((size, size), 24, rng, 2) - 0.5) +
+                        0.01 * (height * 0.5), 0, 1)
+    return (albedo, srgb(normal * 0.5 + 0.5),
+            np.clip(roughness * 255.0 + 0.5, 0, 255).astype(np.uint8)[..., None])
 
 
 def build_stone_texture(size=STONE_SIZE):
@@ -840,6 +868,20 @@ def build_robe(npz):
     return parts
 
 
+def load_garment(path):
+    """The panels cut by build_monk_garment.py, with the skin weights they were cut with."""
+    archive = np.load(path, allow_pickle=True)
+    parts = {}
+    for name in (str(value) for value in archive["parts"]):
+        parts[name] = (archive[name + "/vertices"].astype(np.float64),
+                       archive[name + "/normals"].astype(np.float64),
+                       archive[name + "/faces"].astype(np.int64),
+                       archive[name + "/uv"].astype(np.float64),
+                       archive[name + "/joints"].astype(np.uint8),
+                       archive[name + "/weights"].astype(np.float32))
+    return parts
+
+
 def morph_deltas_for(vertices, body):
     """The body's own morph deltas carried onto a garment vertex by nearest surface point.
 
@@ -1009,6 +1051,10 @@ def build_body(npz, textures, out_path):
     # The hand-overs diffuse over the welded surface: the neck/head junction, the groin, the
     # ankles and toes and the spine's midline all step as hard as the deltoid did.
     weights = smooth_weights(weights, faces, positions)
+    # The trunk's own hand-over: 26 degrees of pelvis tilt have to land on the whole back, not on
+    # one edge between `Spine` and `Chest` (see `trunk_resmooth`).
+    weights = trunk_resmooth(weights, faces, positions, names,
+                             np.array([joint_positions()[n] for n in names]))
 
     buf = Buffer()
     remap = np.array([SKIN_JOINTS.index(n) for n in names])
@@ -1132,8 +1178,8 @@ def build_body(npz, textures, out_path):
             "pbrMetallicRoughness": {
                 "baseColorTexture": {"index": 0},
                 "metallicRoughnessTexture": {"index": 2},
-                "metallicFactor": 0.0,
-                "roughnessFactor": 1.0,
+                "metallicFactor": APPAREL_METALLIC,
+                "roughnessFactor": SKIN_ROUGHNESS,
             },
             "normalTexture": {"index": 1},
         }, {
@@ -1192,8 +1238,12 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
               "colours": []}
     ranges = {}
     base = 0
-    for name, (vertices, normals, faces, uvs) in robe_parts.items():
-        joints, weights = robe_weights(name, vertices, joint_index)
+    for name, part in robe_parts.items():
+        vertices, normals, faces, uvs = part[:4]
+        if len(part) > 4:
+            joints, weights = part[4], part[5]
+        else:
+            joints, weights = robe_weights(name, vertices, joint_index)
         tint = np.array(GARMENT_TINTS.get(name, (1.0, 1.0, 1.0, 1.0)), np.float32)
         merged["vertices"].append(vertices)
         merged["normals"].append(normals)
@@ -1297,13 +1347,17 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
              "extensions": {"KHR_materials_clearcoat": {"clearCoatFactor": 1.0}}},
             {"name": "Apparel", "pbrMetallicRoughness": {"baseColorTexture": {"index": 1},
                                                          "metallicRoughnessTexture": {"index": 3},
-                                                         "metallicFactor": 0.0, "roughnessFactor": 1.0},
-             "normalTexture": {"index": 2}},
+                                                         "metallicFactor": APPAREL_METALLIC,
+                                                         "roughnessFactor": APPAREL_ROUGHNESS},
+             "normalTexture": {"index": 2},
+             "extensions": {"KHR_materials_sheen": {
+                 "sheenColorFactor": SHEEN["color"],
+                 "sheenRoughnessFactor": SHEEN_ROUGHNESS}}},
         ],
         "textures": [{"sampler": 0, "source": i} for i in range(4)],
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}],
         "images": [{"bufferView": a, "mimeType": "image/png"} for a in images],
-        "extensionsUsed": ["KHR_materials_clearcoat"],
+        "extensionsUsed": ["KHR_materials_clearcoat", "KHR_materials_sheen"],
         "accessors": buf.accessors,
         "bufferViews": buf.views,
         "buffers": [{"byteLength": len(buf.data)}],
@@ -1316,11 +1370,15 @@ def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else None
     ap = argparse.ArgumentParser()
     ap.add_argument("--body-npz", required=True)
+    ap.add_argument("--garment-npz", required=True)
     ap.add_argument("--masks", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--eyes-from", default=os.path.join(
         REPO, "app", "src", "main", "assets", "characters", "appearance_athletic.glb"))
     ap.add_argument("--report", required=True)
+    ap.add_argument("--appearance-only", action="store_true",
+                    help="rebuild appearance_monk.glb alone; the body GLB and its baked skin maps "
+                         "are untouched, so the bind vertices and the muscle containment survive")
     args = ap.parse_args(argv)
 
     npz = np.load(args.body_npz, allow_pickle=True)
@@ -1338,17 +1396,21 @@ def main():
     right_uv, _ = sphere_uv(eyes_positions, centres[1])
     eyes_uv = np.where((eyes_positions[:, :1] > 0), left_uv, right_uv).astype(np.float32)
 
-    albedo, normal_map, rough_gray, covered = build_skin_textures(npz, masks)
     iris = build_eye_texture()
     linen = build_linen_textures()
     stone = build_stone_texture()
 
-    robe = build_robe(npz)
+    robe = load_garment(args.garment_npz)
 
     os.makedirs(args.out_dir, exist_ok=True)
     body_path = os.path.join(args.out_dir, "humanoid_monk.glb")
     appearance_path = os.path.join(args.out_dir, "appearance_monk.glb")
-    body_bytes, joint_count = build_body(npz, (albedo, normal_map, rough_gray, stone), body_path)
+    if args.appearance_only:
+        albedo = np.zeros((1, 1, 3), np.uint8)
+        body_bytes, joint_count = 0, len(SKIN_JOINTS)
+    else:
+        albedo, normal_map, rough_gray, covered = build_skin_textures(npz, masks)
+        body_bytes, joint_count = build_body(npz, (albedo, normal_map, rough_gray, stone), body_path)
     appearance_bytes = build_appearance(robe, (eyes_positions, eyes_normals, eyes_uv, eyes_joints,
                                                eyes_weights, eye_primitives),
                                         (linen[0], linen[1], linen[2], iris),

@@ -17,17 +17,42 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from export_glb import BONES, SKIN_ORDER, Buffer, joint_positions  # noqa: E402
 
+from character_constants import APPAREL, CORNEA, EYE, HAIR, SHEEN  # noqa: E402
+
+# Every factor below is stated once in character_materials.json and read through
+# character_constants.py. The Kotlin runtime reads the same factors back off the authored GLB.
 MATERIALS = {
-    "Eye": {"baseColor": [0.92, 0.90, 0.88, 1.0], "roughness": 0.28},
-    # The cornea is a clear coat over the sclera, so it is glossier and carries the coat extension.
-    "Cornea": {"baseColor": [0.96, 0.96, 0.97, 1.0], "roughness": 0.06,
-               "clearcoat": {"clearCoatFactor": 1.0}},
-    "Hair": {"baseColor": [0.09, 0.06, 0.04, 1.0], "roughness": 0.38},
-    "Apparel": {"baseColor": [0.13, 0.14, 0.16, 1.0], "roughness": 0.62},
+    "Eye": {**EYE, "texture": True},
+    "Cornea": {**CORNEA, "clearcoat": {"clearCoatFactor": CORNEA["clearcoat"]}},
+    "Hair": dict(HAIR),
+    "Apparel": dict(APPAREL),
 }
+
+# 512 is enough for an iris that covers 13% of the chart and keeps the asset under a megabyte.
+EYE_SIZE = 512
+
+
+def eyeball_uv(positions):
+    """The spherical chart the iris atlas is painted in, one chart per eyeball.
+
+    The two eyes are separated by which side of the midline they sit on, and each gets the pole at its
+    own centre, so neither is stretched by a shared origin.
+    """
+    from build_monk_assets import sphere_uv
+    uv = np.zeros((len(positions), 2), np.float32)
+    for side in (-1.0, 1.0):
+        mask = positions[:, 0] * side > 0.0
+        if not mask.any():
+            continue
+        centre = positions[mask].mean(axis=0)
+        uv[mask] = sphere_uv(positions[mask].astype(np.float64), centre)[0]
+    return uv
 
 
 def build(npz_path, out_path):
+    # Imported here, not at module scope: build_monk_assets imports this module for its tangent
+    # helper, and the iris painter lives there.
+    from build_monk_assets import build_eye_texture, png_bytes, sphere_uv
     d = np.load(npz_path, allow_pickle=True)
     names = list(d["bone_names"])
     assert names == [b[0] for b in BONES], "bone order drifted from the contract"
@@ -50,6 +75,10 @@ def build(npz_path, out_path):
         weights = d[f"{part}__weights"].astype(np.float64)
         targets = d[f"{part}__targets"].astype(np.float32)
         material = str(d[f"{part}__material"])
+        if part == "Eyes":
+            # A blank white sphere reads as a marble. The eyeball is re-cut onto the spherical chart
+            # the iris atlas is painted in: u is longitude, v runs from the forward pole back.
+            uv = eyeball_uv(pos)
 
         remap = np.array([SKIN_ORDER.index(n) for n in names])
         order = np.argsort(-weights, axis=1)[:, :4]
@@ -105,6 +134,15 @@ def build(npz_path, out_path):
         meshes.append({"name": part, "weights": [0.0] * len(morph_names),
                        "extras": {"targetNames": morph_names}, "primitives": primitives})
 
+    # The iris atlas, embedded once and referenced by the Eye material.
+    iris_png = png_bytes(build_eye_texture(EYE_SIZE))
+    while len(buf.data) % 4:
+        buf.data.append(0)
+    iris_offset = len(buf.data)
+    buf.data.extend(iris_png)
+    iris_view = len(buf.views)
+    buf.views.append({"buffer": 0, "byteOffset": iris_offset, "byteLength": len(iris_png)})
+
     pos_of = joint_positions()
     nodes = []
     index_of = {}
@@ -152,13 +190,23 @@ def build(npz_path, out_path):
         "skins": [{"name": "MonkSkin", "joints": [index_of[n] for n in SKIN_ORDER],
                    "inverseBindMatrices": ibm_acc, "skeleton": hips}],
         "meshes": meshes,
-        "materials": [{"name": k, "pbrMetallicRoughness": {"baseColorFactor": v["baseColor"],
-                                                           "metallicFactor": 0.0,
-                                                           "roughnessFactor": v["roughness"]},
-                       **({"extensions": {"KHR_materials_clearcoat": v["clearcoat"]}}
-                          if "clearcoat" in v else {})}
+        "materials": [{"name": k, "pbrMetallicRoughness": {
+                            **(v["baseColor"] and {"baseColorFactor": v["baseColor"]}),
+                            **({"baseColorTexture": {"index": 0}} if v.get("texture") else {}),
+                            "metallicFactor": v["metallic"],
+                            "roughnessFactor": v["roughness"]},
+                       "extensions": {
+                           **({"KHR_materials_clearcoat": v["clearcoat"]}
+                              if "clearcoat" in v else {}),
+                           **({"KHR_materials_sheen": {
+                                  "sheenColorFactor": SHEEN["color"],
+                                  "sheenRoughnessFactor": SHEEN["roughness"]}}
+                              if k == "Apparel" else {})}}
                       for k, v in MATERIALS.items()],
-        "extensionsUsed": ["KHR_materials_clearcoat"],
+        "textures": [{"sampler": 0, "source": 0}],
+        "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}],
+        "images": [{"bufferView": iris_view, "mimeType": "image/png"}],
+        "extensionsUsed": ["KHR_materials_clearcoat", "KHR_materials_sheen"],
         "accessors": buf.accessors,
         "bufferViews": buf.views,
         "buffers": [{"byteLength": len(buf.data)}],

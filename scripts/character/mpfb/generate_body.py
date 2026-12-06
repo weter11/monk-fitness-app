@@ -38,7 +38,8 @@ sys.path.insert(0, HERE)
 # The bind stance comes from the writer, not a second copy of it: `bones_for` re-expresses the joint
 # table below at the arm abduction this body is bound in, so the mesh's warp targets and the exported
 # nodes cannot drift apart.
-from export_glb import ARM_ABDUCTION_DEGREES, SHOULDER_METRES, bones_for, repair_surface  # noqa: E402
+from export_glb import SHOULDER_METRES, bones_for, repair_surface  # noqa: E402
+from character_constants import ARM_ABDUCTION_DEGREES  # noqa: E402
 
 # --------------------------------------------------------------------------- the frozen skeleton
 # (name, parent, rest offset from the parent) in glTF space: Y up, metres, +Z forward.
@@ -195,6 +196,12 @@ TARGETS = {
         ("measure-shoulder-dist-incr", 0.55),
         ("measure-hips-circ-decr", 0.40),
         ("torso-muscle-pectoral-decr", 0.60),
+        # The bare male ribcage measured 230 mm deep against a 194 mm width at the nipple line — a
+        # barrel, not a chest: the pectoral macro slims the muscle but leaves the cage itself proud of
+        # the abdomen by 50 mm. Front-chest depth and overall torso depth come down together so the
+        # line from clavicle to navel is one continuous fall.
+        ("measure-frontchest-dist-decr", 0.95),
+        ("torso-scale-depth-decr", 0.85),
         ("measure-waist-circ-decr", 0.30),
     ),
     # The female frame is narrowed in three places the shoulder pin cannot reach: the biacromial line,
@@ -202,10 +209,14 @@ TARGETS = {
     # the pelvis widened under it. The shoulders themselves are re-placed by `SHOULDER_METRES`.
     "female": (
         ("measure-shoulder-dist-decr", 0.70),
-        ("measure-underbust-circ-decr", 0.55),
+        ("measure-underbust-circ-decr", 0.65),
         ("torso-vshape-decr", 0.30),
         ("torso-scale-horiz-decr", 0.20),
-        ("measure-frontchest-dist-decr", 0.45),
+        # 0.45 left the cage itself at +190 mm under the bust while the breasts sat on top of it, so
+        # the profile read as one barrel. The cage comes down further; the bust target below keeps the
+        # volume where it belongs.
+        ("measure-frontchest-dist-decr", 1.0),
+        ("torso-scale-depth-decr", 0.45),
         ("measure-waist-circ-decr", 0.60),
         ("measure-bust-circ-incr", 0.35),
         ("measure-hips-circ-incr", 0.35),

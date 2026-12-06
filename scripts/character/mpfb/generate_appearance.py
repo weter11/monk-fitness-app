@@ -28,6 +28,9 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import generate_body as gb  # noqa: E402
+from export_glb import smooth_weights  # noqa: E402
+from character_constants import (STANDING_ABDUCTION_DEGREES,  # noqa: E402
+                                 TOE_OUT_DEGREES, APPAREL_ROUGHNESS)
 
 PARTS = [
     ("Eyes", "eyes/high-poly/high-poly.mhclo", "Eye"),
@@ -52,10 +55,22 @@ GARMENT_BUDGET = 3000
 # before the budget cut. The bra arrives dense, so it is cut straight down.
 GARMENT_SHARE = {"bra": 1000, "shorts": 2000}
 # A cloth vertex may sit this far from the skin and no further: closer than the clearance is a
-# poke-through, further is a parachute.
-GARMENT_CLEARANCE_M = 0.0025
+# poke-through, further is a parachute. The floor is region dependent — a cup, a waistband and a
+# glute each swing further from the skin than a calf does when the pose folds, so the same 2.5 mm
+# that is right for a shin guard leaves the chest and the seat open at the bottom of a squat.
+GARMENT_CLEARANCE_M = 0.005
+# (low y, high y, clearance) over the drawn body, highest band first.
+CLEARANCE_BANDS = {
+    "male": ((0.86, 1.02, 0.014), (0.56, 0.86, 0.016), (0.0, 0.56, 0.008)),
+    # The hip crease folds cloth onto itself at squat bottom: the pelvis and the rising thigh swell
+    # into the same 20 mm, so a 6 mm waistband is inside the skin before the knee is halfway down.
+    # The chest and waist bands were raised a second time: at the top of the rep the ribcage swings
+    # into the bra cup and the hip skin overtakes the shorts' side seam by ~2 mm.
+    "female": ((1.18, 1.44, 0.010), (1.02, 1.18, 0.008), (0.86, 1.02, 0.018),
+               (0.56, 0.86, 0.012), (0.0, 0.56, 0.008)),
+}
 # No cloth vertex may be moved further than this from where MPFB fitted it.
-GARMENT_LIFT_MAX_M = 0.012
+GARMENT_LIFT_MAX_M = 0.018
 GARMENT_PROUD_MAX_M = 0.050
 # A face centroid within this of the skin is grazing it, not through it: the cloth's own vertices are
 # outside, and half a millimetre is below anything the renderer can show.
@@ -353,16 +368,18 @@ def lift_faces_clear(cloth, faces, surface, clearance, passes=10):
     triangle shoulder leaves each face long enough to span the curve. The face centroids are measured
     too, and a face that is inside or too close lifts its own vertices along the body normal.
     """
+    target_of = np.broadcast_to(np.asarray(clearance, dtype=np.float64), (len(cloth),))
     for _ in range(passes):
         centroids = cloth[faces].mean(axis=1)
         distance, nearest = surface.distance(centroids)
         buried = surface.inside(centroids)
-        bad = buried | (distance < clearance)
+        need = target_of[faces].mean(axis=1)
+        bad = buried | (distance < need)
         if not bad.any():
             return 0
         raised = np.zeros(len(cloth), dtype=bool)
         for face in np.where(bad)[0]:
-            amount = max(clearance - distance[face], 0.0) + (0.003 if buried[face] else 0.0)
+            amount = max(need[face] - distance[face], 0.0) + (0.003 if buried[face] else 0.0)
             normal = surface.normals[nearest[face]]
             for vertex in faces[face]:
                 if raised[vertex]:
@@ -372,6 +389,7 @@ def lift_faces_clear(cloth, faces, surface, clearance, passes=10):
     # Anything still inside gets its vertices re-seated on the skin's own offset surface. The crotch is
     # the case that needs it: its faces bridge the two legs across a concave run of skin, where lifting
     # each vertex a little never moves the face plane out.
+    loose = np.array([], dtype=np.int64)
     for _ in range(4):
         centroids = cloth[faces].mean(axis=1)
         depth, _nearest = surface.distance(centroids)
@@ -385,11 +403,31 @@ def lift_faces_clear(cloth, faces, surface, clearance, passes=10):
         closest = closest_on_triangle(cloth[vertices], surface.skin[tri[:, 0]],
                                       surface.skin[tri[:, 1]], surface.skin[tri[:, 2]])
         rows = np.arange(len(vertices))
-        cloth[vertices] = closest[rows, rows] + surface.normals[nearest] * clearance
+        cloth[vertices] = closest[rows, rows] + surface.normals[nearest] * target_of[vertices, None]
     return int(len(loose))
 
 
-def merge_garments(parts, body, body_triangles):
+def gusset_weights(positions, weights, names):
+    """The crotch of the shorts is shared cloth: half the pelvis, a quarter of each thigh.
+
+    Copied nearest-skin weights give the gusset one leg's influence and the other leg's zero, so the
+    panel tears at the midline the moment the thighs separate. A fixed half-and-half split keeps the
+    panel one piece and lets it bridge the fold.
+    """
+    if not all(n in names for n in ("Hips", "LeftUpLeg", "RightUpLeg")):
+        return weights
+    midline = (np.abs(positions[:, 0]) < 0.035) & (positions[:, 1] > 0.78) & (positions[:, 1] < 0.96)
+    if not midline.any():
+        return weights
+    rows = np.where(midline)[0]
+    share = {"Hips": 0.5, "LeftUpLeg": 0.25, "RightUpLeg": 0.25}
+    weights[rows] = 0.0
+    for name, value in share.items():
+        weights[rows, names.index(name)] = value
+    return weights
+
+
+def merge_garments(parts, body, body_triangles, gender="male"):
     """The fitted pieces become one skinned mesh: one renderable, one matte fabric material."""
     positions = np.concatenate([p["positions"] for p in parts])
     normals = np.concatenate([p["normals"] for p in parts])
@@ -401,13 +439,23 @@ def merge_garments(parts, body, body_triangles):
         faces.append(part["faces"] + offset)
         offset += len(part["positions"])
     faces = np.concatenate(faces) if isinstance(faces, list) else faces
+    if gender == "male":
+        weights = gusset_weights(positions, weights, list(gb.OUR_BONES))
+    # The pieces are welded at the seams before the weights are diffused, or the same surface point
+    # would be averaged over half a neighbourhood on each side of the cut and step straight back.
+    # Diffuse the copy, but only a quarter of the way: the transfer is what keeps the cloth on the
+    # skin it was fitted to, and a full Laplacian walks the hem off the thigh it covers. A quarter is
+    # enough to take the seam's step out and leaves the field anchored.
+    diffused = smooth_weights(weights, faces, positions, iterations=2, blend=0.45, threshold=0.25)
+    weights = prune_influences(0.75 * weights + 0.25 * diffused)
     positions = positions.astype(np.float64)
     fitted = positions.copy()
     surface = BodySurface(body, body_triangles)
-    positions, lifted = lift_clear_of_skin(positions, surface, GARMENT_CLEARANCE_M)
-    stubborn = lift_faces_clear(positions, faces, surface, GARMENT_CLEARANCE_M)
+    clearance = clearance_targets(positions, gender)
+    positions, lifted = lift_clear_of_skin(positions, surface, clearance)
+    stubborn = lift_faces_clear(positions, faces, surface, clearance)
     # The face pass moves vertices in groups, which can bury a neighbour: settle the vertices again.
-    positions, lifted_again = lift_clear_of_skin(positions, surface, GARMENT_CLEARANCE_M)
+    positions, lifted_again = lift_clear_of_skin(positions, surface, clearance)
     lifted += lifted_again
     # The corrections are bounded: a garment that has been pushed a centimetre away from where it was
     # fitted is no longer that garment, and a panel that keeps walking out of a fold would end up wider
@@ -511,22 +559,47 @@ def closest_on_triangle(p, a, b, c):
     return point
 
 
+def prune_influences(weights, limit=4):
+    """Keep the heaviest `limit` influences per vertex and renormalise the row back to one."""
+    order = np.argsort(-weights, axis=1)[:, :limit]
+    picked = np.take_along_axis(weights, order, axis=1)
+    picked[picked < 1e-4] = 0.0
+    total = picked.sum(axis=1, keepdims=True)
+    picked = np.divide(picked, total, out=np.zeros_like(picked), where=total > 1e-12)
+    out = np.zeros_like(weights)
+    np.put_along_axis(out, order, picked, axis=1)
+    return out
+
+
+def clearance_targets(cloth, gender):
+    """Per-vertex clearance floor, in the asset's own metres, by the height band the vertex sits in."""
+    bands = CLEARANCE_BANDS.get(gender, ())
+    target = np.full(len(cloth), GARMENT_CLEARANCE_M, dtype=np.float64)
+    height = cloth[:, 1]
+    for low, high, value in bands:
+        band = (height >= low) & (height < high)
+        target[band] = np.maximum(target[band], value)
+    return target
+
+
 def lift_clear_of_skin(cloth, surface, clearance):
     """Move only the cloth that ended up inside the body — or closer than `clearance` — back out.
 
     A vertex found inside is placed on the far side of the nearest skin point; one that is outside but
     too close is pushed out along the same direction. Nothing else moves, so the fitted garment keeps
-    its authored shape.
+    its authored shape. `clearance` may be one number or a per-vertex floor.
     """
+    target_of = np.broadcast_to(np.asarray(clearance, dtype=np.float64), (len(cloth),))
     moved = 0
-    for _ in range(6):
+    for _ in range(8):
         distance, nearest = surface.distance(cloth)
         buried = surface.inside(cloth)
-        too_close = (~buried) & (distance < clearance)
+        too_close = (~buried) & (distance < target_of)
         loose = np.where(buried | too_close)[0]
         if not len(loose):
             break
         moved += int(len(loose))
+        target = target_of[loose]
         tri = surface.triangles[nearest[loose]]
         closest = closest_on_triangle(cloth[loose], surface.skin[tri[:, 0]],
                                       surface.skin[tri[:, 1]], surface.skin[tri[:, 2]])
@@ -537,20 +610,21 @@ def lift_clear_of_skin(cloth, surface, clearance):
         unit = np.where(length > 1e-9, offset / np.maximum(length, 1e-9),
                         surface.normals[nearest[loose]])
         # A buried vertex keeps travelling in its own direction, which is now out through the surface.
-        target = here + unit * clearance
+        decision = here + unit * target[:, None]
         buried_rows = buried[loose]
         if buried_rows.any():
-            target[buried_rows] = here[buried_rows] - unit[buried_rows] * clearance
-        cloth[loose] = target
+            decision[buried_rows] = here[buried_rows] - unit[buried_rows] * target[buried_rows, None]
+        cloth[loose] = decision
     # A concavity can leave a vertex behind whichever wall is nearest, so anything still buried walks
     # out along the nearest triangle's own normal until parity agrees it is outside.
+    walk = float(np.max(target_of))
     for index in np.where(surface.inside(cloth))[0]:
         _distance, nearest = surface.distance(cloth[index:index + 1])
         outward = surface.normals[nearest[0]]
         origin = cloth[index].copy()
         for direction in (outward, -outward):
             for step in (1, 2, 4, 8, 16, 32):
-                candidate = origin + direction * clearance * step
+                candidate = origin + direction * walk * step
                 if not surface.inside(candidate[None, :])[0]:
                     cloth[index] = candidate
                     break
@@ -759,7 +833,7 @@ def main():
                               "humanoid_athletic.glb" if args.gender == "male"
                               else "humanoid_female_athletic.glb")
     shipped, shipped_triangles = read_shipped_body(body_asset)
-    merged, cloth_report = merge_garments(garment_parts, shipped, shipped_triangles)
+    merged, cloth_report = merge_garments(garment_parts, shipped, shipped_triangles, args.gender)
     out["Apparel_CompressionSet"] = merged
     report["garment"] = dict(cloth_report, pieces=[p for p, _ in garment_pieces(args.gender)],
                              triangles=int(len(merged["faces"])),
