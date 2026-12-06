@@ -9,8 +9,8 @@ class DeepSquatHoldPose : BaseSquatPose() {
     override val leanAngleEnd = 0.5f
     override val armLeanEnd = 0f
 
-    override val legPoleF = Vector3(1f, 0f, -0.4f)
-    override val legPoleB = Vector3(1f, 0f, 0.4f)
+    // Legs inherit the base knee pole: the clasp needs no wider knee track than the air squat, and a
+    // stronger lateral bias pushed the knees past the ankles at the hold's deeper fold.
     override val armPoleA = Vector3(0f, -0.5f, -1f)
     override val armPoleP = Vector3(0f, -0.5f, 1f)
 

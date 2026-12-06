@@ -10,8 +10,7 @@ class JumpSquatPose : BaseSquatPose() {
     override val leanAngleEnd = 0.45f
     override val armLeanEnd = 0f
 
-    override val legPoleF = Vector3(1f, 0f, -0.3f)
-    override val legPoleB = Vector3(1f, 0f, 0.3f)
+    // Knee pole inherits the base's sagittal bias; the jump only changes the foot lift.
     override val armPoleA = Vector3(0f, -1f, -1f)
     override val armPoleP = Vector3(0f, -1f, 1f)
 

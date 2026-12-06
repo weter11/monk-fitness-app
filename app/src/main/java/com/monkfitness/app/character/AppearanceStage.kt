@@ -161,11 +161,20 @@ internal class AppearanceStage(
         ) ?: throw IllegalStateException("the provider has no material for the garment")
         // A map multiplies the factor, so a textured garment draws with a white factor and lets the
         // linen's own colour through; the flat colour is the fallback when the asset ships none.
+        val authored = asset.materialFactors[APPAREL_MATERIAL]
         if (apparelSlots.baseColor >= 0) opaque.setParameter(BASE_COLOR, 1f, 1f, 1f, 1f)
-        else opaque.setParameter(BASE_COLOR, APPAREL_RED, APPAREL_GREEN, APPAREL_BLUE, 1f)
-        opaque.setParameter(METALLIC, APPAREL_METALLIC)
-        opaque.setParameter(ROUGHNESS, APPAREL_ROUGHNESS)
-        setSheen(opaque, APPAREL_SHEEN_RED, APPAREL_SHEEN_GREEN, APPAREL_SHEEN_BLUE, APPAREL_SHEEN_ROUGHNESS)
+        else authored?.baseColor?.let { rgba ->
+            opaque.setParameter(BASE_COLOR, rgba[0], rgba[1], rgba[2], rgba.getOrElse(3) { 1f })
+        } ?: opaque.setParameter(BASE_COLOR, APPAREL_RED, APPAREL_GREEN, APPAREL_BLUE, 1f)
+        // Draw what the GLB authored: the shared config is the single source and the exporter writes
+        // those factors into every preset, so there is no runtime override to drift out of sync.
+        opaque.setParameter(METALLIC, authored?.metallic ?: APPAREL_METALLIC_FALLBACK)
+        opaque.setParameter(ROUGHNESS, authored?.roughness ?: APPAREL_ROUGHNESS_FALLBACK)
+        val sheenColor = authored?.sheenColor
+        val sheenRoughness = authored?.sheenRoughness
+        if (sheenColor != null && sheenRoughness != null && sheenColor.size >= 3) {
+            setSheen(opaque, sheenColor[0], sheenColor[1], sheenColor[2], sheenRoughness)
+        }
         bindSlots(opaque, apparelSlots, textureStore)
         ownedInstances += opaque
         apparelOpaque = opaque
@@ -673,12 +682,9 @@ internal class AppearanceStage(
         const val APPAREL_RED = 0.09f
         const val APPAREL_GREEN = 0.11f
         const val APPAREL_BLUE = 0.15f
-        const val APPAREL_METALLIC = 0.02f
-        const val APPAREL_ROUGHNESS = 0.55f
-        const val APPAREL_SHEEN_RED = 0.25f
-        const val APPAREL_SHEEN_GREEN = 0.27f
-        const val APPAREL_SHEEN_BLUE = 0.30f
-        const val APPAREL_SHEEN_ROUGHNESS = 0.60f
+        /** Fallbacks for a legacy GLB with no authored factors; the shipped assets carry its own. */
+        const val APPAREL_METALLIC_FALLBACK = 0.0f
+        const val APPAREL_ROUGHNESS_FALLBACK = 0.96f
 
         /** The skin's own X-ray alpha: a garment at a different alpha would read as a second layer. */
 

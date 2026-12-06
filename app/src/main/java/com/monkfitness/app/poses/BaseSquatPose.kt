@@ -119,12 +119,20 @@ abstract class BaseSquatPose : BasePose() {
         val reach = SkeletonMath.maxReach(
             def.upperArmLength, def.forearmLength, def.armIKConstraint
         ) * (1f - REACH_MARGIN)
-        val forward = sin(flexion) * reach
-        val drop = -cos(flexion) * reach
+        // An idle arm hangs a few degrees outboard of the shoulder, not straight down through the
+        // hip flare: the tunic skirt is widest at the sides, so a vertical arm buries the hand in
+        // the cloth. The abduction fades out as the counterbalance swing takes over.
+        val stand = ((1f - progress / ARM_ABDUCTION_FADE_PROGRESS).coerceIn(0f, 1f))
+        val eased = stand * stand * (3f - 2f * stand)
+        val abduction = STANDING_ABDUCTION_DEGREES * (PI.toFloat() / 180f) * eased
+        val abductCos = cos(abduction)
+        val abductSin = sin(abduction)
+        val forward = sin(flexion) * abductCos * reach
+        val drop = -cos(flexion) * abductCos * reach
         val a = shoulderA!!.worldPosition
-        outA.set(a.x + forward, a.y + drop, a.z)
+        outA.set(a.x + forward, a.y + drop, a.z - abductSin * reach)
         val b = shoulderP!!.worldPosition
-        outP.set(b.x + forward, b.y + drop, b.z)
+        outP.set(b.x + forward, b.y + drop, b.z + abductSin * reach)
     }
 
     /** Optional extra articulation (e.g. jump plantar-flexion / wrist flick). No-op by default. */
@@ -175,16 +183,27 @@ abstract class BaseSquatPose : BasePose() {
         )
     }
 
-    protected open val legPoleF: Vector3 = Vector3(1f, 0f, -0.2f)
-    protected open val legPoleB: Vector3 = Vector3(1f, 0f, 0.2f)
+    /**
+     * Knee poles for the planted leg: forward, with only a token outboard bias.
+     *
+     * The pole decides where the knee goes once the chain folds near its 30° interior stop, and the
+     * folded chain's slack is large (~100 mm at the bottom of the air squat). A 0.2 lateral bias
+     * spends that slack pushing the knee past the ankle, so the shins read as splayed outward even
+     * though the feet never move. Keeping the pole in the sagittal plane keeps the knee tracking
+     * over the toe line.
+     */
+    protected open val legPoleF: Vector3 = Vector3(1f, 0f, -0.08f)
+    protected open val legPoleB: Vector3 = Vector3(1f, 0f, 0.08f)
 
     /**
-     * Elbow poles for the swing: mostly lateral (the elbow rides outboard of the shoulder-to-hand
-     * line) with enough downward bias to stay well-defined when the arm hangs straight down, where a
-     * purely vertical pole would be parallel to the chain and leave the bend plane to the fallback.
+     * Elbow poles for the swing: the elbow rides behind the shoulder-to-hand line, where a relaxed
+     * arm bends, and only a few degrees outboard of it. A mainly lateral pole is not neutral — the
+     * chain's 0.98 cap leaves the elbow ~58 mm off the chord, so a lateral pole turns that slack
+     * into a visible bow (upper arm out, forearm back in). Keeping the pole in the sagittal plane
+     * spends the same slack on a soft elbow instead of a shrug-shaped arm.
      */
-    protected open val armPoleA: Vector3 = Vector3(0f, -0.35f, -1f)
-    protected open val armPoleP: Vector3 = Vector3(0f, -0.35f, 1f)
+    protected open val armPoleA: Vector3 = Vector3(-1f, -0.2f, -0.15f)
+    protected open val armPoleP: Vector3 = Vector3(-1f, -0.2f, 0.15f)
 
     protected var roots: List<SkeletonNode>? = null
     protected var pelvis: SkeletonNode? = null; protected var chest: SkeletonNode? = null; protected var neck: SkeletonNode? = null; protected var head: SkeletonNode? = null
@@ -278,6 +297,14 @@ abstract class BaseSquatPose : BasePose() {
 
         articulateExtras(def, context.progress, leanAngle, max(0f, footLift))
 
+        // A planted foot does not yaw as the knee tracks out. Without a declared heading the
+        // finalizer derives the toe direction from the abducted shank, which pivots the sole on the
+        // floor (~9 cm of toe travel measured across the air squat). Root-relative +X is the room's
+        // forward, so the feet keep their stance line throughout the descent.
+        val toeOut = TOE_OUT_DEGREES * (PI.toFloat() / 180f)
+        setHeading(Extremity.FOOT_F, Vector3(cos(toeOut), 0f, -sin(toeOut)))
+        setHeading(Extremity.FOOT_B, Vector3(cos(toeOut), 0f, sin(toeOut)))
+
         SkeletonPose.fromHierarchy(roots!!, jointsBuffer)
         jointsBuffer.getJoint(Joint.WRIST_A).set(jointsBuffer.getJoint(Joint.HAND_A)); jointsBuffer.getJoint(Joint.WRIST_P).set(jointsBuffer.getJoint(Joint.HAND_P))
         return jointsBuffer
@@ -305,6 +332,23 @@ abstract class BaseSquatPose : BasePose() {
          * deliberately — a depression that large would read as a shoulders-back brace.
          */
         const val CLAVICLE_DEPRESSION_DEGREES = 5f
+
+        /**
+         * Idle-arm abduction at the standing phase, before the counterbalance swing takes over.
+         *
+         * Clearance, not aesthetics, sets this floor: the robe's sleeve/hem is widest at hand height,
+         * so lowering the hang below this angle buries the hand in the cloth. Measured on the monk's
+         * 4,462 hand vertices against the Tunic surface — 5 degrees: 1,133 inside; 8 degrees: 286
+         * inside; 11 degrees: 0 inside, 12.8 mm clear. The bow is fixed by the sagittal elbow pole,
+         * not by keeping the arm out.
+         */
+        const val STANDING_ABDUCTION_DEGREES = 11f
+
+        /** Progress over which the idle abduction eases back to the swing plane. */
+        const val ARM_ABDUCTION_FADE_PROGRESS = 0.30f
+
+        /** Fixed toe-out line for the planted feet; the sole must not yaw with the knee. */
+        const val TOE_OUT_DEGREES = 8f
 
         /** The gaze target's stand-off along the (chest-local) horizon direction. */
         const val GAZE_TARGET_DISTANCE = 100f
