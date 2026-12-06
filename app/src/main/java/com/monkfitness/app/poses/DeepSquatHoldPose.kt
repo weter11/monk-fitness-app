@@ -9,10 +9,18 @@ class DeepSquatHoldPose : BaseSquatPose() {
     override val leanAngleEnd = 0.5f
     override val armLeanEnd = 0f
 
-    // Legs inherit the base knee pole: the clasp needs no wider knee track than the air squat, and a
-    // stronger lateral bias pushed the knees past the ankles at the hold's deeper fold.
+    // The sagittal knee pole, declared here rather than inherited: the base default is the family's
+    // lateral bias, and a stronger lateral bias pushed the knees past the ankles at the hold's deeper
+    // fold.
+    override val legPoleF = Vector3(1f, 0f, -0.08f)
+    override val legPoleB = Vector3(1f, 0f, 0.08f)
     override val armPoleA = Vector3(0f, -0.5f, -1f)
     override val armPoleP = Vector3(0f, -0.5f, 1f)
+
+    /** The feet keep their stance line instead of yawing with the abducted shank. */
+    override fun articulateExtras(def: SkeletonDefinition, progress: Float, leanAngle: Float, footLift: Float) {
+        declareToeOut()
+    }
 
     override val metadata = PoseMetadata(
         camera = CameraDefinition(defaultYaw = 1.19f, defaultPitch = 0.22f, defaultZoom = 1.2f),

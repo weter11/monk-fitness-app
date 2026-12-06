@@ -9,6 +9,18 @@ class SquatPose : BaseSquatPose() {
     override val leanAngleEnd = 0.40f
     override val armLeanEnd = 1.0f
 
+    /** Tunic clearance and sagittal poles, opted in here: see [AirSquatPose] for the measurements. */
+    override val standingAbductionDegrees = BaseSquatPose.STANDING_ABDUCTION_DEGREES
+    override val legPoleF = Vector3(1f, 0f, -0.08f)
+    override val legPoleB = Vector3(1f, 0f, 0.08f)
+    override val armPoleA = Vector3(-1f, -0.2f, -0.15f)
+    override val armPoleP = Vector3(-1f, -0.2f, 0.15f)
+
+    /** The feet keep their stance line instead of yawing with the abducted shank. */
+    override fun articulateExtras(def: SkeletonDefinition, progress: Float, leanAngle: Float, footLift: Float) {
+        declareToeOut()
+    }
+
     /**
      * The family-default ankle target falls outside its own chain's annulus at this variant's
      * parameters: the standing-phase leg is locked out (`210.288` against the `0.98` cap →

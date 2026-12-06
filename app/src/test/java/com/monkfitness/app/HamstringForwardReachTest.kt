@@ -299,9 +299,12 @@ class HamstringForwardReachTest {
          *
          * Re-baselined whenever a pass intentionally corrects a pose inside this corpus; each such
          * pass carries the attribution in its own blast-radius gate.
+         * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
+         * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
+         * are that pass's own scope.
          *
 */
-        const val UNAFFECTED_CORPUS_DIGEST = 4775671682449358745L
+        const val UNAFFECTED_CORPUS_DIGEST = 48845695503067667L
     }
 }
 

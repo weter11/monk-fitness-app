@@ -542,7 +542,10 @@ class M1StepUpGeometryTest {
          * membership or a leak outside `StepUpPose` — attribute it from a whole-corpus dump diffed against
          * a pristine `origin/main` worktree, and let each pass's own scope guard (e.g.
          * `M15WallSlidesWallGeometryTest.UNAFFECTED_CORPUS_DIGEST`) gate the narrower claim.
+         * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
+         * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
+         * are that pass's own scope.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -484921402345443813L
+        const val UNAFFECTED_CORPUS_DIGEST = -2791955252971442027L
     }
 }

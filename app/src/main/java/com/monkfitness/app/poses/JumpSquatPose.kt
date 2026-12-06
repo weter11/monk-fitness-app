@@ -10,7 +10,10 @@ class JumpSquatPose : BaseSquatPose() {
     override val leanAngleEnd = 0.45f
     override val armLeanEnd = 0f
 
-    // Knee pole inherits the base's sagittal bias; the jump only changes the foot lift.
+    // Sagittal knee pole, declared here rather than inherited: the jump keeps the family's planted
+    // toe line while the feet leave the floor.
+    override val legPoleF = Vector3(1f, 0f, -0.08f)
+    override val legPoleB = Vector3(1f, 0f, 0.08f)
     override val armPoleA = Vector3(0f, -1f, -1f)
     override val armPoleP = Vector3(0f, -1f, 1f)
 
@@ -83,6 +86,7 @@ class JumpSquatPose : BaseSquatPose() {
 
     // Plantar flexion + wrist flick during flight (Branch C intent carriers).
     override fun articulateExtras(def: SkeletonDefinition, progress: Float, leanAngle: Float, footLift: Float) {
+        declareToeOut()
         val cycle = (progress * 2f * PI.toFloat()) - (PI.toFloat() / 2f)
         val rawSin = sin(cycle)
         val flightFactor = max(0f, rawSin)

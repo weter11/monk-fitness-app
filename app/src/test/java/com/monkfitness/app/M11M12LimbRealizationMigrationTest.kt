@@ -354,7 +354,10 @@ class M11M12LimbRealizationMigrationTest {
          * moves the digest. A RED here is either membership or a leak outside the two corrected poses —
          * attribute it from a whole-corpus dump diffed against a pristine `origin/main` worktree, never
          * by pasting the new number in.
+         * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
+         * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
+         * are that pass's own scope.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -623590952545350473L
+        const val UNAFFECTED_CORPUS_DIGEST = -2730013865850335439L
     }
 }

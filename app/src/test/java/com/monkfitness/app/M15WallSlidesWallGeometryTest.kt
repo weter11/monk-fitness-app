@@ -366,7 +366,10 @@ class M15WallSlidesWallGeometryTest {
          * moves the digest. A RED here is either membership or a leak outside `WallSlidesPose` — attribute
          * it from a whole-corpus dump diffed against a pristine `origin/main` worktree, never by pasting
          * the new number in.
+         * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
+         * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
+         * are that pass's own scope.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 3609705906693005312L
+        const val UNAFFECTED_CORPUS_DIGEST = -7927520475211174802L
     }
 }
