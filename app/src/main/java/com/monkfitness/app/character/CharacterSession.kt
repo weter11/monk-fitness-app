@@ -19,6 +19,7 @@ import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.FilamentInstance
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
+import com.monkfitness.app.BuildConfig
 import com.monkfitness.app.anatomy.AnatomyDefinition
 import com.monkfitness.app.anatomy.AnatomyDefinitionLoader
 import com.monkfitness.app.anatomy.AnatomyFrame
@@ -1148,7 +1149,17 @@ class CharacterSession(
          */
         private fun prepareWardrobe() {
             try {
-                val bytes = context.assets.open(preset.appearanceAssetPath).use { it.readBytes() }
+                // The cloth-sewn wardrobe is an experiment: `-Pmonk.clothCharacter=true` swaps the
+                // monk's asset at load time, so CharacterPreset stays a pure value the export tool
+                // can compile without a BuildConfig.
+                val appearancePath = if (BuildConfig.MONK_CLOTH_CHARACTER &&
+                    preset == CharacterPreset.MONK
+                ) {
+                    "characters/appearance_monk_cloth.glb"
+                } else {
+                    preset.appearanceAssetPath
+                }
+                val bytes = context.assets.open(appearancePath).use { it.readBytes() }
                 val appearanceAsset = AppearanceAsset.read(bytes)
                 val stage = AppearanceStage(engine, scene, materialProvider, appearanceAsset, bodyJointNames)
                 val failure = stage.prepare()
