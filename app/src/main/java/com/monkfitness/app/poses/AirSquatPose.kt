@@ -56,7 +56,8 @@ class AirSquatPose : BaseSquatPose() {
     }
 
     override val metadata = PoseMetadata(
-        camera = CameraDefinition(defaultYaw = 1.19f, defaultPitch = 0.22f, defaultZoom = 1.2f),
+        // Level with the upper torso: at 0.22 rad the hero looked down onto the crown from 1.62 m.
+        camera = CameraDefinition(defaultYaw = 1.19f, defaultPitch = 0f, defaultZoom = 1.2f),
         durationSeconds = 2.5f, loopMode = LoopMode.LOOP,
         motionCurve = MotionCurve.EASE_IN_OUT,
         environment = EnvironmentDefinition(ground = GroundDefinition(visible = true, level = 0f)),
