@@ -38,7 +38,8 @@ sys.path.insert(0, HERE)
 # The bind stance comes from the writer, not a second copy of it: `bones_for` re-expresses the joint
 # table below at the arm abduction this body is bound in, so the mesh's warp targets and the exported
 # nodes cannot drift apart.
-from export_glb import SHOULDER_METRES, bones_for, repair_surface  # noqa: E402
+from export_glb import (SHOULDER_METRES, bones_for, repair_surface,  # noqa: E402
+                        round_deltoid_peaks)
 from character_constants import ARM_ABDUCTION_DEGREES  # noqa: E402
 
 # --------------------------------------------------------------------------- the frozen skeleton
@@ -1049,6 +1050,9 @@ def main():
     report["uncovered_vertices"] = uncovered
     constrained = {n for n in OUR_BONES if markers.get(marker_map(markers).get(n))}
     warped = warp_to_rig(posed, W, frames, constrained, ours_pos, report)
+    # The clavicle shelf leaves a flat deltoid cap; round it before the subdivision and the unwrap,
+    # so the normals and chart boundaries are baked on the shoulder the runtime will draw.
+    warped = round_deltoid_peaks(np.asarray(warped, dtype=np.float64), up_axis=2)
 
     # The muscle atlas is regenerated against this body (tools/anatomy-export), so the skin keeps its
     # anatomical proportions instead of inflating to reach the old tube mannequin's anchors. The

@@ -37,7 +37,9 @@ class AirSquatCounterbalanceTest {
         val handBelowHip: Float,
         val shoulderY: Float,
         val clavicleElevationDegrees: Float,
-        val neckLinkDegreesFromVertical: Float
+        val neckLinkDegreesFromVertical: Float,
+        val trunkLeanDegrees: Float,
+        val cervicalExtensionDegrees: Float
     )
 
     private fun at(progress: Float): Phase {
@@ -74,6 +76,14 @@ class AirSquatCounterbalanceTest {
                 (head.y - neck.y) * (head.y - neck.y) +
                 (head.z - neck.z) * (head.z - neck.z)
         )
+        // Trunk lean is the chest->hip link's tilt from vertical; a neutral cervical spine keeps the
+        // neck->head link at the same tilt, so cervical extension is the difference of the two.
+        val trunkDx = chest.x - hip.x
+        val trunkDy = chest.y - hip.y
+        val trunkDz = chest.z - hip.z
+        val trunkLength = sqrt(trunkDx * trunkDx + trunkDy * trunkDy + trunkDz * trunkDz)
+        val trunkLean = degrees(acos((trunkDy / trunkLength).coerceIn(-1f, 1f)))
+        val neckFromVertical = degrees(acos(((head.y - neck.y) / neckLength).coerceIn(-1f, 1f)))
 
         return Phase(
             progress = progress,
@@ -88,7 +98,9 @@ class AirSquatCounterbalanceTest {
             handBelowHip = hip.y - hand.y,
             shoulderY = shoulder.y,
             clavicleElevationDegrees = degrees(asin(((shoulder.y - chest.y) / clavicleLength).coerceIn(-1f, 1f))),
-            neckLinkDegreesFromVertical = degrees(acos(((head.y - neck.y) / neckLength).coerceIn(-1f, 1f)))
+            neckLinkDegreesFromVertical = neckFromVertical,
+            trunkLeanDegrees = trunkLean,
+            cervicalExtensionDegrees = kotlin.math.abs(neckFromVertical - trunkLean)
         )
     }
 
@@ -180,7 +192,7 @@ class AirSquatCounterbalanceTest {
     }
 
     @Test
-    fun theGirdleStaysDepressedAndTheHeadLevel() {
+    fun theGirdleStaysDepressedAndTheCervicalSpineStaysNeutral() {
         var top: Phase? = null
         for (step in 0..10) {
             val phase = at(step / 10f)
@@ -198,12 +210,29 @@ class AirSquatCounterbalanceTest {
                         "degrees of elevation at the top",
                     phase.clavicleElevationDegrees <= 0f && phase.clavicleElevationDegrees >= -8f
                 )
+                // p = 0 is the bit-identical standing pose: an upright trunk and a vertical neck.
+                assertTrue(
+                    "at the top the neck must still be vertical, measured ${phase.neckLinkDegreesFromVertical}",
+                    phase.neckLinkDegreesFromVertical <= 5f
+                )
             }
+            // The old level-gaze held the neck world-vertical at EVERY phase, which against a
+            // forward-leaning thorax craned the chin upward. The fix lets the neck follow the trunk:
+            // it is now tilted off vertical at the bottom, and the residual cervical extension is a
+            // fraction of the old full counter-rotation (measured below, bounded by 22 degrees).
             assertTrue(
-                "the neck-to-head link tipped ${phase.neckLinkDegreesFromVertical} degrees off vertical at " +
-                    "${phase.progress}: a level gaze keeps the chin off the chest",
-                phase.neckLinkDegreesFromVertical <= 5f
+                "the neck craned ${phase.cervicalExtensionDegrees} degrees off the thoracic spine at " +
+                    "${phase.progress} (neck ${phase.neckLinkDegreesFromVertical}, trunk ${phase.trunkLeanDegrees}): " +
+                    "the cervical spine must stay aligned, not hyperextended",
+                phase.cervicalExtensionDegrees <= 22f
             )
+            if (phase.progress >= 1f - 1e-3f) {
+                assertTrue(
+                    "at the bottom the neck is still world-vertical (${phase.neckLinkDegreesFromVertical} deg): " +
+                        "the level-gaze hyperextension was not removed",
+                    phase.neckLinkDegreesFromVertical >= 5f
+                )
+            }
         }
     }
 

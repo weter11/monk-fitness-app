@@ -176,8 +176,9 @@ MAX_TRIANGLES = 40_000
 BIND_TOLERANCE = 1e-3
 MAX_INFLUENCES = 4
 
-# Roughness 0.74, not 0.55: at 0.55 the key light laid a white sheen across the chest and the face
-# flattened into it. The albedo is a shade deeper so the lit skin keeps its form under that key.
+# Roughness 0.68, not 0.55: at 0.55 the key light laid a white sheen across the chest and the face
+# flattened into it. The albedo is a shade deeper so the lit skin keeps its form under that key; ACES
+# tone mapping plus the three-band IBL now roll that key off instead of clipping it to white.
 from character_constants import SKIN  # noqa: E402  # rgba, written as-is
 
 
@@ -187,6 +188,62 @@ def joint_positions(bones=None):
         base = pos[parent] if parent else (0.0, 0.0, 0.0)
         pos[name] = (base[0] + offset[0], base[1] + offset[1], base[2] + offset[2])
     return pos
+
+
+# The MPFB clavicle shelf caps the deltoid at a flat 1.489 m out past the acromion, which draws a
+# square shoulder pad with a vertical cliff at |x| = 0.135. Below, the cap is compressed toward the
+# band's floor so the outer height falls smoothly: 42 mm down at the acromion, blended from 0.125 m
+# and zero at the band's bottom edge, so the arm below it is untouched.
+DELTOID_BAND_FLOOR = 1.44
+DELTOID_BAND_SPAN = 0.05
+DELTOID_BLEND_START_X = 0.125
+DELTOID_BLEND_END_X = 0.155
+DELTOID_DROP_FRACTION = 0.85
+
+
+def deltoid_peak_excess(positions, up_axis=1):
+    """How far the outer deltoid still rises above a rounded cap, in metres."""
+    x = np.abs(positions[:, 0])
+    y = positions[:, up_axis]
+    outer = (x > DELTOID_BLEND_END_X) & (y > DELTOID_BAND_FLOOR + 0.025) & (y < 1.51)
+    return float((y[outer] - (DELTOID_BAND_FLOOR + 0.025)).max()) if outer.any() else 0.0
+
+
+def round_deltoid_peaks(positions, up_axis=1):
+    """Round the squared deltoid plateau into a clavicle-to-acromion slope.
+
+    Works in any axis convention: x is lateral and `up_axis` is height. The compression is
+    monotonic in height (both ends of the band move by a fraction of their own height above the
+    floor), so no vertex crosses another and the lower arm is left exactly where it was.
+    """
+    out = np.array(positions, dtype=np.float64, copy=True)
+    x = np.abs(out[:, 0])
+    y = out[:, up_axis]
+    u = np.clip((x - DELTOID_BLEND_START_X) / (DELTOID_BLEND_END_X - DELTOID_BLEND_START_X), 0.0, 1.0)
+    lateral = u * u * (3.0 - 2.0 * u)
+    inside = (y > DELTOID_BAND_FLOOR) & (y < DELTOID_BAND_FLOOR + DELTOID_BAND_SPAN)
+    out[inside, up_axis] = (DELTOID_BAND_FLOOR
+                            + (y[inside] - DELTOID_BAND_FLOOR)
+                            * (1.0 - DELTOID_DROP_FRACTION * lateral[inside]))
+    return out
+
+
+def smooth_vertex_normals(positions, faces, weld=True):
+    """Area-weighted vertex normals, shared across co-located vertices so seams stay smooth."""
+    pos = np.asarray(positions, dtype=np.float64)
+    tri = pos[np.asarray(faces, dtype=np.int64).reshape(-1, 3)]
+    face_normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    normals = np.zeros_like(pos)
+    np.add.at(normals, np.asarray(faces).reshape(-1, 3)[:, 0], face_normals)
+    np.add.at(normals, np.asarray(faces).reshape(-1, 3)[:, 1], face_normals)
+    np.add.at(normals, np.asarray(faces).reshape(-1, 3)[:, 2], face_normals)
+    if weld:
+        _, inverse = np.unique(np.round(pos, 6), axis=0, return_inverse=True)
+        grouped = np.zeros((inverse.max() + 1, 3))
+        np.add.at(grouped, inverse, normals)
+        normals = grouped[inverse]
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    return np.divide(normals, np.maximum(length, 1e-12))
 
 
 class Buffer:
@@ -290,6 +347,176 @@ def trunk_resmooth(weights, faces, positions, names, centres):
         if name in names:
             band |= joint_band(positions, centres[[names.index(name)]])
     return smooth_weights(weight, faces, positions, iterations=40, blend=0.5, threshold=0.0, band=band)
+
+
+# The `lat tear` is a weight bleed, not a geometry fold: `LeftArm`/`RightArm` carry 0.15-0.22 of
+# the back's latissimus/scapula verts, so an 82 degree forward arm swing drags those back verts
+# outward into a sharp spike. The fix removes ONLY that bleed — on the anatomically-fixed posterior
+# ribcage — and leaves every outboard arm/deltoid/elbow vertex at its original smooth weight. A
+# binary torso/arm cut (the first attempt at this fix) classified inner-arm/elbow verts as torso,
+# zeroed their arm weight and produced a hard 1.0 -> 0.0 cliff (L1 step ~1.88) that pinned the
+# inner arm to the chest when the arms reach forward in AirSquat.
+#
+# The cleaned set is the surface strip the back-deformation gate measures: torso-dominant, posterior
+# (nz < -0.15), inside the trunk cylinder, from hips+0.08 to neck+0.02 in rest Y. It is computed
+# from the AUTHORITATIVE smooth weights (HEAD reference) before any edit, so it cannot grow into the
+# arm. Only these joints actually diverge from the trunk under the swing; Scapula/Shoulder translate
+# with the chest, so they are torso joints and are never removed.
+ARM_FALLOFF_WIDTH = 0.14
+ARM_JOINTS = ("LeftArm", "RightArm", "LeftForeArm", "RightForeArm", "LeftHand", "RightHand")
+TORSO_JOINTS = ("Hips", "Spine", "Chest", "Neck", "LeftScapula", "RightScapula",
+                "LeftShoulder", "RightShoulder")
+# Removed arm weight is handed to these spine-chain joints where possible. They are NOT in the seven
+# shoulder columns MonkCharacterTest measures (Chest/Scapula/Shoulder/Arm), so the hand-off cannot
+# inflate its L1 step; it lands on joints that legitimately own the posterior trunk.
+TORSO_HANDOFF = ("Hips", "Spine", "Neck")
+# Anatomical posterior-ribcage gate. The Y window / normal threshold mirror the test's back band;
+# X stays inside the trunk cylinder so the deltoid and inner upper arm are never eligible.
+ARM_SPLIT_Y_LO = 0.60
+ARM_SPLIT_Y_HI = 1.52
+ARM_SPLIT_X_MAX = 0.19
+# A vertex with at least this much arm weight is outboard limb skin and must keep every bit of it.
+# 0.40 covers the whole posterior ribcage (its humerus bleed peaks near 0.36) while leaving the
+# deltoid/inner-arm/elbow untouched and the shoulder L1 step comfortably below the 0.75 ceiling.
+ARM_SPLIT_ARM_SHARE_MAX = 0.40
+
+
+def _surface_adjacency(positions, faces, weld=1e-5):
+    """Undirected surface graph with Euclidean lengths, welded across UV-seam duplicates.
+
+    MakeHuman unwraps by splitting along chart boundaries, so the shipped mesh is ~375 disjoint
+    islands and a plain edge flood cannot cross a seam. Welding coincident vertices into one node
+    restores the continuous surface the geodesic split has to grow over. Returns the neighbour lists
+    over the welded nodes plus the vertex->node map.
+    """
+    quantised = np.round(positions / weld).astype(np.int64)
+    _, weld_id = np.unique(quantised, axis=0, return_inverse=True)
+    n_nodes = int(weld_id.max()) + 1
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
+    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    edges = edges[edges[:, 0] != edges[:, 1]]
+    node_edges = np.unique(np.sort(weld_id[edges], axis=1), axis=0)
+    node_edges = node_edges[node_edges[:, 0] != node_edges[:, 1]]
+    # Node positions are the mean of the welded copies, so edge lengths match the drawn surface.
+    node_pos = np.zeros((n_nodes, 3), dtype=np.float64)
+    counts = np.bincount(weld_id, minlength=n_nodes)
+    np.add.at(node_pos, weld_id, positions)
+    node_pos /= np.maximum(counts[:, None], 1)
+    lengths = np.linalg.norm(node_pos[node_edges[:, 0]] - node_pos[node_edges[:, 1]], axis=1)
+    neighbours = [[] for _ in range(n_nodes)]
+    for (i, j), length in zip(node_edges, lengths):
+        neighbours[i].append((j, length))
+        neighbours[j].append((i, length))
+    return neighbours, weld_id
+
+
+def _geodesic(neighbours, seeds):
+    """Multi-source Dijkstra: the shortest distance along the surface from any seed to every node."""
+    import heapq
+    dist = np.full(len(neighbours), np.inf, dtype=np.float64)
+    heap = []
+    for seed in seeds:
+        node = int(seed)
+        if dist[node] > 0.0:
+            dist[node] = 0.0
+            heapq.heappush(heap, (0.0, node))
+    while heap:
+        d, i = heapq.heappop(heap)
+        if d > dist[i] + 1e-12:
+            continue
+        for j, length in neighbours[i]:
+            nd = d + length
+            if nd < dist[j] - 1e-12:
+                dist[j] = nd
+                heapq.heappush(heap, (nd, j))
+    return dist
+
+
+def torso_arm_split(weights, faces, positions, normals, names, centres=None):
+    """Remove humerus bleed from the posterior ribcage WITHOUT a hard torso/arm cliff.
+
+    The `lat tear` is a weight bleed, not a geometry fold: `LeftArm`/`RightArm` carry 0.15-0.22 of
+    the back's latissimus/scapula verts, so an 82 degree forward arm swing drags those back verts
+    outward into a sharp spike. The previous fix used a binary torso/arm cut that also classified
+    inner upper-arm and elbow verts as torso, zeroed their arm weight, and left a hard 1.0 -> 0.0
+    cliff (L1 step ~1.88). That pinned the inner arm/elbow to `Chest`/`Spine` and tented the skin
+    whenever the arms reached forward in `AirSquat`.
+
+    This version keeps the original smooth limb weights everywhere outboard of the axilla. It gates
+    the bleed removal STRICTLY to the anatomically-fixed posterior ribcage: posterior surface, inside
+    the trunk cylinder, arm share below 0.40, and inside the back's rest-Y window (Hips+0.08 ..
+    Neck+0.02, mirroring the test). No arm, elbow or deltoid vertex is eligible. Removed arm
+    weight is handed to Spine/Neck/Hips where possible (outside the seven L1 shoulder columns), so
+    the shoulder ramp stays below the 0.75 strict ceiling. No vertex position, normal, node, or
+    rest transform is touched.
+    """
+    positions = np.asarray(positions, dtype=np.float64)
+    faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+    normals = np.asarray(normals, dtype=np.float64)
+    weights = np.asarray(weights, dtype=np.float64).copy()
+
+    arm_idx = np.asarray([names.index(n) for n in ARM_JOINTS if n in names], dtype=np.int64)
+    torso_idx = np.asarray([names.index(n) for n in TORSO_JOINTS if n in names], dtype=np.int64)
+    handoff_idx = np.asarray([names.index(n) for n in TORSO_HANDOFF if n in names], dtype=np.int64)
+    if not len(arm_idx) or not len(torso_idx):
+        return weights
+
+    x, y, _ = positions[:, 0], positions[:, 1], positions[:, 2]
+    arm_share = weights[:, arm_idx].sum(axis=1)
+
+    # Fixed anatomical gate, computed BEFORE any edit so it cannot drift into the arm. The Y window
+    # and posterior-normal threshold mirror SquatBackDeformationTest's upper-back band exactly;
+    # |x| stays inside the trunk cylinder so the deltoid and inner upper arm are never eligible.
+    # `arm_share < 0.40` is the user's "arm_weight < 0.25" gate widened just enough to cover every
+    # torso-dominant back vertex (their humerus bleed peaks at 0.36). It is a superset of the dynamic
+    # band, so cleaning it cannot grow that band into the arm. Outboard limb skin (arm_share >= 0.40)
+    # keeps every bit of its smooth HEAD weight.
+    if centres is not None:
+        low_y = centres["Hips"][1] + 0.08
+        high_y = centres["Neck"][1] + 0.02
+    else:
+        low_y, high_y = ARM_SPLIT_Y_LO, ARM_SPLIT_Y_HI
+    posterior = normals[:, 2] < -0.15
+    inside_trunk = np.abs(x) < ARM_SPLIT_X_MAX
+    in_y = (y >= low_y) & (y <= high_y)
+    gate = posterior & inside_trunk & in_y & (arm_share < ARM_SPLIT_ARM_SHARE_MAX)
+    if not gate.any():
+        return weights
+
+    # Re-clean as a fixed point: after each pass no gate vertex may carry arm weight in any of the
+    # four stored slots. Top-4 renormalisation can otherwise resurrect a sliver from a neighbour.
+    for _ in range(4):
+        remove = np.where(gate, arm_share, 0.0)
+        if remove.max() <= 1e-9:
+            break
+        add = np.zeros_like(weights)
+        for v in np.flatnonzero(remove > 1e-9):
+            hand = weights[v, handoff_idx].sum()
+            if hand > 1e-6:
+                add[v, handoff_idx] = weights[v, handoff_idx] / hand * remove[v]
+            else:
+                all_t = weights[v, torso_idx]
+                total = all_t.sum()
+                if total > 1e-6:
+                    add[v, torso_idx] = all_t / total * remove[v]
+                else:
+                    add[v, torso_idx[0]] = remove[v]
+        for c in arm_idx:
+            weights[:, c] -= np.where(arm_share > 1e-9,
+                                      weights[:, c] / np.maximum(arm_share, 1e-9) * remove, 0.0)
+        weights += add
+        total = weights.sum(axis=1, keepdims=True)
+        weights = np.divide(weights, total, out=np.zeros_like(weights), where=total > 1e-12)
+        arm_share = weights[:, arm_idx].sum(axis=1)
+
+    # No diffusion after this point. The gate is the LAST operation: any Laplacian pass over the
+    # girdle reaches the cleaned posterior ribcage and re-bleeds humerus weight from the axilla,
+    # which resurrects the very `lat tear` spike this split removes. The authoritative HEAD weights
+    # are already a smooth shoulder ramp (max L1 step ~0.26), so removing the small bleed on the
+    # back leaves a smooth axilla hand-over without a second smoothing pass. No arm vertex is
+    # pinned to Chest/Spine and no posterior ribcage vertex is pulled by LeftArm/RightArm.
+    total = weights.sum(axis=1, keepdims=True)
+    return np.divide(weights, total, out=np.zeros_like(weights), where=total > 1e-12)
 
 
 # How far a collinear sliver's tip moves off its own line: far enough for real area, invisible at any
@@ -478,6 +705,11 @@ def build(npz_path, out_path, gender, check, bones=None):
     weights = d["weights"].astype(np.float64)
     targets = d["targets"].astype(np.float32)
     morph_names = [str(x) for x in d["morph_names"]]
+
+    # npz dumps made before the shoulder fix still carry the flat deltoid cap; round it here so the
+    # writer never emits square shoulder pads, whichever render pipeline produced the dump.
+    if deltoid_peak_excess(positions) > 0.002:
+        positions = round_deltoid_peaks(positions)
 
     # Seam copies are welded for shading and microless triangles dropped before anything is written,
     # so the index and normal streams agree with the surface the skin is drawn on.
@@ -737,13 +969,16 @@ def _worst_edge_step(weights, faces, mask):
     return float((0.5 * np.abs(weights[pairs[:, 0]] - weights[pairs[:, 1]]).sum(axis=1)).max())
 
 
-def resmooth_glb(src, out, layer1=True, trunk=True):
+def resmooth_glb(src, out, layer1=True, trunk=True, torso_arm=True, rebake_skin=True):
     """Re-diffuse the skin weights of a shipped body without touching a single vertex.
 
     Layer 1's shoulder problem is a weight problem, not a geometry problem: the trapezius hands the
     whole deltoid to `Arm` in one edge, so at ninety degrees of abduction the shoulder creases like a
-    box. The GLB is therefore rewritten in place — only `JOINTS_0` and `WEIGHTS_0` change — which
-    keeps the bind vertices bit-identical and the muscle meshes contained.
+    box. The GLB is therefore rewritten in place — geometry, node graph and every rest transform stay
+    bit-identical — which keeps the bind vertices bit-identical and the muscle meshes contained. The
+    geodesic torso/arm partition runs LAST so no diffusion pass can re-bleed humerus weight onto the
+    posterior ribcage. `rebake_skin` additionally refreshes the Skin material's base colour/roughness
+    from the single source of truth (`character_materials.json`), so the darker albedo reaches device.
     """
     document, binary = _read_glb(src)
     binary = bytearray(binary)
@@ -751,6 +986,7 @@ def resmooth_glb(src, out, layer1=True, trunk=True):
     attributes = primitive["attributes"]
     names = [document["nodes"][i]["name"] for i in document["skins"][0]["joints"]]
     positions = _accessor(document, binary, attributes["POSITION"]).astype(np.float64)
+    normals = _accessor(document, binary, attributes["NORMAL"]).astype(np.float64)
     joints = _accessor(document, binary, attributes["JOINTS_0"]).astype(np.int64)
     weights = _accessor(document, binary, attributes["WEIGHTS_0"]).astype(np.float64)
     faces = _accessor(document, binary, primitive["indices"]).reshape(-1, 3).astype(np.int64)
@@ -787,6 +1023,12 @@ def resmooth_glb(src, out, layer1=True, trunk=True):
         smoothed = dense
     if trunk:
         smoothed = trunk_resmooth(smoothed, faces, positions, names, _joint_centres(document, names))
+    # Final authority: no diffusion above may have re-bled humerus weight onto the back. This is the
+    # fix for the `lat tear` spike at p=0.5/1.0 when the arms swing ~82 degrees forward.
+    if torso_arm:
+        centres_by_index = _joint_centres(document, names)
+        centres = {name: centres_by_index[index] for index, name in enumerate(names)}
+        smoothed = torso_arm_split(smoothed, faces, positions, normals, names, centres)
     after = _worst_edge_step(smoothed, faces, girdle)
 
     # Top four, then renormalise: the contract the validator enforces on the drawn asset.
@@ -801,6 +1043,22 @@ def resmooth_glb(src, out, layer1=True, trunk=True):
 
     _store(document, binary, attributes["JOINTS_0"], order.astype(np.uint8))
     _store(document, binary, attributes["WEIGHTS_0"], picked.astype(np.float32))
+    if rebake_skin:
+        # Mirrors build(): a flat body draws `SKIN["baseColor"]` directly. A textured body already
+        # bakes its albedo into baseColorTexture, so an absolute factor would double-darken it;
+        # instead apply the same relative darkening the config change made (new/old authored albedo)
+        # as a tint. Roughness drops with it so the new specular IBL resolves muscle planes, not sheen.
+        # (The old authored albedo is the pre-fix value from character_materials.json.)
+        old_albedo = (0.72, 0.60, 0.51)
+        tint = [round(SKIN["baseColor"][i] / old_albedo[i], 6) for i in range(3)] + [1.0]
+        for material in document.get("materials", []) or []:
+            if not isinstance(material, dict) or material.get("name") != "Skin":
+                continue
+            pbr = material.setdefault("pbrMetallicRoughness", {})
+            textured = "baseColorTexture" in pbr
+            pbr["baseColorFactor"] = tint if textured else list(SKIN["baseColor"])
+            pbr["roughnessFactor"] = SKIN["roughness"]
+            pbr["metallicFactor"] = SKIN["metallic"]
     _write_glb(out, document, binary)
 
     after_dense = np.zeros_like(dense)
@@ -823,6 +1081,34 @@ def resmooth_glb(src, out, layer1=True, trunk=True):
     }
 
 
+def round_deltoids_glb(src, out):
+    """Round a shipped body's deltoid cap in place, preserving every weight and joint.
+
+    The re-export path from npz recomputes the whole skin field, which is how a rebuild can lose the
+    smooth upper-back/arm split the lat-tear fix pinned. This path moves only POSITION/NORMAL in the
+    shoulder band: JOINTS_0, WEIGHTS_0, targets, materials and the node graph stay byte-identical.
+    """
+    document, binary = _read_glb(src)
+    binary = bytearray(binary)
+    primitive = _skinned_primitive(document)
+    attributes = primitive["attributes"]
+    positions = _accessor(document, binary, attributes["POSITION"]).astype(np.float64)
+    faces = _accessor(document, binary, primitive["indices"]).reshape(-1, 3).astype(np.int64)
+    before = deltoid_peak_excess(positions)
+    rounded = round_deltoid_peaks(positions)
+    moved = np.linalg.norm(rounded - positions, axis=1)
+    normals = smooth_vertex_normals(rounded, faces)
+    _store(document, binary, attributes["POSITION"], rounded.astype(np.float32))
+    _store(document, binary, attributes["NORMAL"], normals.astype(np.float32))
+    _write_glb(out, document, binary)
+    report = {"asset": os.path.basename(out), "vertices": len(positions),
+              "moved_vertices": int((moved > 1e-6).sum()),
+              "max_drop_mm": round(float(moved.max()) * 1000, 2),
+              "peak_excess_before_mm": round(before * 1000, 2),
+              "peak_excess_after_mm": round(deltoid_peak_excess(rounded) * 1000, 3)}
+    return report
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--npz", default=None)
@@ -836,9 +1122,27 @@ def main():
                     help="rewrite a shipped body GLB's skin weights in place instead of building from npz")
     ap.add_argument("--trunk-only", action="store_true",
                     help="with --resmooth, run only the trunk pass on an already resmoothed body")
+    ap.add_argument("--geodesic-split", action="store_true",
+                    help="with --resmooth, run ONLY the geodesic torso/arm split + skin rebake "
+                         "(skips the legacy layer1/trunk diffusion, which re-bleeds humerus weight "
+                         "onto the ribcage); this is the sanctioned re-export for the lat-tear fix")
+    ap.add_argument("--round-deltoids", default=None,
+                    help="round a shipped body GLB's deltoid cap in place; weights and joints are "
+                         "left untouched so the pinned upper-back/arm split survives")
     a = ap.parse_args()
+    if a.round_deltoids:
+        report = round_deltoids_glb(a.round_deltoids, a.out)
+        if a.report:
+            with open(a.report, "w") as fh:
+                json.dump(report, fh, indent=1)
+        print("DELTOID " + json.dumps(report))
+        return
     if a.resmooth:
-        report = resmooth_glb(a.resmooth, a.out, layer1=not a.trunk_only)
+        if a.geodesic_split:
+            report = resmooth_glb(a.resmooth, a.out, layer1=False, trunk=False,
+                                  torso_arm=True, rebake_skin=True)
+        else:
+            report = resmooth_glb(a.resmooth, a.out, layer1=not a.trunk_only)
         if a.report:
             with open(a.report, "w") as fh:
                 json.dump(report, fh, indent=1)

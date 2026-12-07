@@ -24,6 +24,14 @@ abstract class BaseSquatPose : BasePose() {
      */
     abstract val armLeanEnd: Float
 
+    /**
+     * Fraction of the level-gaze counter-rotation still applied at the bottom of the rep:
+     * 1.0 holds the neck world-vertical (the old hyperextended chin-up), 0.0 aligns it fully with
+     * the thoracic spine. The squat family drops to a small residual; held stretches that merely
+     * share this kinematics (the ankle drill) keep 1.0 so their pinned silhouette is unchanged.
+     */
+    protected open val gazeLevelWeightBottom: Float = GAZE_LEVEL_WEIGHT_BOTTOM
+
     protected open fun computePelvis(progress: Float, def: SkeletonDefinition): Triple<Float, Float, Float> {
         val standH = def.shinLength + def.thighLength + 25f
         val t = progress // linear descent preserves the visual curve (no double-easing)
@@ -35,7 +43,7 @@ abstract class BaseSquatPose : BasePose() {
     }
 
     /** The pelvis, trunk and girdle of one height: the half of the pose the legs are solved against. */
-    private fun placeTorso(def: SkeletonDefinition, pelvisY: Float, pelvisX: Float, leanAngle: Float) {
+    private fun placeTorso(def: SkeletonDefinition, pelvisY: Float, pelvisX: Float, leanAngle: Float, progress: Float) {
         pelvis!!.localPosition.set(pelvisX, pelvisY, 0f)
         declarePelvisTilt(pelvis!!, jointsBuffer, axisZ, -leanAngle)
         declareJointIntent(Joint.PELVIS, JointRotation(axisZ, -leanAngle))
@@ -52,20 +60,31 @@ abstract class BaseSquatPose : BasePose() {
         shoulderA!!.localPosition.set(0f, 0f, -def.shoulderWidth)
         shoulderP!!.localPosition.set(0f, 0f, def.shoulderWidth)
         roots!!.forEach { it.updateWorldTransforms(zeroVector, identityRotation) }
-        declareLevelGaze()
+        declareLevelGaze(progress)
     }
 
     /**
-     * A gaze that stays level with the horizon while the trunk leans.
+     * A gaze whose cervical spine stays aligned with the thoracic spine while the trunk leans.
      *
      * The finalizer resolves the neck and head offsets by re-propagating them through the CHEST's
-     * world rotation, so a declared world-up target is read as a chest-local up: with a 26 degree
-     * forward hip hinge the head is then carried down with the sternum, which is the chin-tuck this
-     * pose must not have. Declaring the chest's own inverse-up instead makes the published
-     * neck-to-head link vertical at every phase, so the eyes stay on the horizon through the rep.
+     * world rotation, so a declared chest-local direction `d` becomes `rotAround(d, chestRot)` in
+     * world space. The old code declared `toLocalDirection(axisY, chestRot)` — the chest-local
+     * direction that maps back to world-up — which made the neck-to-head link vertical at EVERY
+     * phase. Against a 26 degree forward hip hinge that is 26 degrees of cervical hyperextension:
+     * the neck cranes backward and the chin tilts sharply up (the on-device defect at p=0.5..1.0).
+     *
+     * Declaring plain `axisY` (the chest's own up) instead makes the neck follow the thoracic lean,
+     * a neutral cervical spine. We blend the counter-rotation angle down as the rep descends: at
+     * p=0 the chest is upright (angle ~0), so both directions coincide and this is bit-identical to
+     * the old standing pose; by p=1 only a small residual counter-rotation keeps the gaze a few
+     * degrees above the sternum — natural, neither craned up nor tucked into the chest.
      */
-    private fun declareLevelGaze() {
-        SkeletonMath.toLocalDirection(axisY, chest!!.worldRotation, tempV1)
+    private fun declareLevelGaze(progress: Float) {
+        val rot = chest!!.worldRotation
+        val t = progress.coerceIn(0f, 1f)
+        val eased = t * t * (3f - 2f * t)
+        val levelWeight = SkeletonMath.lerp(1f, gazeLevelWeightBottom, eased)
+        SkeletonMath.rotAround(axisY, rot.axis, -rot.angle * levelWeight, tempV1)
         val neckWorld = neck!!.worldPosition
         tempV2.set(
             neckWorld.x + tempV1.x * GAZE_TARGET_DISTANCE,
@@ -302,7 +321,7 @@ abstract class BaseSquatPose : BasePose() {
         val pelvisX = authored.second
         val leanAngle = authored.third
         var pelvisY = authored.first
-        placeTorso(def, pelvisY, pelvisX, leanAngle)
+        placeTorso(def, pelvisY, pelvisX, leanAngle, context.progress)
 
         fillLegTargets(def, pelvisY, pelvisX, leanAngle, context.progress, legTargetF, legTargetB)
         // A planted foot is a closed-chain constraint: the descent stops where the leg can still reach
@@ -312,7 +331,7 @@ abstract class BaseSquatPose : BasePose() {
         val planted = plantedPelvisHeight(def, pelvisX)
         if (planted > pelvisY) {
             pelvisY = planted
-            placeTorso(def, pelvisY, pelvisX, leanAngle)
+            placeTorso(def, pelvisY, pelvisX, leanAngle, context.progress)
             fillLegTargets(def, pelvisY, pelvisX, leanAngle, context.progress, legTargetF, legTargetB)
         }
         val footLift = legTargetF.y - 25f // captured for articulateExtras (0 for grounded variants)
@@ -380,5 +399,12 @@ abstract class BaseSquatPose : BasePose() {
 
         /** The gaze target's stand-off along the (chest-local) horizon direction. */
         const val GAZE_TARGET_DISTANCE = 100f
+
+        /**
+         * Fraction of the level-gaze counter-rotation still applied at the bottom of the rep. 1.0
+         * would hold the neck world-vertical (the old hyperextended chin-up); 0.0 aligns it fully
+         * with the thoracic spine. A small residual keeps the gaze a few degrees above the sternum.
+         */
+        const val GAZE_LEVEL_WEIGHT_BOTTOM = 0.18f
     }
 }

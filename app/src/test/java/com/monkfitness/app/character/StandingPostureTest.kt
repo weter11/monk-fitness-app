@@ -47,10 +47,67 @@ class StandingPostureTest {
         assertTrue("$builderId gaze elevation $elevation deg is not horizontal", abs(elevation) < 2f)
     }
 
+    private fun gazeElevation(builderId: String, progress: Float): Float {
+        val pose = RetargetFixtures.publishedPose(builderId, progress)
+        val retargeter = RetargetFixtures.retargeter(rig)
+        val matrices = retargeter.boneMatrices(pose, RetargetFixtures.unitsPerMetre)
+        val matrix = RetargetFixtures.boneMatrix(matrices, rig, Joint.HEAD_POS, bones)
+        val forward = RetargetFixtures.direction(matrix, Vector3(0f, 0f, 1f))
+        return Math.toDegrees(asin(forward.y.toDouble())).toFloat()
+    }
+
+    /** Degrees of forward lean of the pelvis->chest segment at a given rep phase. */
+    private fun trunkTilt(builderId: String, progress: Float): Float {
+        val pose = RetargetFixtures.publishedPose(builderId, progress)
+        val pelvis = pose.getJoint(Joint.PELVIS)
+        val chest = pose.getJoint(Joint.CHEST)
+        return Math.toDegrees(atan2((chest.x - pelvis.x).toDouble(), (chest.y - pelvis.y).toDouble())).toFloat()
+    }
+
+    /** Degrees the neck->head link is off vertical (always a positive magnitude). */
+    private fun neckTilt(builderId: String, progress: Float): Float {
+        val pose = RetargetFixtures.publishedPose(builderId, progress)
+        val neck = pose.getJoint(Joint.NECK_END)
+        val head = pose.getJoint(Joint.HEAD_POS)
+        return Math.toDegrees(atan2((head.x - neck.x).toDouble(), (head.y - neck.y).toDouble())).toFloat()
+    }
+
     @Test
     fun theStandingSquatLooksStraightAhead() {
         assertStanding("squat_standard")
         assertStanding("squat_sumo")
         assertStanding("cossack_squat")
+    }
+
+    /**
+     * During descent the old level-gaze held the neck-to-head link world-vertical at every phase, so
+     * a forward-leaning thorax craned the cervical spine backward and pitched the chin sharply up.
+     * Guard both deep-squat phases: the neck must follow the trunk (small cervical extension) and the
+     * gaze must not crane upward. p = 0 itself is covered (and remains bit-identical) above.
+     */
+    @Test
+    fun theSquatKeepsANeutralCervicalSpineAndNaturalGaze() {
+        for (builderId in listOf("squat_standard", "squat_sumo", "cossack_squat")) {
+            for (progress in floatArrayOf(0.5f, 1f)) {
+                val trunk = trunkTilt(builderId, progress)
+                val neck = neckTilt(builderId, progress)
+                val extension = abs(neck - trunk)
+                assertTrue(
+                    "$builderId p=$progress craned the neck $extension degrees off the thoracic spine " +
+                        "(neck $neck, trunk $trunk): the cervical spine must stay neutral",
+                    extension <= 12f
+                )
+                val elevation = gazeElevation(builderId, progress)
+                assertTrue(
+                    "$builderId p=$progress gaze elevation $elevation deg cranes the chin upward: " +
+                        "the gaze must stay natural (level or slightly down during descent)",
+                    elevation <= 5f
+                )
+                assertTrue(
+                    "$builderId p=$progress gaze elevation $elevation deg buries the chin in the chest",
+                    elevation >= -40f
+                )
+            }
+        }
     }
 }

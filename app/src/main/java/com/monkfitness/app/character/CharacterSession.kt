@@ -6,6 +6,7 @@ import android.view.Choreographer
 import android.view.Surface
 import android.view.TextureView
 import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.Renderer
@@ -61,6 +62,8 @@ class CharacterSession(
     private val renderer: Renderer = engine.createRenderer()
     private val scene: Scene = engine.createScene()
     private val view: View = engine.createView()
+    /** Filmic colour grading the view owns; freed in [destroy] before the view itself goes. */
+    private var colorGrading: ColorGrading? = null
     private val cameraEntity: Int = EntityManager.get().create()
     private val camera: Camera = engine.createCamera(cameraEntity)
     private val renderableManager = engine.renderableManager
@@ -511,6 +514,18 @@ class CharacterSession(
         view.scene = scene
         view.camera = camera
         view.setPostProcessingEnabled(true)
+        // A 60–90 klux key over a bright skin albedo clips straight to white under a linear transfer:
+        // the shoulder, scapula and spine planes all wash into one flat silhouette. ACES (filmic)
+        // rolls those highlights off instead of clipping, so the specular and diffuse shading the
+        // three-band IBL produces below actually reads as anatomy on device.
+        view.setToneMapping(View.ToneMapping.ACES)
+        colorGrading = ColorGrading.Builder()
+            .toneMapping(ColorGrading.ToneMapping.ACES)
+            .quality(ColorGrading.QualityLevel.MEDIUM)
+            .luminanceScaling(true)
+            .gamutMapping(true)
+            .build(engine)
+        view.setColorGrading(colorGrading!!)
         // Before the first frame: the default lens is a sunny-16 daylight exposure, and a room lit by
         // a 60–90 klux key through it lands anywhere but in the midtones.
         applyExposure()
@@ -660,6 +675,10 @@ class CharacterSession(
         engine.destroyRenderer(renderer)
         // The view is bound to the scene, so it is torn down before the scene it points at.
         engine.destroyView(view)
+        // The grading LUT is a separate engine object; free it only once the view that sampled it is
+        // gone, so no teardown path can leave the view holding a destroyed grading pointer.
+        colorGrading?.let { engine.destroyColorGrading(it) }
+        colorGrading = null
         engine.destroyScene(scene)
         engine.destroyCameraComponent(cameraEntity)
         engine.destroy()

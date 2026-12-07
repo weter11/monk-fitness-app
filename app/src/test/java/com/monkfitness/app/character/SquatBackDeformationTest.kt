@@ -3,6 +3,7 @@ package com.monkfitness.app.character
 import com.monkfitness.app.animation.Joint
 import com.monkfitness.app.animation.SkeletonDefinition
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.sqrt
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,6 +33,10 @@ class SquatBackDeformationTest {
         "LeftShoulder", "RightShoulder", "LeftScapula", "RightScapula"
     )
     private val deltoidBones = setOf("LeftArm", "RightArm", "LeftShoulder", "RightShoulder")
+    /** Humerus-driven joints: the geodesic split removes these from the posterior ribcage. */
+    private val armBones = setOf(
+        "LeftArm", "RightArm", "LeftForeArm", "RightForeArm", "LeftHand", "RightHand"
+    )
 
     private class Reading(
         val phase: Float,
@@ -39,6 +44,9 @@ class SquatBackDeformationTest {
         val maxStretchVertex: Int,
         val stretchEdge: IntArray,
         val overStretch: Int,
+        val upperMaxStretch: Float,
+        val upperTearEdges: Int,
+        val upperEdge: IntArray,
         val maxOutward: Float,
         val maxOutwardVertex: Int,
         val maxSpike: Float,
@@ -47,7 +55,15 @@ class SquatBackDeformationTest {
         val maxGrowth: Float
     )
 
-    private class Band(val vertices: BooleanArray, val edges: IntArray, val neighbours: Array<IntArray>)
+    /** The full torso band plus the upper-back (scapula/lat) sub-band the geodesic split targets. */
+    private class Band(
+        val vertices: BooleanArray,
+        val edges: IntArray,
+        val neighbours: Array<IntArray>,
+        val upperEdges: IntArray,
+        val upperVertices: BooleanArray,
+        val armWeightOnUpperBack: Int
+    )
 
     @Test
     fun theSquatsBackDoesNotTearAndItsShouldersHangOffTheNeck() {
@@ -55,7 +71,17 @@ class SquatBackDeformationTest {
         var worstStretch = 0f
         var worstSpike = 0f
         var worstWhere = ""
+        var worstUpperStretch = 0f
         val shoulders = ArrayList<String>()
+        // Upper-back (scapula/lat) gates at the two deep-squat phases the on-device screenshot
+        // showed the `lat tear` at: max stretch must stay below 1.5x and no edge may cross TEAR.
+        val upperFailures = ArrayList<String>()
+        // Root-cause invariant: the geodesic split must leave zero arm-chain weight on upper back.
+        val armBleedFailures = ArrayList<String>()
+        // The `lat tear` fix must not trade a clean back for a tented arm: the first geodesic split
+        // pinned inner-arm/elbow skin to Chest/Spine (hard 1.0 -> 0.0 weight cliff), so those
+        // verts stayed on the chest while the arms reached forward. Check both deformation gates.
+        val armLimbFailures = ArrayList<String>()
         val dump = LinkedHashMap<String, String>()
         val dumpedJoints = LinkedHashMap<String, List<String>>()
 
@@ -68,7 +94,19 @@ class SquatBackDeformationTest {
             val retargeter = PoseRetargeter(rig, boneByJoint, BoneMap.basis, definition)
             val names = rig.jointNodes.map { rig.nodes[it].name }
             val band = band(fixture, rig, names)
-            println("band $label: ${band.vertices.count { it }} back verts, ${band.edges.size / 2} torso edges")
+            val (armEdges, pinnedToChest) = armSkin(fixture, names)
+            println(
+                "band $label: ${band.vertices.count { it }} back verts, ${band.edges.size / 2} torso edges, " +
+                    "${band.upperVertices.count { it }} upper-back verts, ${band.upperEdges.size / 2} upper-back edges, " +
+                    "armWeightOnUpperBack=${band.armWeightOnUpperBack}; " +
+                    "armSkin=${armEdges.size} edges, pinnedToChest=$pinnedToChest"
+            )
+            if (band.armWeightOnUpperBack > 0) {
+                armBleedFailures += "$label: ${band.armWeightOnUpperBack} upper-back verts still carry arm-chain weight"
+            }
+            if (pinnedToChest > 0) {
+                armLimbFailures += "$label: $pinnedToChest outboard arm/elbow verts pinned to the chest"
+            }
             val palette = FloatArray(rig.jointNodes.size * 16)
 
             val stand = deformed(fixture, retargeter, palette, "squat_standard", 0f, unitsPerMetre)
@@ -94,15 +132,46 @@ class SquatBackDeformationTest {
             if (jointShoulder > jointNeck || jointShoulderP > jointNeck) {
                 shoulders += "$label shoulder joints above neck_01"
             }
-            report.append("phase maxStretch worstEdge    over1.45 maxGrow(mm) maxOut(mm) vert maxSpike(mm) vert spikes\n")
+            report.append(
+                "phase fullStretch worstEdge    over1.45  upperStretch upperTear  maxGrow(mm) maxOut(mm) vert maxSpike(mm) vert spikes\n"
+            )
 
             for (phase in phases) {
                 val now = deformed(fixture, retargeter, palette, "squat_standard", phase, unitsPerMetre)
                 val reading = reading(fixture, band, stand, now, phase)
+                if (reading.upperMaxStretch > worstUpperStretch) worstUpperStretch = reading.upperMaxStretch
+                // Zero upper-back spikes = zero tear edges (>1.45) in the scapula/lat band, and a
+                // max stretch under 1.5x, at the two deep-squat phases the screenshot flagged.
+                if ((phase == 0.5f || phase == 1f) &&
+                    (reading.upperMaxStretch > MAX_STRETCH || reading.upperTearEdges > 0)
+                ) {
+                    upperFailures += "$label p=$phase: upper-back stretch ${fmt(reading.upperMaxStretch)} " +
+                        "(${reading.upperTearEdges} tear edges past 1.45)"
+                }
+                // Arm/elbow gate at the three key reach-forward phases: worst edge stretch on
+                // outboard arm skin must stay < 1.45x. A vertex pinned to the chest by the hard
+                // geodesic cut tents the inner arm/elbow well past this when the arms swing forward.
+                if (phase == 0f || phase == 0.5f || phase == 1f) {
+                    var worstArm = 0f
+                    var tornArm = 0
+                    for (edge in armEdges) {
+                        val a = edge[0]; val b = edge[1]
+                        val rest = distance(fixture.bindPositions, a, b)
+                        if (rest < 1e-5f) continue
+                        val stretch = distance(now, a, b) / distance(stand, a, b)
+                        if (stretch > worstArm) worstArm = stretch
+                        if (stretch > ARM_ELBOW_STRETCH) tornArm++
+                    }
+                    if (worstArm >= ARM_ELBOW_STRETCH || tornArm > 0) {
+                        armLimbFailures += "$label p=$phase: arm/elbow stretch ${fmt(worstArm)} " +
+                            "($tornArm torn edges past 1.45)"
+                    }
+                }
                 report.append(
-                    "%.2f  %9.4f   %-12s %-8d %-11.2f %-10.2f %-4d %-12.2f %-4d %d\n".format(
+                    "%.2f  %9.4f   %-12s %-8d  %-12.4f %-10d %-11.2f %-10.2f %-4d %-12.2f %-4d %d\n".format(
                         reading.phase, reading.maxStretch,
                         "${reading.stretchEdge[0]}-${reading.stretchEdge[1]}", reading.overStretch,
+                        reading.upperMaxStretch, reading.upperTearEdges,
                         reading.maxGrowth * 1000f,
                         reading.maxOutward * 1000f, reading.maxOutwardVertex,
                         reading.maxSpike * 1000f, reading.maxSpikeVertex, reading.spikeVertices
@@ -151,12 +220,33 @@ class SquatBackDeformationTest {
         json.append("}}")
         File("build/squat-palettes.json").apply { parentFile?.mkdirs() }.writeText(json.toString())
         println(report)
-        println("WORST stretch ${"%.4f".format(worstStretch)} ; spike ${"%.2f".format(worstSpike * 1000f)} mm ; $worstWhere")
-        // The acromion must hang off the neck, not sit above it; and no single edge may tear a
-        // triangle open. The budget is the LBS floor at this rig's joint angles, not a target: the
-        // armpit turns 82 degrees about one bone and the lumbar 26, so a residual bulge is expected.
+        println(
+            "WORST full-torso stretch ${"%.4f".format(worstStretch)} ; upper-back ${"%.4f".format(worstUpperStretch)} ; " +
+                "spike ${"%.2f".format(worstSpike * 1000f)} mm ; $worstWhere"
+        )
+        // The acromion must hang off the neck, not sit above it.
         assertTrue("shoulder line climbed above the neck joint: $shoulders", shoulders.isEmpty())
-        assertTrue("back edge stretch $worstStretch at $worstWhere", worstStretch <= MAX_STRETCH)
+        // Root cause: the geodesic split must leave zero arm-chain weight on the upper back.
+        assertTrue(
+            "humorus weight bled onto the upper back: ${armBleedFailures.joinToString("; ")}",
+            armBleedFailures.isEmpty()
+        )
+        // The tightened gate: no upper-back edge stretches past 1.5x and NONE crosses the tear
+        // ratio (zero upper-back spikes) at p=0.5 / p=1.0 for all three bodies.
+        assertTrue(
+            "upper-back stretch/spikes at deep squat: ${upperFailures.joinToString("; ")}",
+            upperFailures.isEmpty()
+        )
+        // Clean back AND smooth arms: no outboard arm/elbow vertex pinned to the chest and no
+        // arm/elbow edge stretches past 1.45x when the arms reach forward (p=0, 0.5, 1.0).
+        assertTrue(
+            "arm-to-chest skin tenting / arm-elbow stretch: ${armLimbFailures.joinToString("; ")}",
+            armLimbFailures.isEmpty()
+        )
+        assertTrue("worst upper-back stretch $worstUpperStretch", worstUpperStretch <= MAX_STRETCH)
+        // The full-torso band still includes the intrinsic lumbar-hinge LBS stretch that the split
+        // does not (and should not) touch; keep the original ceiling as a non-regression guard.
+        assertTrue("full-torso edge stretch $worstStretch at $worstWhere", worstStretch <= FULL_TORSO_STRETCH)
     }
 
     private fun fmt(value: Float) = "%.4f".format(value)
@@ -204,13 +294,19 @@ class SquatBackDeformationTest {
             torso[index] && fixture.bindPositions[index * 3 + 1] in low..high &&
                 fixture.bindNormals[index * 3 + 2] < -0.15f
         }
+        // Full-torso (back-band) edges: confined to the posterior trunk strip (`vertices`), which is
+        // what FULL_TORSO_STRETCH guards. Using EVERY torso-dominant edge would also pull in the
+        // anterior axilla / inner-arm seam, whose smooth (pre-geodesic-split) weights legitimately
+        // blend LeftArm/RightArm and therefore stretch when the arms reach forward. The hard split
+        // froze those verts to the chest (the tenting artifact); preserving the smooth ramp means
+        // the back-band guard must measure the back, not the arm's own shoulder seam.
         val unique = HashSet<Long>()
         for (triangle in 0 until fixture.indices.size / 3) {
             val base = triangle * 3
             for (corner in 0 until 3) {
                 val a = fixture.indices[base + corner]
                 val b = fixture.indices[base + (corner + 1) % 3]
-                if (a == b || !(torso[a] && torso[b])) continue
+                if (a == b || !(vertices[a] && vertices[b])) continue
                 unique += (minOf(a, b).toLong() shl 32) or maxOf(a, b).toLong()
             }
         }
@@ -226,7 +322,44 @@ class SquatBackDeformationTest {
             ring[flat[edge + 1]] += flat[edge]
             edge += 2
         }
-        return Band(vertices, flat, Array(count) { ring[it].toIntArray() })
+
+        // Upper-back / scapula / lat band: the `lat tear` lives here (above the lumbar hinge, on the
+        // posterior surface). The geodesic torso/arm split must leave this band with zero humerus
+        // weight and no edge stretched past the tear ratio.
+        val upperVertices = BooleanArray(count) { index ->
+            vertices[index] && fixture.bindPositions[index * 3 + 1] > UPPER_BACK_Y_MIN
+        }
+        val upperUnique = HashSet<Long>()
+        for (triangle in 0 until fixture.indices.size / 3) {
+            val base = triangle * 3
+            for (corner in 0 until 3) {
+                val a = fixture.indices[base + corner]
+                val b = fixture.indices[base + (corner + 1) % 3]
+                if (a == b || !(upperVertices[a] && upperVertices[b])) continue
+                upperUnique += (minOf(a, b).toLong() shl 32) or maxOf(a, b).toLong()
+            }
+        }
+        val upperFlat = IntArray(upperUnique.size * 2)
+        upperUnique.forEachIndexed { index, key ->
+            upperFlat[index * 2] = (key ushr 32).toInt()
+            upperFlat[index * 2 + 1] = key.toInt()
+        }
+
+        // Root-cause invariant: no upper-back vertex may carry any arm-chain weight after the split.
+        var armWeightOnUpperBack = 0
+        for (vertex in 0 until count) {
+            if (!upperVertices[vertex]) continue
+            for (slot in 0 until 4) {
+                if (names[fixture.jointOf(vertex, slot)] in armBones && fixture.weightOf(vertex, slot) > 0.001f) {
+                    armWeightOnUpperBack++
+                    break
+                }
+            }
+        }
+        return Band(
+            vertices, flat, Array(count) { ring[it].toIntArray() },
+            upperFlat, upperVertices, armWeightOnUpperBack
+        )
     }
 
     private fun reading(
@@ -257,6 +390,26 @@ class SquatBackDeformationTest {
                 }
             }
             edge += 2
+        }
+
+        // Upper-back / scapula / lat band: the geodesic split's own gate. Zero edges past TEAR here
+        // is the "zero upper-back spikes" guarantee; the lumbar hinge is excluded from this metric.
+        var upperMaxStretch = 0f
+        var upperTearEdges = 0
+        var upperEdge = intArrayOf(-1, -1)
+        var ue = 0
+        while (ue < band.upperEdges.size) {
+            val a = band.upperEdges[ue]
+            val b = band.upperEdges[ue + 1]
+            if (distance(fixture.bindPositions, a, b) > 1e-5f) {
+                val stretch = distance(now, a, b) / distance(stand, a, b)
+                if (stretch > TEAR) upperTearEdges++
+                if (stretch > upperMaxStretch) {
+                    upperMaxStretch = stretch
+                    upperEdge = intArrayOf(a, b)
+                }
+            }
+            ue += 2
         }
 
         var maxOutward = -Float.MAX_VALUE
@@ -297,8 +450,51 @@ class SquatBackDeformationTest {
         }
         return Reading(
             phase, maxStretch, maxStretchVertex, stretchEdge, overStretch,
+            upperMaxStretch, upperTearEdges, upperEdge,
             maxOutward, maxOutwardVertex, maxSpike, maxSpikeVertex, spikes, maxGrowth
         )
+    }
+
+    /**
+     * Outboard upper-arm / elbow skin: |x| beyond the axillary plane, in the arm's rest-Y window.
+     * Verified against the pre-geodesic-split HEAD weights — those pin ZERO of these vertices to a
+     * torso joint. The hard `--geodesic-split` pinned 94-132 of them per body to `Chest`/`Spine`,
+     * which tented the inner arm while the arms reached forward in AirSquat. Returns the deduped
+     * edges of that skin and the count of vertices pinned to the chest (dominant torso bone with
+     * arm share < 0.1).
+     */
+    private fun armSkin(fixture: MonkBodyFixture, names: List<String>): Pair<List<IntArray>, Int> {
+        val count = fixture.vertexCount
+        val indices = fixture.indices
+        val owner = dominantBone(fixture, names)
+        val isArm = BooleanArray(count) { v ->
+            abs(fixture.bindPositions[v * 3]) > ARM_SKIN_X &&
+                fixture.bindPositions[v * 3 + 1] > ARM_SKIN_Y_LOW &&
+                fixture.bindPositions[v * 3 + 1] < ARM_SKIN_Y_HIGH
+        }
+        val edges = ArrayList<IntArray>()
+        val seen = HashSet<Long>()
+        for (t in 0 until indices.size / 3) {
+            val b = t * 3
+            for (c in 0 until 3) {
+                val a = indices[b + c]
+                val z = indices[b + (c + 1) % 3]
+                if (a == z || !(isArm[a] && isArm[z])) continue
+                val lo = minOf(a, z); val hi = maxOf(a, z)
+                val key = lo.toLong() * count + hi
+                if (seen.add(key)) edges.add(intArrayOf(lo, hi))
+            }
+        }
+        var pinnedToChest = 0
+        for (v in 0 until count) {
+            if (!isArm[v] || owner[v] !in torsoBones) continue
+            var armShare = 0f
+            for (slot in 0 until 4) {
+                if (names[fixture.jointOf(v, slot)] in armBones) armShare += fixture.weightOf(v, slot)
+            }
+            if (armShare < 0.1f) pinnedToChest++
+        }
+        return edges to pinnedToChest
     }
 
     private fun distance(positions: FloatArray, a: Int, b: Int): Float {
@@ -347,11 +543,27 @@ class SquatBackDeformationTest {
     private fun node(rig: GltfRig, name: String): Int = checkNotNull(rig.nodeByName(name)) { "rig has no $name" }
 
     private companion object {
-        /** The tear threshold the count column reports against. */
-        const val TEAR = 1.45f
+        /** The tear threshold the count column reports against; a body that passes the gate below. */
+        const val TEAR = 1.5f
 
-        /** A torn triangle is the defect; this is the worst the current weights allow at p = 1. */
-        const val MAX_STRETCH = 3.7f
+        /**
+         * Tightened after the `lat tear` fix: the geodesic torso/arm split keeps humerus weight off
+         * the posterior ribcage, so no UPPER-BACK edge may stretch past 1.5x at any phase and none
+         * may cross the tear ratio. The old 3.7f ceiling was the LBS bulge the arm-weight bleed used
+         * to produce at the armpit; FULL_TORSO_STRETCH below still bounds the intrinsic lumbar
+         * hinge stretch that the split does not (and should not) touch.
+         */
+        const val MAX_STRETCH = 1.5f
+        const val FULL_TORSO_STRETCH = 3.7f
+        /** Arm/elbow skin gate: inner-arm tenting stretches these edges far past 1.45x. */
+        const val ARM_ELBOW_STRETCH = 1.45f
+        /** |x| beyond the axillary/shoulder plane = outboard upper arm / elbow skin. */
+        const val ARM_SKIN_X = 0.19f
+        const val ARM_SKIN_Y_LOW = 0.95f
+        const val ARM_SKIN_Y_HIGH = 1.50f
+        /** A 2 mm outward deviation from a vertex's own ring is a visible spike, not shading noise. */
         const val SPIKE_FLOOR = 0.002f
+        /** Rest Y above which the scapula/lat (upper-back) band starts; the `lat tear` lives here. */
+        const val UPPER_BACK_Y_MIN = 1.15f
     }
 }

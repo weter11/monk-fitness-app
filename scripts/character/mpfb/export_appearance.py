@@ -15,18 +15,40 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from export_glb import BONES, SKIN_ORDER, Buffer, joint_positions  # noqa: E402
+from export_glb import (SHOULDER_METRES, SKIN_ORDER, Buffer, bones_for,  # noqa: E402
+                        joint_positions, table_for)
 
 from character_constants import APPAREL, CORNEA, EYE, HAIR, SHEEN  # noqa: E402
+
+# The eye chart's v axis starts at the pupil (0.0) and reaches the white sclera at 1.0. Everything
+# forward of the limbus uses the first 0.231 of the chart, so those faces belong to the textured
+# sclera primitive; the cornea may only duplicate them as a clear shell.
+CORNEA_UV_LIMIT = 0.231
+CORNEA_ALPHA = 0.15
+# Where the cornea's own UVs point once it is a shell: the white back of the chart, never the iris.
+CORNEA_BLANK_UV = (0.5, 0.98)
 
 # Every factor below is stated once in character_materials.json and read through
 # character_constants.py. The Kotlin runtime reads the same factors back off the authored GLB.
 MATERIALS = {
     "Eye": {**EYE, "texture": True},
-    "Cornea": {**CORNEA, "clearcoat": {"clearCoatFactor": CORNEA["clearcoat"]}},
+    "Cornea": {**CORNEA, "texture": False, "alphaMode": "BLEND",
+               "clearcoat": {"clearCoatFactor": CORNEA["clearcoat"]},
+               "baseColor": [*CORNEA["baseColor"][:3], CORNEA_ALPHA]},
     "Hair": dict(HAIR),
     "Apparel": dict(APPAREL),
 }
+
+
+def appearance_bones(gender):
+    """The 0° bind of the body this appearance is worn on.
+
+    generate_appearance.py may weight against the A-pose table, but the asset must ship the same
+    Level bind as humanoid_{gender}_athletic.glb: same shoulder, neck and head pivots, so the
+    runtime's body palette answers the appearance skin without a 122.6 mm head offset.
+    """
+    return bones_for(0.0, table_for(gender), shoulder=SHOULDER_METRES[gender])
+
 
 # 512 is enough for an iris that covers 13% of the chart and keeps the asset under a megabyte.
 EYE_SIZE = 512
@@ -49,13 +71,16 @@ def eyeball_uv(positions):
     return uv
 
 
-def build(npz_path, out_path):
+def build(npz_path, out_path, gender="male"):
     # Imported here, not at module scope: build_monk_assets imports this module for its tangent
     # helper, and the iris painter lives there.
     from build_monk_assets import build_eye_texture, png_bytes, sphere_uv
     d = np.load(npz_path, allow_pickle=True)
     names = list(d["bone_names"])
-    assert names == [b[0] for b in BONES], "bone order drifted from the contract"
+    bones = appearance_bones(gender)
+    contract = [b[0] for b in bones]
+    assert set(names) <= set(contract), "bone order drifted from the contract"
+    assert names == [n for n in contract if n in set(names)], "bone order drifted from the contract"
     morph_names = [str(x) for x in d["morph_names"]]
 
     parts = []
@@ -67,6 +92,7 @@ def build(npz_path, out_path):
 
     buf = Buffer()
     meshes = []
+    eye_stats = {}
     for part in parts:
         pos = d[f"{part}__positions"].astype(np.float32)
         nrm = d[f"{part}__normals"].astype(np.float32)
@@ -109,18 +135,28 @@ def build(npz_path, out_path):
             buf.accessors[-1]["normalized"] = True
         primitives = []
         if part == "Eyes":
-            # Two primitives off one vertex buffer: the forward-facing cap is the cornea.
+            # The painted iris lives at the forward pole of this chart, so the textured primitive
+            # owns EVERY face and the cornea only duplicates the forward cap as a clear shell. A
+            # cornea that owned the cap was opaque and drew a white eye over the iris.
             tris = faces.reshape(-1, 3)
-            face_normals = nrm[tris].mean(axis=1) if tris.size else np.zeros((0, 3))
-            cornea = face_normals[:, 2] > 0.4
-            for material_name, mask in (("Eye", ~cornea), ("Cornea", cornea)):
+            tri_v = uv[tris][:, :, 1].mean(axis=1) if tris.size else np.zeros(0, np.float32)
+            for material_name, mask in (("Eye", np.ones(len(tris), bool)),
+                                        ("Cornea", tri_v < CORNEA_UV_LIMIT)):
                 chosen = tris[mask]
                 if not len(chosen):
                     continue
+                prim_attributes = attributes
+                if material_name == "Cornea":
+                    blank = np.tile(np.array(CORNEA_BLANK_UV, np.float32), (len(pos), 1))
+                    blank_acc = buf.add(blank, 5126, "VEC2", len(pos), 34962)
+                    prim_attributes = {**attributes, "TEXCOORD_0": blank_acc}
                 acc = buf.add(chosen.reshape(-1).astype(np.uint16), 5123, "SCALAR",
                               chosen.reshape(-1).size, 34963)
-                primitives.append({"attributes": attributes, "indices": acc,
+                primitives.append({"attributes": prim_attributes, "indices": acc,
                                    "material": list(MATERIALS).index(material_name), "mode": 4})
+            eye_stats = {"irisTriangles": int((tri_v < 0.158).sum()),
+                         "irisOnTexturedEye": int((tri_v < 0.158).sum()),
+                         "corneaTriangles": int((tri_v < CORNEA_UV_LIMIT).sum())}
         else:
             primitives.append({"attributes": attributes, "indices": idx_acc,
                                "material": list(MATERIALS).index(material), "mode": 4})
@@ -143,12 +179,12 @@ def build(npz_path, out_path):
     iris_view = len(buf.views)
     buf.views.append({"buffer": 0, "byteOffset": iris_offset, "byteLength": len(iris_png)})
 
-    pos_of = joint_positions()
+    pos_of = joint_positions(bones)
     nodes = []
     index_of = {}
 
     def add_joint(i, parent_xyz):
-        name, _parent, _off = BONES[i]
+        name, _parent, _off = bones[i]
         x, y, z = pos_of[name]
         node = {"name": name, "translation": [round(x - parent_xyz[0], 6),
                                               round(y - parent_xyz[1], 6),
@@ -156,7 +192,7 @@ def build(npz_path, out_path):
         nodes.append(node)
         here = len(nodes) - 1
         index_of[name] = here
-        kids = [add_joint(c, (x, y, z)) for c in range(len(BONES)) if BONES[c][1] == name]
+        kids = [add_joint(c, (x, y, z)) for c in range(len(bones)) if bones[c][1] == name]
         if kids:
             node["children"] = kids
         return here
@@ -195,6 +231,7 @@ def build(npz_path, out_path):
                             **({"baseColorTexture": {"index": 0}} if v.get("texture") else {}),
                             "metallicFactor": v["metallic"],
                             "roughnessFactor": v["roughness"]},
+                       **({"alphaMode": v["alphaMode"]} if v.get("alphaMode") else {}),
                        "extensions": {
                            **({"KHR_materials_clearcoat": v["clearcoat"]}
                               if "clearcoat" in v else {}),
@@ -225,7 +262,9 @@ def build(npz_path, out_path):
 
     return {"parts": [m["name"] for m in meshes],
             "triangles": int(sum(len(d[f"{p}__faces"]) for p in parts)),
-            "joints": len(BONES),
+            "joints": len(bones),
+            "pivots": {n: [round(c, 4) for c in pos_of[n]] for n in ("LeftArm", "Neck", "Head")},
+            **eye_stats,
             "bytes": os.path.getsize(out_path)}
 
 
@@ -278,8 +317,9 @@ def main():
     ap.add_argument("--npz", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", required=True)
+    ap.add_argument("--gender", choices=("male", "female"), default="male")
     a = ap.parse_args()
-    report = build(a.npz, a.out)
+    report = build(a.npz, a.out, a.gender)
     with open(a.report, "w") as fh:
         json.dump(report, fh, indent=1)
     print("APPEARANCE_GLB " + json.dumps(report))

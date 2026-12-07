@@ -1,5 +1,6 @@
 package com.monkfitness.app.character
 
+import com.monkfitness.app.animation.CameraDefinition
 import com.monkfitness.app.animation.Joint
 import com.monkfitness.app.animation.PoseBuilder
 import com.monkfitness.app.animation.PoseContext
@@ -262,13 +263,14 @@ class ExerciseCameraFramingInvariantTest {
         }
 
         // the overrides the corpus declares are distinguishable in the shot, not just in the data:
-        // a plank and a row author 0.16, a push-up the 0.22 default.
+        // a plank and a row author 0.16, a push-up 0.22; the builder default itself is level.
         val plank = aimedAngles(framer.frame(config("plank_standard").builder, false, PHONE))[1]
         val row = aimedAngles(framer.frame(config("row_standard").builder, false, PHONE))[1]
         val pushup = aimedAngles(framer.frame(config("pushup_standard").builder, false, PHONE))[1]
         assertEquals("plank_standard must reflect its authored pitch", 0.16f.toDouble(), plank.toDouble(), 1e-4)
         assertEquals("row_standard must reflect its authored pitch", 0.16f.toDouble(), row.toDouble(), 1e-4)
-        assertEquals("pushup_standard must reflect the default pitch", 0.22f.toDouble(), pushup.toDouble(), 1e-4)
+        assertEquals("pushup_standard must keep its authored pitch", 0.22f.toDouble(), pushup.toDouble(), 1e-4)
+        assertEquals("the un-authored camera is level", 0f, CameraDefinition.DEFAULT.defaultPitch)
         assertTrue("the two authored elevations must not collapse to one shot", abs(pushup - plank) > 0.05f)
     }
 

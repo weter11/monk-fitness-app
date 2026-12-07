@@ -216,16 +216,19 @@ internal class AppearanceStage(
 
     /** The iris disc's clear coat, or the glossiest plain permutation when the coat is unavailable. */
     private fun corneaInstance(materialProvider: UbershaderProvider): MaterialInstance {
-        val coated = materialProvider.createMaterialInstance(eyeKey(clearCoat = true), intArrayOf(0, 0), "cornea", null)
+        val coated = materialProvider.createMaterialInstance(
+            eyeKey(clearCoat = true, blended = true), intArrayOf(0, 0), "cornea", null
+        )
         val instance = if (coated != null && coated.material.hasParameter(CLEAR_COAT)) {
             coated
         } else {
             coated?.let { engine.destroyMaterialInstance(it) }
             degraded += "cornea"
-            materialProvider.createMaterialInstance(eyeKey(clearCoat = false), intArrayOf(0, 0), "cornea", null)
-                ?: throw IllegalStateException("the provider has no material for the cornea")
+            materialProvider.createMaterialInstance(
+                eyeKey(clearCoat = false, blended = true), intArrayOf(0, 0), "cornea", null
+            ) ?: throw IllegalStateException("the provider has no material for the cornea")
         }
-        instance.setParameter(BASE_COLOR, 1f, 1f, 1f, 1f)
+        instance.setParameter(BASE_COLOR, 1f, 1f, 1f, CORNEA_ALPHA)
         instance.setParameter(METALLIC, 0f)
         instance.setParameter(ROUGHNESS, CORNEA_ROUGHNESS)
         if (instance.material.hasParameter(CLEAR_COAT)) {
@@ -615,11 +618,13 @@ internal class AppearanceStage(
             }
         }
 
-    private fun eyeKey(clearCoat: Boolean, texture: Boolean = false): MaterialProvider.MaterialKey =
+    private fun eyeKey(clearCoat: Boolean, texture: Boolean = false, blended: Boolean = false): MaterialProvider.MaterialKey =
         MaterialProvider.MaterialKey().apply {
             hasVertexColors = true
             doubleSided = false
             hasClearCoat = clearCoat
+            // 2 is BLEND. The cornea is a shell over the painted iris: opaque it whitewashes the eye.
+            if (blended) alphaMode = 2
             if (texture) {
                 hasBaseColorTexture = true
                 baseColorUV = 0
@@ -690,6 +695,7 @@ internal class AppearanceStage(
 
         const val SCLERA_ROUGHNESS = 0.45f
         const val CORNEA_ROUGHNESS = 0.06f
+        const val CORNEA_ALPHA = 0.15f
         const val CORNEA_COAT = 1.0f
         const val CORNEA_COAT_ROUGHNESS = 0.03f
 

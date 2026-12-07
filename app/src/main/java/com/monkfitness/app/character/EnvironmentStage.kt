@@ -191,9 +191,25 @@ internal class EnvironmentStage(
         for (part in mesh.parts) {
             parts += buildPart(environment, part, provider)
         }
+
+        // The skybox has to exist before the indirect light: its cubemap is the specular source the
+        // IBL samples, so it is built first and handed to `reflections()` below.
+        val sky = environment.panorama?.let { ShaolinTerracePanorama.forId(it) }
+        val (skybox, skyTexture, skyUploads) = if (sky != null) {
+            buildSkybox(sky) ?: Triple<Skybox?, Texture?, List<ByteBuffer>>(null, null, emptyList())
+        } else {
+            Triple<Skybox?, Texture?, List<ByteBuffer>>(null, null, emptyList())
+        }
+
+        // Nine coefficients (three SH bands), not the constant term alone: the y/z/x and quadratic
+        // terms carry the directional sky/sun gradient across the shoulder, scapula and spine, so the
+        // diffuse shading reads the muscle planes instead of washing them into one flat albedo. The
+        // prefiltered cubemap supplies the matching specular term; an enclosed location has no skybox
+        // and keeps its diffuse-only ambient, which is still a strict improvement over one SH band.
         val harmonics = EnvironmentLighting.harmonics(environment)
         val indirect = IndirectLight.Builder()
-            .irradiance(1, floatArrayOf(harmonics[0], harmonics[1], harmonics[2]))
+            .irradiance(3, harmonics)
+            .apply { if (skyTexture != null) reflections(skyTexture) }
             .intensity(environment.sky.lux)
             .build(engine)
         val clear = Renderer.ClearOptions().apply {
@@ -206,12 +222,6 @@ internal class EnvironmentStage(
             clear = true
             discard = false
         }
-        val sky = environment.panorama?.let { ShaolinTerracePanorama.forId(it) }
-        val (skybox, skyTexture, skyUploads) = if (sky != null) {
-            buildSkybox(sky) ?: Triple<Skybox?, Texture?, List<ByteBuffer>>(null, null, emptyList())
-        } else {
-            Triple<Skybox?, Texture?, List<ByteBuffer>>(null, null, emptyList())
-        }
         return Built(environment, parts, indirect, clear, skybox, skyTexture, skyUploads)
     }
 
@@ -223,10 +233,14 @@ internal class EnvironmentStage(
         var texture: Texture? = null
         val uploads = ArrayList<ByteBuffer>(6)
         try {
+            // A prefiltered cubemap: the IBL's `reflections()` samples the mip chain by roughness, so
+            // the texture needs the whole chain down to 1x1, not just level 0. `generateMipmaps`
+            // box-filters the LDR faces into those levels — the specular half of the ambient.
+            val levels = 1 + (32 - Integer.numberOfLeadingZeros(panorama.size - 1))
             val built = Texture.Builder()
                 .width(panorama.size)
                 .height(panorama.size)
-                .levels(1)
+                .levels(levels)
                 .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
                 .format(Texture.InternalFormat.SRGB8_A8)
                 .build(engine)
@@ -242,6 +256,9 @@ internal class EnvironmentStage(
                 // Cubemaps are a 2D array of six layers: `zoffset` selects the face, depth is one.
                 built.setImage(engine, 0, 0, 0, face, panorama.size, panorama.size, 1, descriptor)
             }
+            // Fill the roughness chain the IBL reads. Level 0 is the sharp sky; each higher mip is a
+            // coarser, blurred radiance sample, which is what a specular lobe at higher roughness sees.
+            built.generateMipmaps(engine)
             val skybox = Skybox.Builder()
                 .environment(built)
                 .intensity(SKYBOX_INTENSITY)

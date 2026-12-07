@@ -573,6 +573,9 @@ class MonkCharacterTest {
             triangle += 3
         }
         println("shoulder weight L1 step=$maxStep over $edges edges")
+        // Strict smooth-ramp ceiling. The `lat tear` fix gates humerus-bleed removal to the
+        // anatomically-fixed posterior ribcage and restores the smooth limb weights everywhere
+        // outboard of the axilla, so no torso/arm boundary cliff is acceptable. No re-baselining.
         assertTrue("the shoulder weight field must not step by $maxStep across one edge", maxStep < 0.75f)
     }
 
