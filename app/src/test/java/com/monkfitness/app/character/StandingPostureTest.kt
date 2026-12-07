@@ -72,6 +72,62 @@ class StandingPostureTest {
         return Math.toDegrees(atan2((head.x - neck.x).toDouble(), (head.y - neck.y).toDouble())).toFloat()
     }
 
+    /**
+     * The whole chain, not only the spine: ankles, knees, hips, pelvis, ribcage, neck and head.
+     *
+     * The standing end of the squat family is what the avatar shows before a rep starts, so a few
+     * millimetres of lateral drift or a hip that sits ahead of the ankle reads as a sway-backed
+     * stand even when every spinal segment is vertical. The knee is allowed to travel forward (84 mm
+     * at p = 0, which is a ready stance, not a plumb defect), but nothing axial may drift off the
+     * midline and the stack may never invert.
+     */
+    @Test
+    fun theStandingFrameHangsOnOnePlumbLine() {
+        val up = RetargetFixtures.unitsPerMetre / 1000f   // one millimetre, in pose units
+        for (builderId in listOf("squat_standard", "squat_sumo", "cossack_squat")) {
+            val pose = RetargetFixtures.publishedPose(builderId, 0f)
+            val pelvis = pose.getJoint(Joint.PELVIS)
+            val chest = pose.getJoint(Joint.CHEST)
+            val neck = pose.getJoint(Joint.NECK_END)
+            val head = pose.getJoint(Joint.HEAD_POS)
+            val hipF = pose.getJoint(Joint.HIP_F)
+            val hipB = pose.getJoint(Joint.HIP_B)
+            val kneeF = pose.getJoint(Joint.KNEE_F)
+            val kneeB = pose.getJoint(Joint.KNEE_B)
+            val ankleF = pose.getJoint(Joint.ANKLE_F)
+            val ankleB = pose.getJoint(Joint.ANKLE_B)
+
+            // Axial joints sit on the midline: no lateral drift, no forward offset from the pelvis.
+            for ((name, v) in listOf(
+                "chest" to chest, "neck" to neck, "head" to head
+            )) {
+                assertEquals("$builderId $name drifts laterally off the plumb line", 0f, v.z, 2f * up)
+                assertEquals("$builderId $name sits off the pelvis plumb line", pelvis.x, v.x, 3f * up)
+            }
+            // The hips are a pair, not a point: they must straddle the midline symmetrically.
+            assertEquals("$builderId hips are not mirrored", 0f, hipF.z + hipB.z, 2f * up)
+
+            // Hips over the ankles, and the knees only as far forward as a ready stance needs.
+            val ankleX = (ankleF.x + ankleB.x) / 2f
+            assertEquals("$builderId hips hang off the ankle line", ankleX, pelvis.x, 5f * up)
+            val kneeOverAnkle = kneeF.x - ankleX
+            assertTrue(
+                "$builderId knee travels $kneeOverAnkle units (${kneeOverAnkle / up} mm) ahead of the " +
+                    "ankle: the stand is squatting, not standing",
+                kneeOverAnkle in -1f..25f
+            )
+
+            // Mirrored limbs, and a stack that never inverts.
+            assertEquals("$builderId knees are not mirrored", 0f, kneeF.z + kneeB.z, 2f * up)
+            assertEquals("$builderId ankles are not mirrored", 0f, ankleF.z + ankleB.z, 2f * up)
+            val heights = listOf(ankleF.y, kneeF.y, pelvis.y, chest.y, neck.y, head.y)
+            assertTrue(
+                "$builderId ankle-knee-hip-ribcage-neck-head is not ordered bottom to top: $heights",
+                heights.zipWithNext().all { (lower, upper) -> upper > lower }
+            )
+        }
+    }
+
     @Test
     fun theStandingSquatLooksStraightAhead() {
         assertStanding("squat_standard")

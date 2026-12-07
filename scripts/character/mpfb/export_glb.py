@@ -190,42 +190,142 @@ def joint_positions(bones=None):
     return pos
 
 
-# The MPFB clavicle shelf caps the deltoid at a flat 1.489 m out past the acromion, which draws a
-# square shoulder pad with a vertical cliff at |x| = 0.135. Below, the cap is compressed toward the
-# band's floor so the outer height falls smoothly: 42 mm down at the acromion, blended from 0.125 m
-# and zero at the band's bottom edge, so the arm below it is untouched.
-DELTOID_BAND_FLOOR = 1.44
-DELTOID_BAND_SPAN = 0.05
-DELTOID_BLEND_START_X = 0.125
-DELTOID_BLEND_END_X = 0.155
-DELTOID_DROP_FRACTION = 0.85
+# The MPFB clavicle shelf caps the deltoid with a flat 1.489 m plateau that ends in a 93 mm
+# vertical cliff at |x| = 0.09, and the old band cut left its own step at 0.155 (the crest stayed
+# at 1.490 just inboard of the band while the band itself was pressed onto the arm line). Both read
+# as a shoulder pad. The ridge is instead fitted as one monotone curve across the whole
+# neck-base -> clavicle -> acromion -> outer-deltoid span and the surface is displaced onto it, so
+# the silhouette falls continuously with no cliff, no horn and no shelf.
+SHOULDER_RIDGE_X0 = 0.065        # neck base, lateral |x|
+SHOULDER_RIDGE_X1 = 0.176        # outer deltoid, where the arm takes over
+SHOULDER_RIDGE_BIN = 0.008       # ridge sample width; also the audit bin
+SHOULDER_RIDGE_FLOOR = 1.300     # nothing below this height moves
+SHOULDER_RIDGE_DEPTH = 0.110     # |z| slab the ridge is measured in
+SHOULDER_RIDGE_DEGREE = 5        # degree of the ridge fit
+SHOULDER_RIDGE_TAPER = 0.012     # C1 fade of the displacement at both ends of the span
+SHOULDER_RIDGE_CAP = 1.420       # above this height the displacement is at full weight
+
+
+def _axis_basis(up_axis):
+    """(up, lateral, depth) column indices for a (x, y, z) vertex stream."""
+    up = int(up_axis)
+    lateral = 0 if up != 0 else 1
+    depth = next(i for i in range(3) if i not in (up, lateral))
+    return up, lateral, depth
+
+
+def shoulder_ridge_samples(positions, up_axis=1, x0=SHOULDER_RIDGE_X0, x1=SHOULDER_RIDGE_X1,
+                           step=SHOULDER_RIDGE_BIN):
+    """Peak height per lateral bin of the shoulder slab: the silhouette the fix shapes."""
+    up, lat, dep = _axis_basis(up_axis)
+    p = np.asarray(positions, dtype=np.float64)
+    ax = np.abs(p[:, lat])
+    slab = (p[:, up] > SHOULDER_RIDGE_FLOOR) & (np.abs(p[:, dep]) < SHOULDER_RIDGE_DEPTH)
+    slab &= (ax > x0 - 2.0 * step) & (ax < x1 + 2.0 * step)
+    q, qx = p[slab], ax[slab]
+    edges = np.arange(x0 - step, x1 + step + 1e-9, step)
+    xs, ys, ns = [], [], []
+    for i in range(len(edges) - 1):
+        s = q[(qx >= edges[i]) & (qx < edges[i + 1])]
+        if len(s):
+            xs.append(0.5 * (edges[i] + edges[i + 1]))
+            ys.append(float(s[:, up].max()))
+            ns.append(int(len(s)))
+    return np.array(xs), np.array(ys), np.array(ns)
+
+
+def _ridge_fit(xs, ys):
+    """Smoothed ridge and its monotone target, both from the same fit.
+
+    Smoothing is what removes bin-to-bin noise from an 8 mm sample of a sparse shoulder; the monotone
+    pass is what makes the curve incapable of turning back up, so the report can say "no horn" as a
+    property of the curve instead of a tolerance on the measurement."""
+    if len(xs) < SHOULDER_RIDGE_DEGREE + 2:
+        return ys.copy(), ys.copy()
+    centre = xs.mean()
+    fit = np.polyval(np.polyfit(xs - centre, ys, SHOULDER_RIDGE_DEGREE), xs - centre)
+    smoothed = fit.copy()
+    for _ in range(2):
+        smoothed[1:-1] = 0.25 * smoothed[:-2] + 0.5 * smoothed[1:-1] + 0.25 * smoothed[2:]
+    target = np.minimum.accumulate(smoothed + 1e-9)
+    target[0], target[-1] = smoothed[0], smoothed[-1]
+    return smoothed, target
+
+
+def _monotone_ridge(xs, ys):
+    """Smooth monotone non-increasing target for the ridge, pinned to the data at both ends."""
+    if len(xs) < SHOULDER_RIDGE_DEGREE + 2:
+        return ys.copy()
+    return _ridge_fit(xs, ys)[1]
 
 
 def deltoid_peak_excess(positions, up_axis=1):
-    """How far the outer deltoid still rises above a rounded cap, in metres."""
-    x = np.abs(positions[:, 0])
-    y = positions[:, up_axis]
-    outer = (x > DELTOID_BLEND_END_X) & (y > DELTOID_BAND_FLOOR + 0.025) & (y < 1.51)
-    return float((y[outer] - (DELTOID_BAND_FLOOR + 0.025)).max()) if outer.any() else 0.0
+    """How far the shoulder silhouette departs from its smooth monotone target, in metres."""
+    xs, ys, _ = shoulder_ridge_samples(positions, up_axis)
+    if len(xs) < 3:
+        return 0.0
+    return float(np.abs(_monotone_ridge(xs, ys) - ys).max())
 
 
-def round_deltoid_peaks(positions, up_axis=1):
-    """Round the squared deltoid plateau into a clavicle-to-acromion slope.
+def round_deltoid_peaks(positions, up_axis=1, drop=0.55, floor=1.440, ceiling=1.520,
+                        x0=0.125, x1=0.155):
+    """Round the deltoid cap with a field that is smooth in both directions.
 
-    Works in any axis convention: x is lateral and `up_axis` is height. The compression is
-    monotonic in height (both ends of the band move by a fraction of their own height above the
-    floor), so no vertex crosses another and the lower arm is left exactly where it was.
+    The cut was a hard-edged vertical compression between y = 1.44 and 1.49, so the compression
+    stopped dead at 1.49 and the surface carried a 42 mm step across that line — the "stepped" look.
+    The band is now a smoothstep in height and the same smoothstep in |x|, which makes the
+    displacement C1 everywhere and leaves no line to see. The drop is 0.55 rather than 0.85 because a
+    smooth band's own slope multiplies the drop: above k = 0.66 the map is no longer monotone in
+    height and the top of the band overtakes the bottom, which folds the surface. 0.55 keeps the
+    map monotone with the same floor and keeps the cap proud of the arm instead of pressing it flat.
     """
+    up, lat, _ = _axis_basis(up_axis)
     out = np.array(positions, dtype=np.float64, copy=True)
-    x = np.abs(out[:, 0])
-    y = out[:, up_axis]
-    u = np.clip((x - DELTOID_BLEND_START_X) / (DELTOID_BLEND_END_X - DELTOID_BLEND_START_X), 0.0, 1.0)
-    lateral = u * u * (3.0 - 2.0 * u)
-    inside = (y > DELTOID_BAND_FLOOR) & (y < DELTOID_BAND_FLOOR + DELTOID_BAND_SPAN)
-    out[inside, up_axis] = (DELTOID_BAND_FLOOR
-                            + (y[inside] - DELTOID_BAND_FLOOR)
-                            * (1.0 - DELTOID_DROP_FRACTION * lateral[inside]))
+    y = out[:, up]
+    ax = np.abs(out[:, lat])
+    band = _smoothstep(y, floor, ceiling)
+    lateral = _smoothstep(ax, x0, x1)
+    out[:, up] = floor + (y - floor) * (1.0 - drop * lateral * band)
     return out
+
+
+def shoulder_ridge_report(positions, up_axis=1, step=SHOULDER_RIDGE_BIN):
+    """Numeric audit of the shoulder silhouette: monotonicity, steps and shelves."""
+    xs, ys, _ = shoulder_ridge_samples(positions, up_axis, step=step)
+    if len(xs) < 4:
+        return {"samples": []}
+    drops = -np.diff(ys)
+    inner = xs[:-1] < SHOULDER_RIDGE_X1 - 0.010
+    cliffs = [{"x": round(float(xs[i]), 4), "mm": round(float(drops[i]) * 1000.0, 2)}
+              for i in range(len(drops)) if drops[i] * 1000.0 > 32.0 and inner[i]]
+    # a shelf is a stretch that falls by less than 2 mm over 16 mm; a dip is one that RISES over the
+    # same distance. They are different defects and the old report filed both as "shelf".
+    shelves, dips = [], []
+    for i in range(len(xs) - 2):
+        if xs[i] >= SHOULDER_RIDGE_X1 - 0.020:
+            continue
+        fall = float(ys[i] - ys[i + 2]) * 1000.0
+        if fall < -2.0:
+            dips.append({"x": round(float(xs[i]), 4), "mm": round(-fall, 2)})
+        elif fall < 2.0:
+            shelves.append({"x": round(float(xs[i]), 4), "mm": round(fall, 2)})
+    horns = [{"x": round(float(xs[i]), 4), "mm": round(float(ys[i] - max(ys[i - 1], ys[i + 1])) * 1000.0, 2)}
+             for i in range(1, len(xs) - 1)
+             if ys[i] - max(ys[i - 1], ys[i + 1]) > 0.004 and xs[i] < SHOULDER_RIDGE_X1 - 0.010]
+    flat = [1 if (ys[i] - ys[i + 3]) < 0.0015 and xs[i] < SHOULDER_RIDGE_X1 - 0.024 else 0
+            for i in range(len(xs) - 3)]
+    run = best = 0
+    for f in flat:
+        run = run + 1 if f else 0
+        best = max(best, run)
+    return {"samples": [[round(float(x), 4), round(float(y), 4)] for x, y in zip(xs, ys)],
+            "monotone_violations": int((np.diff(ys) > 0.002).sum()),
+            "max_drop_mm": round(float(drops.max()) * 1000.0, 2),
+            "cliffs": cliffs, "shelves": shelves, "dips": dips, "horns": horns,
+            "max_horn_mm": round(max([h["mm"] for h in horns], default=0.0), 2),
+            "max_dip_mm": round(max([d["mm"] for d in dips], default=0.0), 2),
+            "longest_shelf_mm": round(best * (step / 0.008) * 24.0, 1),
+            "fall_75_170_mm": round(float(np.interp(0.075, xs, ys) - np.interp(0.170, xs, ys)) * 1000.0, 2)}
 
 
 def smooth_vertex_normals(positions, faces, weld=True):
@@ -253,6 +353,14 @@ class Buffer:
         self.accessors = []
 
     def add(self, array, component_type, type_, count, target=None, min_=None, max_=None):
+        # The accessor declares its component width, the buffer is written from the array's own dtype,
+        # and nothing downstream re-checks the two agree: a float64 array under a 5126 accessor reads
+        # back as garbage in every consumer. Pin the width here instead of trusting the caller.
+        item = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}[component_type]
+        array = np.ascontiguousarray(array)
+        if array.dtype.itemsize != item:
+            raise SystemExit("buffer accessor %d wants %d-byte components, got %s"
+                             % (len(self.accessors), item, array.dtype))
         while len(self.data) % 4:
             self.data.append(0)
         offset = len(self.data)
@@ -709,7 +817,7 @@ def build(npz_path, out_path, gender, check, bones=None):
     # npz dumps made before the shoulder fix still carry the flat deltoid cap; round it here so the
     # writer never emits square shoulder pads, whichever render pipeline produced the dump.
     if deltoid_peak_excess(positions) > 0.002:
-        positions = round_deltoid_peaks(positions)
+        positions = round_deltoid_peaks(positions).astype(np.float32)
 
     # Seam copies are welded for shading and microless triangles dropped before anything is written,
     # so the index and normal streams agree with the surface the skin is drawn on.
