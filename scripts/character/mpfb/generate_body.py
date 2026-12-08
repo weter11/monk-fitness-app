@@ -198,9 +198,10 @@ TARGETS = {
         ("torso-muscle-pectoral-decr", 0.60),
         # Front-chest depth and torso depth come down together so the clavicle-to-navel line is one
         # continuous fall. 0.95 clamped the sternum so hard against 0.85 of the torso depth that the
-        # surface folded where the clamp ran out — a horizontal crease under the pectoral. Both come
-        # back to a fraction that leaves the pectoral mass and lets the ribcage meet the abdomen.
-        ("measure-frontchest-dist-decr", 0.60),
+        # surface folded where the clamp ran out — a horizontal crease under the pectoral. At 0.60 the
+        # fold moved but stayed legible, so the pinch is now 0.30 and the crease is smoothed at the
+        # surface as well: the pectoral mass needs to sit on the ribcage, not on a shelf.
+        ("measure-frontchest-dist-decr", 0.30),
         ("torso-scale-depth-decr", 0.72),
         ("measure-waist-circ-decr", 0.30),
     ),
@@ -582,6 +583,43 @@ def warp_to_rig(co, W, frames, constrained, ours_pos, report):
 
 
 # --------------------------------------------------------------------------- muscle clearance
+def _ramp(values, low, high):
+    t = np.clip((values - low) / (high - low), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def smooth_lower_chest(positions, faces, low=1.185, high=1.300, iterations=3, blend=0.45):
+    """Blend the lower pectoral wall into the abdomen so the front chest has no horizontal groove.
+
+    The measurement target still defines the ribcage depth, but the clamp at the bottom of the target
+    leaves a line where the compression ends. A short Laplacian pass weighted to the front of the
+    chest, tapering to zero at both ends of the band, softens that line without moving the pec mass
+    above it or the abdomen below it.
+    """
+    p = np.array(positions, dtype=np.float64, copy=True)
+    if len(p) == 0:
+        return p
+    edges = []
+    for poly in faces:
+        n = len(poly)
+        edges.extend((poly[i], poly[(i + 1) % n]) for i in range(n))
+    e = np.unique(np.sort(np.array(edges, dtype=np.int64), axis=1), axis=0)
+    src = np.concatenate([e[:, 0], e[:, 1]])
+    dst = np.concatenate([e[:, 1], e[:, 0]])
+    count = np.bincount(src, minlength=len(p)).astype(np.float64)
+    y = p[:, 1]
+    weight = _ramp(y, low - 0.02, low + 0.02) * (1.0 - _ramp(y, high - 0.02, high + 0.02))
+    weight *= _ramp(-y, 0.02, 0.10)  # front half only: the body faces -Y in Blender
+    moving = weight > 1e-4
+    for _ in range(iterations):
+        average = np.empty_like(p)
+        for axis in range(3):
+            average[:, axis] = np.bincount(src, weights=p[dst, axis], minlength=len(p)) \
+                / np.maximum(count, 1.0)
+        p[moving] += blend * weight[moving, None] * (average[moving] - p[moving])
+    return p
+
+
 def surface_distance(co, faces, points):
     """Unsigned distance from each point to the triangle soup, chunked over triangles.
 
@@ -1057,6 +1095,7 @@ def main():
     report["uncovered_vertices"] = uncovered
     constrained = {n for n in OUR_BONES if markers.get(marker_map(markers).get(n))}
     warped = warp_to_rig(posed, W, frames, constrained, ours_pos, report)
+    warped = smooth_lower_chest(warped, faces)
     # The deltoid is shaped at export (export_glb.round_deltoid_peaks) on the pristine warped
     # surface, not here: shaping before the npz dump baked the step into the mesh and the exporter
     # then measured its own flattening as "needs no fix".

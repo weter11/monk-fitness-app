@@ -289,6 +289,106 @@ def round_deltoid_peaks(positions, up_axis=1, drop=0.55, floor=1.440, ceiling=1.
     return out
 
 
+def smooth_chest_band(positions, faces, iterations=10, blend=0.5):
+    """Soften the horizontal line the front-chest compression leaves under the pectorals.
+
+    The measurement target that builds the ribcage ends in a clamp, and the surface keeps a groove
+    where the clamp runs out (y ~ 1.22-1.26). A short Laplacian pass over that band, tapered to zero
+    at both ends, blends the lower pectoral wall into the abdomen in every direction, so the chest
+    reads as one surface instead of a shelf. It is applied after the shoulder pass and only moves the
+    surface; weights, joints and morph deltas are untouched.
+    """
+    p = np.asarray(positions, dtype=np.float64)
+    if len(p) == 0:
+        return p
+    out = p.copy()
+    neighbours, weld_id = _surface_adjacency(out, faces)
+    n_nodes = len(neighbours)
+    node = np.zeros((n_nodes, 3), dtype=np.float64)
+    np.add.at(node, weld_id, out)
+    node /= np.maximum(np.bincount(weld_id, minlength=n_nodes)[:, None], 1)
+    band = np.exp(-(((out[:, 1] - 1.215) / 0.050) ** 2))
+    band *= 1.0 - _smoothstep(np.abs(out[:, 1] - 1.215), 0.090, 0.125)
+    for _ in range(iterations):
+        smoothed = node.copy()
+        for i, ring in enumerate(neighbours):
+            if ring:
+                acc = np.zeros(3)
+                for j, _length in ring:
+                    acc += node[j]
+                smoothed[i] = 0.5 * node[i] + 0.5 * acc / len(ring)
+        node = smoothed
+    out += band[:, None] * blend * (node[weld_id] - out)
+    return out
+
+
+def slope_shoulder_ridge(positions, faces, up_axis=1, inner=0.080, outer=0.170, drop=0.042):
+    """Slope the trapezius and acromion down from the neck base instead of leaving a flat shelf.
+
+    The old cap fixed the outer ridge at 1.48-1.49 while the clavicle sat at 1.47, so the front view
+    read two wings. Raising the clavicle made the figure hunched because the defect was the outer
+    shoulder, not the inner one. The anchor is now the neck-base ridge at |x| = 0.075, and the ridge
+    falls by `drop` over the acromion at |x| = 0.170; the displacement is smoothed over the shoulder
+    surface so there is no step where the arm takes over.
+    """
+    up, lat, _ = _axis_basis(up_axis)
+    source = np.asarray(positions, dtype=np.float64)
+    out = source.copy()
+    y = out[:, up]
+    ax = np.abs(out[:, lat])
+    xs, ys, _ = shoulder_ridge_samples(out, up_axis)
+    if len(xs) < 4:
+        return out
+    ridge = ys.copy()
+    for _ in range(2):
+        ridge[1:-1] = 0.25 * ridge[:-2] + 0.5 * ridge[1:-1] + 0.25 * ridge[2:]
+    # Anchor on the clavicle/neck-base height, not on the measured ridge: at |x| = 0.075 the measured
+    # peak is still the neck, ~1.56, and using it as the anchor asks for a target above the shoulder,
+    # which is why the first pass lowered almost nothing.
+    anchor = 1.475
+    target = anchor - drop * _smoothstep(xs, inner, outer)
+    lateral_shift = np.maximum(0.0, ridge - target)
+    lateral_shift *= _smoothstep(xs, 0.086, 0.104)
+    lateral_shift *= 1.0 - _smoothstep(xs, outer + 0.005, outer + 0.050)
+    shift = np.zeros_like(out)
+    shift[:, up] = -np.interp(ax, xs, lateral_shift) * _smoothstep(y, 1.335, 1.455)
+
+    neighbours, weld_id = _surface_adjacency(out, faces)
+    n_nodes = len(neighbours)
+    node = np.zeros((n_nodes, 3), dtype=np.float64)
+    np.add.at(node, weld_id, shift)
+    node /= np.maximum(np.bincount(weld_id, minlength=n_nodes)[:, None], 1)
+    for _ in range(6):
+        smoothed = node.copy()
+        for i, ring in enumerate(neighbours):
+            if ring:
+                acc = np.zeros(3)
+                for j, _length in ring:
+                    acc += node[j]
+                smoothed[i] = 0.5 * node[i] + 0.5 * acc / len(ring)
+        node = smoothed
+    out += node[weld_id]
+
+    # Relax the crest itself: filling the clavicle notch and rounding the cap cannot be done by the
+    # one-way drop above, because the notch is lower than its neighbours. A short Laplacian pass on
+    # the height of the shoulder band does both — the notch rises, the cap falls — and it is tapered
+    # to zero before the neck and the arm so neither is dragged.
+    ridge_y = np.zeros(n_nodes, dtype=np.float64)
+    np.add.at(ridge_y, weld_id, out[:, up])
+    ridge_y /= np.maximum(np.bincount(weld_id, minlength=n_nodes), 1)
+    for _ in range(2):
+        smoothed = ridge_y.copy()
+        for i, ring in enumerate(neighbours):
+            if ring:
+                smoothed[i] = 0.65 * ridge_y[i] + 0.35 * sum(ridge_y[j] for j, _l in ring) / len(ring)
+        ridge_y = smoothed
+    ax = np.abs(out[:, lat])
+    blend = _smoothstep(ax, 0.081, 0.090) * (1.0 - _smoothstep(ax, 0.178, 0.196))
+    blend *= _smoothstep(out[:, up], 1.390, 1.420)
+    out[:, up] += blend * (ridge_y[weld_id] - out[:, up])
+    return out
+
+
 def shoulder_ridge_report(positions, up_axis=1, step=SHOULDER_RIDGE_BIN):
     """Numeric audit of the shoulder silhouette: monotonicity, steps and shelves."""
     xs, ys, _ = shoulder_ridge_samples(positions, up_axis, step=step)
@@ -815,9 +915,11 @@ def build(npz_path, out_path, gender, check, bones=None):
     morph_names = [str(x) for x in d["morph_names"]]
 
     # npz dumps made before the shoulder fix still carry the flat deltoid cap; round it here so the
-    # writer never emits square shoulder pads, whichever render pipeline produced the dump.
+    # writer never emits square shoulder pads, whichever render pipeline produced the dump. Then slope
+    # the whole girdle: the ridge has to fall from the neck base to the acromion, not sit on a shelf.
     if deltoid_peak_excess(positions) > 0.002:
         positions = round_deltoid_peaks(positions).astype(np.float32)
+    positions = slope_shoulder_ridge(positions, faces).astype(np.float32)
 
     # Seam copies are welded for shading and microless triangles dropped before anything is written,
     # so the index and normal streams agree with the surface the skin is drawn on.
@@ -1189,12 +1291,107 @@ def resmooth_glb(src, out, layer1=True, trunk=True, torso_arm=True, rebake_skin=
     }
 
 
+def smooth_chest_glb(src, out):
+    """Run only the lower-chest band on an already-sloped body (the shoulder pass is not idempotent)."""
+    document, binary = _read_glb(src)
+    binary = bytearray(binary)
+    primitive = _skinned_primitive(document)
+    attributes = primitive["attributes"]
+    positions = _accessor(document, binary, attributes["POSITION"]).astype(np.float64)
+    faces = _accessor(document, binary, primitive["indices"]).reshape(-1, 3).astype(np.int64)
+    shaped = smooth_chest_band(positions, faces)
+    moved = np.linalg.norm(shaped - positions, axis=1)
+    normals = smooth_vertex_normals(shaped, faces)
+    _store(document, binary, attributes["POSITION"], shaped.astype(np.float32))
+    _store(document, binary, attributes["NORMAL"], normals.astype(np.float32))
+    _write_glb(out, document, binary)
+    return {"asset": os.path.basename(out), "moved_vertices": int((moved > 1e-6).sum()),
+            "max_move_mm": round(float(moved.max()) * 1000, 2)}
+
+
+def slope_shoulders_glb(src, out):
+    """Apply only the new shoulder slope and lower-chest band to an already-built body.
+
+    `round_deltoids_glb` also runs `round_deltoid_peaks`, which is not idempotent: running it again on
+    an asset that already had it would compress the cap a second time. This entry point is for the
+    shipped athletic bodies, which were rounded in the previous pass and now need the slope, not
+    another rounding.
+    """
+    document, binary = _read_glb(src)
+    binary = bytearray(binary)
+    primitive = _skinned_primitive(document)
+    attributes = primitive["attributes"]
+    positions = _accessor(document, binary, attributes["POSITION"]).astype(np.float64)
+    faces = _accessor(document, binary, primitive["indices"]).reshape(-1, 3).astype(np.int64)
+    before_normals = _accessor(document, binary, attributes["NORMAL"]).astype(np.float32)
+    shaped = slope_shoulder_ridge(positions, faces)
+    shaped = smooth_chest_band(shaped, faces)
+    moved = np.linalg.norm(shaped - positions, axis=1)
+    normals = before_normals.copy()
+    fresh = smooth_vertex_normals(shaped, faces).astype(np.float32)
+    normals[moved > 1e-6] = fresh[moved > 1e-6]
+    _store(document, binary, attributes["POSITION"], shaped.astype(np.float32))
+    _store(document, binary, attributes["NORMAL"], normals)
+    _write_glb(out, document, binary)
+    return {"asset": os.path.basename(out), "vertices": len(positions),
+            "moved_vertices": int((moved > 1e-6).sum()),
+            "max_move_mm": round(float(moved.max()) * 1000, 2),
+            "ridge": shoulder_ridge_report(shaped)}
+
+
+def clear_posterior_arm_weight(src, out):
+    """Hand the posterior ribcage back to the chest after the shoulder cap has been lowered.
+
+    Dropping the acromion moves the deltoid/scapula boundary down, so a few vertices that the geodesic
+    split had classified as arm now sit in the upper-back band. Reassign just those: arm-chain weight
+    behind the scapular plane is moved to Chest, everything outboard keeps its arm weights.
+    """
+    document, binary = _read_glb(src)
+    binary = bytearray(binary)
+    primitive = _skinned_primitive(document)
+    attributes = primitive["attributes"]
+    names = [document["nodes"][i]["name"] for i in document["skins"][0]["joints"]]
+    positions = _accessor(document, binary, attributes["POSITION"]).astype(np.float64)
+    normals = _accessor(document, binary, attributes["NORMAL"]).astype(np.float64)
+    joints = _accessor(document, binary, attributes["JOINTS_0"]).astype(np.int64)
+    weights = _accessor(document, binary, attributes["WEIGHTS_0"]).astype(np.float64)
+    dense = np.zeros((len(positions), len(names)), dtype=np.float64)
+    np.add.at(dense, (np.repeat(np.arange(len(positions)), 4), joints.reshape(-1)), weights.reshape(-1))
+    arm = [names.index(n) for n in
+           ("LeftArm", "RightArm", "LeftForeArm", "RightForeArm", "LeftHand", "RightHand")
+           if n in names]
+    torso = [names.index(n) for n in
+             ("Hips", "Spine", "Chest", "Neck", "LeftShoulder", "RightShoulder",
+              "LeftScapula", "RightScapula") if n in names]
+    chest = names.index("Chest") if "Chest" in names else names.index("Spine")
+    dominant = np.argmax(dense, axis=1)
+    torso_owned = np.isin(dominant, torso)
+    posterior = torso_owned & (positions[:, 1] > 1.15) & (normals[:, 2] < -0.15)
+    handed = posterior & (dense[:, arm].sum(axis=1) > 0.001)
+    rows = np.flatnonzero(handed)
+    moved_rows = dense[rows][:, arm].sum(axis=1)
+    moved = float(moved_rows.sum())
+    dense[rows[:, None], np.array(arm)[None, :]] = 0.0
+    dense[rows, chest] += moved_rows
+    total = dense.sum(axis=1, keepdims=True)
+    dense = np.divide(dense, total, out=np.zeros_like(dense), where=total > 1e-12)
+    order = np.argsort(-dense, axis=1)[:, :4]
+    top = np.take_along_axis(dense, order, axis=1)
+    top /= np.maximum(top.sum(axis=1, keepdims=True), 1e-12)
+    _store(document, binary, attributes["JOINTS_0"], order.astype(np.uint8))
+    _store(document, binary, attributes["WEIGHTS_0"], top.astype(np.float32))
+    _write_glb(out, document, binary)
+    return {"asset": os.path.basename(out), "vertices_handed_to_chest": int(handed.sum()),
+            "weight_moved": round(moved, 4)}
+
+
 def round_deltoids_glb(src, out):
-    """Round a shipped body's deltoid cap in place, preserving every weight and joint.
+    """Shape a shipped body in place: shoulder slope and the lower-chest band.
 
     The re-export path from npz recomputes the whole skin field, which is how a rebuild can lose the
     smooth upper-back/arm split the lat-tear fix pinned. This path moves only POSITION/NORMAL in the
-    shoulder band: JOINTS_0, WEIGHTS_0, targets, materials and the node graph stay byte-identical.
+    shoulder and lower-chest bands: JOINTS_0, WEIGHTS_0, targets, materials and the node graph stay
+    byte-identical.
     """
     document, binary = _read_glb(src)
     binary = bytearray(binary)
@@ -1204,6 +1401,8 @@ def round_deltoids_glb(src, out):
     faces = _accessor(document, binary, primitive["indices"]).reshape(-1, 3).astype(np.int64)
     before = deltoid_peak_excess(positions)
     rounded = round_deltoid_peaks(positions)
+    rounded = slope_shoulder_ridge(rounded, faces)
+    rounded = smooth_chest_band(rounded, faces)
     moved = np.linalg.norm(rounded - positions, axis=1)
     normals = smooth_vertex_normals(rounded, faces)
     _store(document, binary, attributes["POSITION"], rounded.astype(np.float32))

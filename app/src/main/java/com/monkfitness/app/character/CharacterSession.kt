@@ -114,6 +114,7 @@ class CharacterSession(
     /** Whether the debug host has asked for the rig's secondary-motion chains; off in production. */
     private var secondaryDemo = false
     private var heldPose: SkeletonPose? = null
+    private var heldStanding = false
     private var highlightResolver: StageHighlightResolver = { MuscleHighlightPlan.NONE }
 
     private var swapChain: SwapChain? = null
@@ -367,6 +368,7 @@ class CharacterSession(
             pose = next
             frameProducer = CharacterFrameProducer(pipeline, next.builder.metadata, next.source)
             heldPose = null
+            heldStanding = false
             // The view belongs to the exercise, not to the stage: a switch re-derives it.
             reframe()
         }
@@ -829,10 +831,20 @@ class CharacterSession(
         val mapper = body.retargeter ?: return
 
         val poseStart = System.nanoTime()
-        // A paused viewport keeps the frame it stopped on; the loop still runs, so a resize, a camera
-        // preset or a body switch still land while the exercise is held.
-        val frame = if (paused) heldPose ?: frameProducer.next() else frameProducer.next()
-        heldPose = frame
+        // A paused viewport holds the rig's plumb stand rather than the rep it happened to stop on:
+        // the customizer is there to look at the body and the garment, and a half-rep reads as a
+        // postural fault. The loop still runs, so a resize, a camera preset or a body switch still
+        // land while the stand is held.
+        val frame = if (paused) {
+            if (!heldStanding) {
+                heldPose = frameProducer.standingFrame()
+                heldStanding = true
+            }
+            heldPose!!
+        } else {
+            heldStanding = false
+            frameProducer.next()
+        }
         stageTimings.record(FrameStage.POSE_BUILD, System.nanoTime() - poseStart)
 
         // A steady frame asks for the mode it already draws and writes nothing; only a toggle lands.
@@ -1117,6 +1129,7 @@ class CharacterSession(
             muscleHeadsRefused = 0
             muscleInstancesDrawn = 0
             heldPose = null
+            heldStanding = false
         }
 
         /**
