@@ -18,7 +18,7 @@ sys.path.insert(0, HERE)
 from export_glb import (SHOULDER_METRES, SKIN_ORDER, Buffer, bones_for,  # noqa: E402
                         joint_positions, table_for)
 
-from character_constants import APPAREL, CORNEA, EYE, HAIR, SHEEN  # noqa: E402
+from character_constants import ARM_ABDUCTION_DEGREES, APPAREL, CORNEA, EYE, HAIR, SHEEN  # noqa: E402
 
 # The eye chart's v axis starts at the pupil (0.0) and reaches the white sclera at 1.0. Everything
 # forward of the limbus uses the first 0.231 of the chart, so those faces belong to the textured
@@ -41,13 +41,11 @@ MATERIALS = {
 
 
 def appearance_bones(gender):
-    """The 0° bind of the body this appearance is worn on.
-
-    generate_appearance.py may weight against the A-pose table, but the asset must ship the same
-    Level bind as humanoid_{gender}_athletic.glb: same shoulder, neck and head pivots, so the
-    runtime's body palette answers the appearance skin without a 122.6 mm head offset.
+    """The body's own bind: the same arm abduction, shoulder, neck and head pivots as
+    `humanoid_{gender}_athletic.glb`, so the runtime's body palette answers the appearance skin
+    exactly — every rest joint coincides, with no forearm or hand offset to absorb.
     """
-    return bones_for(0.0, table_for(gender), shoulder=SHOULDER_METRES[gender])
+    return bones_for(ARM_ABDUCTION_DEGREES, table_for(gender), shoulder=SHOULDER_METRES[gender])
 
 
 # 512 is enough for an iris that covers 13% of the chart and keeps the asset under a megabyte.

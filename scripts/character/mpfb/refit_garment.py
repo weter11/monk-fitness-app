@@ -427,83 +427,6 @@ def seat_on_body(positions, body, allowed, offset):
     return pos
 
 
-def convex_hull_xz(points):
-    """Andrew's monotone chain, in the horizontal plane."""
-    pts = sorted(map(tuple, np.round(np.asarray(points), 6)))
-    if len(pts) < 3:
-        return np.array(pts)
-
-    def cross(o, a, b):
-        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
-    lower = []
-    for p in pts:
-        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
-            lower.pop()
-        lower.append(p)
-    upper = []
-    for p in reversed(pts):
-        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
-            upper.pop()
-        upper.append(p)
-    return np.array(lower[:-1] + upper[:-1])
-
-
-def project_out_of_hull(point, polygon, pad):
-    """Return the nearest point on (or just outside) a convex polygon in the xz plane."""
-    inside = True
-    nearest, nearest_d = None, np.inf
-    for i in range(len(polygon)):
-        a = polygon[i]
-        b = polygon[(i + 1) % len(polygon)]
-        edge = b - a
-        l2 = float(edge @ edge)
-        t = 0.0 if l2 == 0.0 else max(0.0, min(1.0, float((point - a) @ edge) / l2))
-        q = a + t * edge
-        d = float(np.linalg.norm(point - q))
-        if d < nearest_d:
-            nearest_d, nearest = d, q
-        if (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0]) < 0:
-            inside = False
-    if not inside:
-        return point
-    direction = nearest - polygon.mean(axis=0)
-    direction /= np.linalg.norm(direction) + 1e-12
-    return nearest + direction * pad
-
-
-def clear_to_hull(positions, body, offset, body_positions=None):
-    """Put the few vertices still inside the body on the convex pelvic/leg envelope.
-
-    Below the crotch the envelope is taken per leg (split by x, the lateral axis), so an inseam
-    vertex is pushed onto the inner face of its own thigh and not through to the other one; above
-    it, the envelope is the whole pelvic cross-section, which is what bridges the groin. A point
-    outside a convex hull of the body slice is necessarily outside the body, so this is a proof of
-    clearance rather than another smoothing pass. Only buried vertices move.
-    """
-    ref = body["positions"] if body_positions is None else body_positions
-    inside = inside_parity(positions, ref, body["faces"])
-    if not inside.any():
-        return np.asarray(positions, dtype=np.float64).copy()
-    crotch = float(ref[(np.abs(ref[:, 2]) < 0.05) & (ref[:, 0] > -0.05) & (ref[:, 0] < 0.10)
-                       & (ref[:, 1] > 0.80) & (ref[:, 1] < 0.95), 1].min())
-    out = np.asarray(positions, dtype=np.float64).copy()
-    for v in np.flatnonzero(inside):
-        p = out[v]
-        slab = np.abs(ref[:, 1] - p[1]) < 0.03
-        if p[1] < crotch + 0.005:
-            side = np.sign(p[0]) or 1.0
-            split = slab & (np.sign(ref[:, 0]) == side)
-            if split.sum() >= 8:
-                slab = split
-        polygon = convex_hull_xz(ref[slab][:, [0, 2]])
-        if len(polygon) < 3:
-            continue
-        q = project_out_of_hull(np.array([p[0], p[2]]), polygon, offset)
-        out[v, 0], out[v, 2] = q[0], q[1]
-    return out
-
-
 def lift_inside(positions, faces, body, envelope, env_normals, allowed, offset, rounds=3):
     """Move any cloth vertex or face still enclosed onto the envelope, at the offset.
 
@@ -598,8 +521,14 @@ def refit(body, appearance, offset=GARMENT_OFFSET):
     new_pos = wpos[canon]
 
     # Whatever still sits in a fold is lifted onto the envelope; nothing is dropped or collapsed.
+    # No convex-hull projection: vertices keep their authored topology and borders (clean hem
+    # loops, valid torso/pelvis/leg skin weights) instead of being pulled onto a slab hull.
     new_pos, lifted = lift_inside(new_pos, gfaces, body, envelope, env_normals, allowed, offset)
-    new_pos = clear_to_hull(new_pos, body, offset)
+
+    # Final seating on the real skin: lift_inside's gusset drop can leave a handful of vertices
+    # parity-inside the pelvis (the hull pass that used to rescue them is gone), so seat whatever
+    # remains back onto the surface at the offset, keeping every authored border and weight.
+    new_pos = seat_on_body(new_pos, body, allowed, offset)
 
     _, body_hit, _ = closest_surface(gpos, body["positions"], body["faces"], body["normals"],
                                      allowed_faces=allowed)
@@ -640,10 +569,8 @@ def refit(body, appearance, offset=GARMENT_OFFSET):
     for k, delta in enumerate(new_targets):
         body_pos_k = body["positions"] + body["targets"][k]
         s = new_pos + delta
-        cleared = s if body["morph_names"][k] == "HeadScale" else clear_to_hull(
-            s, body, offset, body_positions=body_pos_k)
-        delta += cleared - s
-        s = cleared
+        # Report only: a morph that would push a vertex inside the morphed body stays in the
+        # delta (and in this report) instead of being projected onto a convex hull.
         d = closest_on_surface(s, body_pos_k, body["faces"], body["normals"])
         ins = inside_parity(s, body_pos_k, body["faces"])
         signed = np.where(ins, -np.abs(d), np.abs(d))

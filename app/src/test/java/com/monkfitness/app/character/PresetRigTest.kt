@@ -144,8 +144,13 @@ class PresetRigTest {
      * baseline pre-dates that fix and still authors both hands at the same +x offsets, so these five
      * are the joints the corrected preset no longer shares with the baseline. Each must actually
      * differ (asserted above) so a stale exemption cannot hide a missing fix.
+     *
+     * The athletic bodies also hang the arm chain in the 41.1247° A-pose bind (matching their
+     * appearances) rather than the baseline's straight-down bind, so the elbow and hand of each arm
+     * are authored too; the digits hang off them.
      */
     private val MALE_ATHLETIC_AUTHORED = setOf(
+        "LeftForeArm", "LeftHand", "RightForeArm", "RightHand",
         "RightHandThumb", "RightHandIndex", "RightHandMiddle", "RightHandRing", "RightHandPinky"
     )
 
