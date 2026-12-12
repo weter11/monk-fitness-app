@@ -23,7 +23,8 @@ import com.monkfitness.app.poses.StandingPreviewPose
 class CharacterFrameProducer(
     private val pipeline: SkeletonPipeline,
     metadata: PoseMetadata,
-    private val poseSource: CharacterPoseSource
+    private val poseSource: CharacterPoseSource,
+    private var bindDefinition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
 ) {
     // Resolved once: `supportPoints` builds a fresh set per call and the render loop runs at 60 fps.
     private val environment = metadata.environment
@@ -43,9 +44,20 @@ class CharacterFrameProducer(
         return SkeletonPose().apply { copyFrom(frame) }
     }
 
-    // The stage builds every exercise against the default adult rig; the stand must use the same one.
+    /** Rebinds the paused stand to another preset's bind stance (a body switch re-stands). */
+    fun rebindStand(definition: SkeletonDefinition) {
+        bindDefinition = definition
+    }
+
+    // The stand is authored on the active preset's bind definition: every shipped body binds its
+    // arms in the 41.1247° A-pose, so a stand posed at 0° adducts the whole arm chain 41° away
+    // from the mesh's rest pose and the garment (re-weighted to the body) shears through the chest.
+    // Exercises keep building on the shared definition; only the paused stand rests at the bind.
+    /** The paused stand's builder, exposed so framing can sample the stand itself. */
+    val standingBuilder: StandingPreviewPose get() = standingPreview
+
     private fun standPose(): SkeletonPose = standingPreview.build(
-        PoseContext(progress = 0f, side = Side.RIGHT, definition = SkeletonDefinition.DEFAULT_ADULT)
+        PoseContext(progress = 0f, side = Side.RIGHT, definition = bindDefinition)
     )
 
     private val standingPreview = StandingPreviewPose()

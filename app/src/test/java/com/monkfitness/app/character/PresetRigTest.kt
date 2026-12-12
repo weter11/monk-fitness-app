@@ -1,5 +1,14 @@
 package com.monkfitness.app.character
 
+import com.monkfitness.app.animation.PoseContext
+import com.monkfitness.app.animation.PoseMetadata
+import com.monkfitness.app.animation.PivotType
+import com.monkfitness.app.animation.EnvironmentDefinition
+import com.monkfitness.app.animation.Side
+import com.monkfitness.app.animation.SkeletonPipeline
+import com.monkfitness.app.animation.SkeletonPose
+import com.monkfitness.app.animation.SupportDefinition
+import com.monkfitness.app.poses.StandingPreviewPose
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -264,6 +273,59 @@ class PresetRigTest {
         return (0 until accessor.getInt("count")).map {
             val at = start + it * 12
             floatArrayOf(bin.getFloat(at), bin.getFloat(at + 4), bin.getFloat(at + 8))
+        }
+    }
+
+    /**
+     * The paused stand, retargeted exactly as the session does: through the pipeline and a
+     * [PoseRetargeter] carrying the preset's [BiomechanicsSolver]. The asset's left is +x, so a
+     * symmetric stand has the left elbow/hand mirrored in x against the right, with y and z equal.
+     * A capsule push or range clamp that only fires on one side shears that arm off the bind and
+     * tears the garment against the chest, which is the asymmetric stand the customizer showed.
+     */
+    @Test
+    fun standingPreviewRetargetsSymmetricallyWithBiomechanicsAttached() {
+        for (preset in CharacterPreset.entries) {
+            val rig = rig(preset.bodyAssetPath)
+            val def = preset.bindDefinition
+            val units = X1Bind.unitsPerMetre(def)
+            val builder = StandingPreviewPose()
+            val pipeline = SkeletonPipeline(def)
+            val metadata = PoseMetadata(
+                environment = EnvironmentDefinition(),
+                support = SupportDefinition(PivotType.FEET, emptySet())
+            )
+            val source = object : CharacterPoseSource {
+                override fun pose(): SkeletonPose = builder.build(
+                    PoseContext(progress = 0f, side = Side.RIGHT, definition = def)
+                )
+            }
+            val producer = CharacterFrameProducer(pipeline, metadata, source, def)
+            repeat(2) { producer.next() }
+            val stand = producer.standingFrame()
+            val solver = BiomechanicsSolver(
+                rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f
+            )
+            val retargeter = PoseRetargeter(
+                rig, MonkJointResolver.resolve(rig), BoneMap.basis, def, biomechanics = solver
+            )
+            retargeter.boneMatrices(stand, units)
+            for ((left, right) in listOf("LeftForeArm" to "RightForeArm", "LeftHand" to "RightHand")) {
+                val l = retargeter.worldPositions[rig.nodeByName(left)!!]
+                val r = retargeter.worldPositions[rig.nodeByName(right)!!]
+                assertTrue(
+                    "$preset $left x=${l[0]} vs $right x=${r[0]} are not mirrored",
+                    abs(l[0] + r[0]) < 0.002f
+                )
+                assertTrue(
+                    "$preset $left y=${l[1]} vs $right y=${r[1]} differ",
+                    abs(l[1] - r[1]) < 0.002f
+                )
+                assertTrue(
+                    "$preset $left z=${l[2]} vs $right z=${r[2]} differ",
+                    abs(l[2] - r[2]) < 0.002f
+                )
+            }
         }
     }
 

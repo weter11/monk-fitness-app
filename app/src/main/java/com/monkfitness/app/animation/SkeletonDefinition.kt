@@ -67,9 +67,24 @@ interface SkeletonDefinition {
          * The female frame's humeral head sits 21 mm inboard of the male's: a female deltoid pinned to
          * the male joint measures 446 mm across, 128 mm wider than her own shoulder markers. Her body
          * asset is generated against `export_glb.SHOULDER_METRES`, so this is the same number, and the
-         * muscle paths are solved on it.
+         * muscle paths are solved on it. Her asset binds in the same 41.1247° A-pose as the male
+         * athletic body (and her appearance), so the bind definition must state it or every pose
+         * authored from this definition adducts 41° away from the mesh's rest pose.
          */
-        val FEMALE: SkeletonDefinition = HumanSkeletonDefinition(shoulderWidth = 38.775f)
+        val FEMALE: SkeletonDefinition = HumanSkeletonDefinition(
+            shoulderWidth = 38.775f,
+            armAbductionDegrees = 41.1247f
+        )
+
+        /**
+         * The male athletic frame: like the female asset, `humanoid_athletic.glb` (and its
+         * appearance) bind the arms in the 41.1247° A-pose, so the default adult definition used by
+         * the male preset states it explicitly. Poses stay on the shared definition; only the bind
+         * stance travels with the preset.
+         */
+        val MALE_ATHLETIC: SkeletonDefinition = HumanSkeletonDefinition(
+            armAbductionDegrees = 41.1247f
+        )
     }
 }
 

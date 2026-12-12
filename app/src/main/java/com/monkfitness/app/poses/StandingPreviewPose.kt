@@ -34,10 +34,20 @@ class StandingPreviewPose : PoseBuilder {
     override fun build(context: PoseContext): SkeletonPose {
         val def = context.definition
         IntentBuilder(buffer).reset()
-        IntentBuilder(buffer).posture(PostureIntent.Kind.STANDING)
+        // CUSTOM, deliberately: this pose authors the full local chain itself (the bind stance the
+        // body asset is skinned in), so the ConstraintSolver must not re-settle it. A STANDING
+        // intent runs the solver's root/arm settling over the authored frame and shears the arms
+        // off bind (one side re-posed, the other left authored), which also tears the garment
+        // against the body. Contact-less + CUSTOM is the pipeline's documented pass-through.
+        IntentBuilder(buffer).posture(PostureIntent.Kind.CUSTOM)
         val n = nodes
 
-        n.pelvis.localPosition.set(0f, 0f, 0f)
+        // Pelvis at the engine's rest height, the same constant every exercise pose authors
+        // (BaseSquatPose's standH): at zero the solver's ground pass lifts the retargeted body
+        // by the full leg length, while the framer samples this pose unlifted and aims ~0.9 m
+        // below the rendered figure, cropping the head out of the paused preview.
+        val restHeight = def.shinLength + def.thighLength + 25f
+        n.pelvis.localPosition.set(0f, restHeight, 0f)
         n.lumbar.localPosition.set(0f, 0f, 0f)
         n.chest.localPosition.set(0f, def.torsoLength, 0f)
         n.neck.localPosition.set(0f, def.neckLength, 0f)

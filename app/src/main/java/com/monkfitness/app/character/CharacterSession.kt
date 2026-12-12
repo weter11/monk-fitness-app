@@ -56,7 +56,7 @@ class CharacterSession(
     private val capabilities: GraphicsCapabilities,
     initialPreset: CharacterPreset = CharacterPreset.DEFAULT,
     initialPose: StagePose,
-    private val definition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
+    private val definition: SkeletonDefinition = initialPreset.bindDefinition
 ) {
 
     private val renderer: Renderer = engine.createRenderer()
@@ -69,8 +69,8 @@ class CharacterSession(
     private val renderableManager = engine.renderableManager
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
     private val choreographer = Choreographer.getInstance()
-    private val pipeline = SkeletonPipeline(definition)
-    private val framer = ExerciseCameraFramer3D(definition)
+    private var pipeline = SkeletonPipeline(definition)
+    private var framer = ExerciseCameraFramer3D(definition)
 
     /** Everything the UI thread has asked for since the last frame; never read outside [render]. */
     private val commands = StageCommandQueue()
@@ -103,11 +103,19 @@ class CharacterSession(
     /** Tells every listener which body the scene holds; [activePreset], never the request. */
     private fun publishPreset() {
         val applied = activePreset
+        // A body switch re-stands on the new bind; drop the held stand so it is re-authored.
+        if (applied.bindDefinition !== frameProducerBind) {
+            frameProducer.rebindStand(applied.bindDefinition)
+            frameProducerBind = applied.bindDefinition
+            heldPose = null
+            heldStanding = false
+        }
         for (listener in presetListeners) listener(applied)
     }
     private var pose: StagePose = initialPose
     private var frameProducer =
-        CharacterFrameProducer(pipeline, initialPose.builder.metadata, initialPose.source)
+        CharacterFrameProducer(pipeline, initialPose.builder.metadata, initialPose.source, preset.bindDefinition)
+    private var frameProducerBind: SkeletonDefinition = preset.bindDefinition
     private var cameraPreset: CameraPreset = CameraPreset.DEFAULT
     private var paused = false
 
@@ -329,6 +337,17 @@ class CharacterSession(
             return
         }
         preset = next
+        // Pipeline and framer follow the body: poses are finalised and framed against the active
+        // preset's bind definition, so a switch re-derives both or the new body's bind stance is
+        // posed at the old one's angles (the 41° garment shear). The frame producer holds the
+        // pipeline instance it was built with, so it is re-derived with the new one or the paused
+        // stand keeps finalising through the outgoing body's definition.
+        pipeline = SkeletonPipeline(next.bindDefinition)
+        framer = ExerciseCameraFramer3D(next.bindDefinition)
+        frameProducer = CharacterFrameProducer(pipeline, pose.builder.metadata, pose.source, next.bindDefinition)
+        frameProducerBind = next.bindDefinition
+        heldPose = null
+        heldStanding = false
         val current = active
         if (target === current) return
         // The drain precedes the scene write for the same reason it precedes a free: `endFrame` only
@@ -366,7 +385,9 @@ class CharacterSession(
             // different builder or carrier is a switch, and only a switch re-derives the camera.
             if (next.builder === pose.builder && next.source === pose.source) return@let
             pose = next
-            frameProducer = CharacterFrameProducer(pipeline, next.builder.metadata, next.source)
+            frameProducer = CharacterFrameProducer(
+                pipeline, next.builder.metadata, next.source, activePreset.bindDefinition
+            )
             heldPose = null
             heldStanding = false
             // The view belongs to the exercise, not to the stage: a switch re-derives it.
@@ -543,7 +564,11 @@ class CharacterSession(
      * the current phase.
      */
     private fun applyFraming(width: Int, height: Int) {
-        val framing = framer.frame(pose.builder, pose.alternating, width, height, cameraPreset)
+        // While the paused stand is held, frame the stand itself: the exercise envelope tops out
+        // below a standing crown (a squat's peak pose), so framing against it crops the head of
+        // the figure the customizer is showing. Playing frames the exercise as before.
+        val builder = if (paused && heldStanding) frameProducer.standingBuilder else pose.builder
+        val framing = framer.frame(builder, pose.alternating, width, height, cameraPreset)
         framedView = framing
         viewportWidth = width
         viewportHeight = height
@@ -839,9 +864,13 @@ class CharacterSession(
             if (!heldStanding) {
                 heldPose = frameProducer.standingFrame()
                 heldStanding = true
+                // The stand is framed, not the exercise it interrupted: re-derive the view now
+                // that the sampled envelope is the stand's own (see applyFraming).
+                reframe()
             }
             heldPose!!
         } else {
+            if (heldStanding) reframe()
             heldStanding = false
             frameProducer.next()
         }
@@ -1051,7 +1080,7 @@ class CharacterSession(
                 boneMatrices = FloatArray(jointCount * 16)
                 boneBuffer = ByteBuffer.allocateDirect(jointCount * 16 * 4)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer()
-                unitsPerMetre = X1Bind.unitsPerMetre(definition)
+                unitsPerMetre = X1Bind.unitsPerMetre(preset.bindDefinition)
                 val targetCount = morphTargetsByRenderable.values.maxOrNull() ?: 0
                 morphWeights = MorphWeightSet(targetCount)
                 morphUpload = FloatArray(targetCount)
@@ -1236,13 +1265,13 @@ class CharacterSession(
             // The host builds the reference carrier through the constructor: the presenter consumes a
             // pose, it never edits one, and the bind stance is the only carrier it creates.
             val bindJoints = Array(Joint.entries.size) { Vector3() }
-            for ((joint, position) in X1Bind.bindJoints(definition)) {
+            for ((joint, position) in X1Bind.bindJoints(preset.bindDefinition)) {
                 bindJoints[joint.index].set(position)
             }
             val bind = SkeletonPose(joints = bindJoints)
             // The rest stance the anatomy is measured against is the rig's own bind stance, so a
             // muscle's reference length and the character's reference pose cannot drift apart.
-            val solver = AnatomySolver(anatomy, definition, unitsPerMetre.toDouble(), bind, lanes = SOLVE_LANES)
+            val solver = AnatomySolver(anatomy, preset.bindDefinition, unitsPerMetre.toDouble(), bind, lanes = SOLVE_LANES)
             val frame = AnatomyFrame.of(anatomy)
             // The stance this body was bound in, solved once: helper frames are re-read here so a
             // body whose bind differs from the manifest's own stance still starts undeformed.

@@ -486,12 +486,27 @@ class BiomechanicsSolver(
                 val bStart = b * BodyCapsuleSet.STRIDE
                 val sa = closest[0]
                 val sb = closest[1]
-                val ax = segments[aStart] + (segments[aStart + 3] - segments[aStart]) * sa
-                val ay = segments[aStart + 1] + (segments[aStart + 4] - segments[aStart + 1]) * sa
-                val az = segments[aStart + 2] + (segments[aStart + 5] - segments[aStart + 2]) * sa
-                val bx = segments[bStart] + (segments[bStart + 3] - segments[bStart]) * sb
-                val by = segments[bStart + 1] + (segments[bStart + 4] - segments[bStart + 1]) * sb
-                val bz = segments[bStart + 2] + (segments[bStart + 5] - segments[bStart + 2]) * sb
+                var ax = segments[aStart] + (segments[aStart + 3] - segments[aStart]) * sa
+                var ay = segments[aStart + 1] + (segments[aStart + 4] - segments[aStart + 1]) * sa
+                var az = segments[aStart + 2] + (segments[aStart + 5] - segments[aStart + 2]) * sa
+                var bx = segments[bStart] + (segments[bStart + 3] - segments[bStart]) * sb
+                var by = segments[bStart + 1] + (segments[bStart + 4] - segments[bStart + 1]) * sb
+                var bz = segments[bStart + 2] + (segments[bStart + 5] - segments[bStart + 2]) * sb
+                // Two segments that cross share their closest point, so the separation direction
+                // vanishes and a push built on it can never fire (measured: crossed forearms in a
+                // squat hold sat at 48 mm of overlap while the pass stayed a no-op). The segment
+                // midpoints still name which side each part is on, so they stand in for the points.
+                val sx = ax - bx
+                val sy = ay - by
+                val sz = az - bz
+                if (sx * sx + sy * sy + sz * sz < 1e-8f) {
+                    ax = (segments[aStart] + segments[aStart + 3]) * 0.5f
+                    ay = (segments[aStart + 1] + segments[aStart + 4]) * 0.5f
+                    az = (segments[aStart + 2] + segments[aStart + 5]) * 0.5f
+                    bx = (segments[bStart] + segments[bStart + 3]) * 0.5f
+                    by = (segments[bStart + 1] + segments[bStart + 4]) * 0.5f
+                    bz = (segments[bStart + 2] + segments[bStart + 5]) * 0.5f
+                }
 
                 // Each part takes the share of the push its evasion weight names, so a limb already
                 // at its own range limit does not stall against a trunk that will not move at all.

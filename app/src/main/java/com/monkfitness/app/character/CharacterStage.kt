@@ -796,7 +796,7 @@ private fun loadCharacter(context: Context, spec: CharacterAttachSpec): Characte
             capabilities = capabilities,
             initialPreset = spec.preset,
             initialPose = spec.pose,
-            definition = SkeletonDefinition.DEFAULT_ADULT
+            definition = spec.preset.bindDefinition
         )
         val failure = session.load()
         if (failure != null) {

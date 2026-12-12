@@ -53,7 +53,10 @@ enum class CharacterPreset(
         bodyAssetPath = "characters/humanoid_athletic.glb",
         superficialAssetPath = "characters/muscles_sup.glb",
         deepAssetPath = "characters/muscles_deep.glb",
-        appearanceAssetPath = "characters/appearance_athletic.glb"
+        appearanceAssetPath = "characters/appearance_athletic.glb",
+        // Binds in the 41.1247° A-pose like the female asset and the monk; the preset's bind
+        // definition must state it so poses authored from it rest at the mesh's own stance.
+        bindDefinition = SkeletonDefinition.MALE_ATHLETIC
     ),
     FEMALE_ATHLETIC(
         id = "female_athletic",

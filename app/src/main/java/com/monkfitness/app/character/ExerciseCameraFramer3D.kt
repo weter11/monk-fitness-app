@@ -83,10 +83,11 @@ class ExerciseCameraFramer3D(
         val minimumDistanceMetres: Float = 0.5f,
         /**
          * Where the aim point sits inside the measured envelope's vertical extent, `0.5` being its
-         * centre. Left centred on purpose: any lift trades foot clearance for headroom, and the
-         * corpus plants hands 86.5 mm below the floor plane, so the margin has to stay symmetric.
+         * centre. Lifted above centre so a standing figure is aimed at mid-chest (~1.15 m on a
+         * 1.8 m envelope) and shot level instead of looked up at from the waist; the distance fit
+         * still measures the whole envelope, so feet keep their measured clearance.
          */
-        val verticalTargetFraction: Float = 0.5f,
+        val verticalTargetFraction: Float = 0.56f,
         /**
          * Extra world-up margin above the measured envelope, in metres. The card viewport crops at its
          * top border, and the Head joint sits below the crown, so a fit that stops at the envelope can
