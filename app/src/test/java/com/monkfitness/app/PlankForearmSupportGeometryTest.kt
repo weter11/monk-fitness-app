@@ -520,8 +520,14 @@ class PlankForearmSupportGeometryTest {
          * pose class outside the corrected plank family" corpus; each such pass records the
          * attribution in its own blast-radius gate (the digest of the classes it excludes, measured
          * equal on both trees), so this value moves by exactly the corrected poses' rows.
+         * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
+         * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
+         * are that pass's own scope.
          *
+* Re-baselined for LegSwingsPose gazeLevelWeightBottom = 1f (neck world-vertical, restoring
+* its head-stillness invariant): the only production delta vs the previous pin, so only
+* LegSwingsPose geometry moves in this corpus.
 */
-        const val UNAFFECTED_CORPUS_DIGEST = 8388246931642918716L
+        const val UNAFFECTED_CORPUS_DIGEST = 2422194346643995965L
     }
 }

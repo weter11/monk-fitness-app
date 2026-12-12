@@ -1,0 +1,42 @@
+{
+  "_comment": "Single source of truth for character material and standing-pose constants. Python generators import character_constants.py; the Kotlin runtime reads the shipped GLB's own material factors (see AppearanceStage.buildInstances), so both sides state the same values. Edit here, then regenerate assets.",
+  "materials": {
+    "skin": {
+      "baseColor": [0.60, 0.45, 0.36, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.68
+    },
+    "apparel": {
+      "baseColor": [0.13, 0.14, 0.16, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.96
+    },
+    "sheen": {
+      "color": [0.25, 0.27, 0.30],
+      "roughness": 0.85
+    },
+    "eye": {
+      "baseColor": [0.92, 0.90, 0.88, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.28
+    },
+    "cornea": {
+      "baseColor": [0.96, 0.96, 0.97, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.06,
+      "clearcoat": 1.0
+    },
+    "hair": {
+      "baseColor": [0.09, 0.06, 0.04, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.38
+    }
+  },
+  "pose": {
+    "standing_abduction_degrees": 11.0,
+    "toe_out_degrees": 8.0
+  },
+  "bind": {
+    "arm_abduction_degrees": 41.12474284
+  }
+}

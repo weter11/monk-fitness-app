@@ -58,6 +58,9 @@ internal class AppearanceStage(
     private val uploads = ArrayList<Any>(32)
 
     private var apparelOpaque: MaterialInstance? = null
+
+    /** The uploaded linen and iris maps; owned here so the stage's teardown frees them. */
+    private var textures: CharacterTextures? = null
     private var eyeInstances: List<MaterialInstance> = emptyList()
 
     private var prepared = false
@@ -150,20 +153,40 @@ internal class AppearanceStage(
             hairInstances[color] = instance
         }
 
-        val opaque = materialProvider.createMaterialInstance(apparelKey(), intArrayOf(0, 0), "apparel", null)
-            ?: throw IllegalStateException("the provider has no material for the garment")
-        opaque.setParameter(BASE_COLOR, APPAREL_RED, APPAREL_GREEN, APPAREL_BLUE, 1f)
-        opaque.setParameter(METALLIC, APPAREL_METALLIC)
-        opaque.setParameter(ROUGHNESS, APPAREL_ROUGHNESS)
-        setSheen(opaque, APPAREL_SHEEN_RED, APPAREL_SHEEN_GREEN, APPAREL_SHEEN_BLUE, APPAREL_SHEEN_ROUGHNESS)
+        val textureStore = CharacterTextures(engine)
+        textures = textureStore
+        val apparelSlots = asset.textures[APPAREL_MATERIAL] ?: MaterialTextureIndices()
+        val opaque = materialProvider.createMaterialInstance(
+            apparelKey(apparelSlots), intArrayOf(0, 0), "apparel", null
+        ) ?: throw IllegalStateException("the provider has no material for the garment")
+        // A map multiplies the factor, so a textured garment draws with a white factor and lets the
+        // linen's own colour through; the flat colour is the fallback when the asset ships none.
+        val authored = asset.materialFactors[APPAREL_MATERIAL]
+        if (apparelSlots.baseColor >= 0) opaque.setParameter(BASE_COLOR, 1f, 1f, 1f, 1f)
+        else authored?.baseColor?.let { rgba ->
+            opaque.setParameter(BASE_COLOR, rgba[0], rgba[1], rgba[2], rgba.getOrElse(3) { 1f })
+        } ?: opaque.setParameter(BASE_COLOR, APPAREL_RED, APPAREL_GREEN, APPAREL_BLUE, 1f)
+        // Draw what the GLB authored: the shared config is the single source and the exporter writes
+        // those factors into every preset, so there is no runtime override to drift out of sync.
+        opaque.setParameter(METALLIC, authored?.metallic ?: APPAREL_METALLIC_FALLBACK)
+        opaque.setParameter(ROUGHNESS, authored?.roughness ?: APPAREL_ROUGHNESS_FALLBACK)
+        val sheenColor = authored?.sheenColor
+        val sheenRoughness = authored?.sheenRoughness
+        if (sheenColor != null && sheenRoughness != null && sheenColor.size >= 3) {
+            setSheen(opaque, sheenColor[0], sheenColor[1], sheenColor[2], sheenRoughness)
+        }
+        bindSlots(opaque, apparelSlots, textureStore)
         ownedInstances += opaque
         apparelOpaque = opaque
 
-        val sclera = materialProvider.createMaterialInstance(eyeKey(clearCoat = false), intArrayOf(0, 0), "eye", null)
-            ?: throw IllegalStateException("the provider has no material for the eye")
+        val eyeSlots = asset.textures[EYE_MATERIAL] ?: MaterialTextureIndices()
+        val sclera = materialProvider.createMaterialInstance(
+            eyeKey(clearCoat = false, texture = eyeSlots.baseColor >= 0), intArrayOf(0, 0), "eye", null
+        ) ?: throw IllegalStateException("the provider has no material for the eye")
         sclera.setParameter(BASE_COLOR, 1f, 1f, 1f, 1f)
         sclera.setParameter(METALLIC, 0f)
         sclera.setParameter(ROUGHNESS, SCLERA_ROUGHNESS)
+        bindSlots(sclera, eyeSlots, textureStore)
         ownedInstances += sclera
         val cornea = corneaInstance(materialProvider)
         ownedInstances += cornea
@@ -193,16 +216,19 @@ internal class AppearanceStage(
 
     /** The iris disc's clear coat, or the glossiest plain permutation when the coat is unavailable. */
     private fun corneaInstance(materialProvider: UbershaderProvider): MaterialInstance {
-        val coated = materialProvider.createMaterialInstance(eyeKey(clearCoat = true), intArrayOf(0, 0), "cornea", null)
+        val coated = materialProvider.createMaterialInstance(
+            eyeKey(clearCoat = true, blended = true), intArrayOf(0, 0), "cornea", null
+        )
         val instance = if (coated != null && coated.material.hasParameter(CLEAR_COAT)) {
             coated
         } else {
             coated?.let { engine.destroyMaterialInstance(it) }
             degraded += "cornea"
-            materialProvider.createMaterialInstance(eyeKey(clearCoat = false), intArrayOf(0, 0), "cornea", null)
-                ?: throw IllegalStateException("the provider has no material for the cornea")
+            materialProvider.createMaterialInstance(
+                eyeKey(clearCoat = false, blended = true), intArrayOf(0, 0), "cornea", null
+            ) ?: throw IllegalStateException("the provider has no material for the cornea")
         }
-        instance.setParameter(BASE_COLOR, 1f, 1f, 1f, 1f)
+        instance.setParameter(BASE_COLOR, 1f, 1f, 1f, CORNEA_ALPHA)
         instance.setParameter(METALLIC, 0f)
         instance.setParameter(ROUGHNESS, CORNEA_ROUGHNESS)
         if (instance.material.hasParameter(CLEAR_COAT)) {
@@ -254,12 +280,16 @@ internal class AppearanceStage(
         val part = Part(mesh, entity, drawn.toMutableList())
         parts += part
         val morph = buildMorphTargets(part)
+        // Only the garment takes part in the shadow pass: it is the surface the key light has to fall
+        // across for the folds to read, and it casts onto the floor the body's own quad carries. Eyes
+        // and hair stay out of it, so a cornea never draws a hard edge across the cheek.
+        val shaded = mesh.primitives.any { it.material == APPAREL_MATERIAL }
 
         val builder = RenderableManager.Builder(mesh.primitives.size)
             .boundingBox(boxOf(mesh.bounds))
             .culling(false)
-            .castShadows(false)
-            .receiveShadows(false)
+            .castShadows(shaded)
+            .receiveShadows(shaded)
             // A skinned renderable is DYNAMIC to Filament even though only the GPU moves the
             // vertices: the engine refuses skinning on STATIC geometry.
             .geometryType(RenderableManager.Builder.GeometryType.DYNAMIC)
@@ -554,6 +584,8 @@ internal class AppearanceStage(
         skinningBuffers.clear()
         for (instance in ownedInstances) engine.destroyMaterialInstance(instance)
         ownedInstances.clear()
+        textures?.destroy()
+        textures = null
         hairInstances.clear()
         eyeInstances = emptyList()
         apparelOpaque = null
@@ -565,16 +597,65 @@ internal class AppearanceStage(
         hasSheen = sheen
     }
 
-    private fun apparelKey(): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
-        hasVertexColors = false
-        doubleSided = true
-        hasSheen = true
-    }
+    private fun apparelKey(slots: MaterialTextureIndices = MaterialTextureIndices()): MaterialProvider.MaterialKey =
+        MaterialProvider.MaterialKey().apply {
+            // The tunic/trousers/sash colours are per-vertex tints over one neutral linen weave, so the
+            // single garment material has to sample COLOR_0.
+            hasVertexColors = true
+            doubleSided = true
+            hasSheen = true
+            if (slots.baseColor >= 0) {
+                hasBaseColorTexture = true
+                baseColorUV = 0
+            }
+            if (slots.normal >= 0) {
+                hasNormalTexture = true
+                normalUV = 0
+            }
+            if (slots.metallicRoughness >= 0) {
+                hasMetallicRoughnessTexture = true
+                metallicRoughnessUV = 0
+            }
+        }
 
-    private fun eyeKey(clearCoat: Boolean): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
-        hasVertexColors = true
-        doubleSided = false
-        hasClearCoat = clearCoat
+    private fun eyeKey(clearCoat: Boolean, texture: Boolean = false, blended: Boolean = false): MaterialProvider.MaterialKey =
+        MaterialProvider.MaterialKey().apply {
+            hasVertexColors = true
+            doubleSided = false
+            hasClearCoat = clearCoat
+            // 2 is BLEND. The cornea is a shell over the painted iris: opaque it whitewashes the eye.
+            if (blended) alphaMode = 2
+            if (texture) {
+                hasBaseColorTexture = true
+                baseColorUV = 0
+            }
+        }
+
+    /**
+     * Uploads and binds the maps [slots] names. A map that fails to decode is a fallback, not a
+     * failure: the garment keeps its flat colour and the readout says which slot degraded.
+     */
+    private fun bindSlots(instance: MaterialInstance, slots: MaterialTextureIndices, store: CharacterTextures) {
+        if (!slots.any) return
+        val bindings = arrayOf(
+            Triple("baseColorMap", slots.baseColor, true),
+            Triple("normalMap", slots.normal, false),
+            Triple("metallicRoughnessMap", slots.metallicRoughness, false)
+        )
+        for ((name, image, srgb) in bindings) {
+            if (image < 0 || image >= asset.images.size) continue
+            try {
+                val decoded = CharacterImage.decode(asset.images[image])
+                val texture = store.upload(decoded, srgb)
+                if (!store.bind(instance, name, texture)) {
+                    degraded += name
+                    android.util.Log.w("AppearanceStage", "$name binding was rejected by the material")
+                }
+            } catch (error: Throwable) {
+                degraded += name
+                android.util.Log.w("AppearanceStage", "$name upload failed", error)
+            }
+        }
     }
 
     private class Stream(
@@ -606,17 +687,15 @@ internal class AppearanceStage(
         const val APPAREL_RED = 0.09f
         const val APPAREL_GREEN = 0.11f
         const val APPAREL_BLUE = 0.15f
-        const val APPAREL_METALLIC = 0.02f
-        const val APPAREL_ROUGHNESS = 0.55f
-        const val APPAREL_SHEEN_RED = 0.25f
-        const val APPAREL_SHEEN_GREEN = 0.27f
-        const val APPAREL_SHEEN_BLUE = 0.30f
-        const val APPAREL_SHEEN_ROUGHNESS = 0.60f
+        /** Fallbacks for a legacy GLB with no authored factors; the shipped assets carry its own. */
+        const val APPAREL_METALLIC_FALLBACK = 0.0f
+        const val APPAREL_ROUGHNESS_FALLBACK = 0.96f
 
         /** The skin's own X-ray alpha: a garment at a different alpha would read as a second layer. */
 
         const val SCLERA_ROUGHNESS = 0.45f
         const val CORNEA_ROUGHNESS = 0.06f
+        const val CORNEA_ALPHA = 0.15f
         const val CORNEA_COAT = 1.0f
         const val CORNEA_COAT_ROUGHNESS = 0.03f
 

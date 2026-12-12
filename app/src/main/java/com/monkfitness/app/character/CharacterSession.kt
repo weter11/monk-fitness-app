@@ -6,6 +6,7 @@ import android.view.Choreographer
 import android.view.Surface
 import android.view.TextureView
 import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.Renderer
@@ -55,19 +56,21 @@ class CharacterSession(
     private val capabilities: GraphicsCapabilities,
     initialPreset: CharacterPreset = CharacterPreset.DEFAULT,
     initialPose: StagePose,
-    private val definition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
+    private val definition: SkeletonDefinition = initialPreset.bindDefinition
 ) {
 
     private val renderer: Renderer = engine.createRenderer()
     private val scene: Scene = engine.createScene()
     private val view: View = engine.createView()
+    /** Filmic colour grading the view owns; freed in [destroy] before the view itself goes. */
+    private var colorGrading: ColorGrading? = null
     private val cameraEntity: Int = EntityManager.get().create()
     private val camera: Camera = engine.createCamera(cameraEntity)
     private val renderableManager = engine.renderableManager
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
     private val choreographer = Choreographer.getInstance()
-    private val pipeline = SkeletonPipeline(definition)
-    private val framer = ExerciseCameraFramer3D(definition)
+    private var pipeline = SkeletonPipeline(definition)
+    private var framer = ExerciseCameraFramer3D(definition)
 
     /** Everything the UI thread has asked for since the last frame; never read outside [render]. */
     private val commands = StageCommandQueue()
@@ -100,17 +103,26 @@ class CharacterSession(
     /** Tells every listener which body the scene holds; [activePreset], never the request. */
     private fun publishPreset() {
         val applied = activePreset
+        // A body switch re-stands on the new bind; drop the held stand so it is re-authored.
+        if (applied.bindDefinition !== frameProducerBind) {
+            frameProducer.rebindStand(applied.bindDefinition)
+            frameProducerBind = applied.bindDefinition
+            heldPose = null
+            heldStanding = false
+        }
         for (listener in presetListeners) listener(applied)
     }
     private var pose: StagePose = initialPose
     private var frameProducer =
-        CharacterFrameProducer(pipeline, initialPose.builder.metadata, initialPose.source)
+        CharacterFrameProducer(pipeline, initialPose.builder.metadata, initialPose.source, preset.bindDefinition)
+    private var frameProducerBind: SkeletonDefinition = preset.bindDefinition
     private var cameraPreset: CameraPreset = CameraPreset.DEFAULT
     private var paused = false
 
     /** Whether the debug host has asked for the rig's secondary-motion chains; off in production. */
     private var secondaryDemo = false
     private var heldPose: SkeletonPose? = null
+    private var heldStanding = false
     private var highlightResolver: StageHighlightResolver = { MuscleHighlightPlan.NONE }
 
     private var swapChain: SwapChain? = null
@@ -325,6 +337,17 @@ class CharacterSession(
             return
         }
         preset = next
+        // Pipeline and framer follow the body: poses are finalised and framed against the active
+        // preset's bind definition, so a switch re-derives both or the new body's bind stance is
+        // posed at the old one's angles (the 41° garment shear). The frame producer holds the
+        // pipeline instance it was built with, so it is re-derived with the new one or the paused
+        // stand keeps finalising through the outgoing body's definition.
+        pipeline = SkeletonPipeline(next.bindDefinition)
+        framer = ExerciseCameraFramer3D(next.bindDefinition)
+        frameProducer = CharacterFrameProducer(pipeline, pose.builder.metadata, pose.source, next.bindDefinition)
+        frameProducerBind = next.bindDefinition
+        heldPose = null
+        heldStanding = false
         val current = active
         if (target === current) return
         // The drain precedes the scene write for the same reason it precedes a free: `endFrame` only
@@ -362,8 +385,11 @@ class CharacterSession(
             // different builder or carrier is a switch, and only a switch re-derives the camera.
             if (next.builder === pose.builder && next.source === pose.source) return@let
             pose = next
-            frameProducer = CharacterFrameProducer(pipeline, next.builder.metadata, next.source)
+            frameProducer = CharacterFrameProducer(
+                pipeline, next.builder.metadata, next.source, activePreset.bindDefinition
+            )
             heldPose = null
+            heldStanding = false
             // The view belongs to the exercise, not to the stage: a switch re-derives it.
             reframe()
         }
@@ -395,13 +421,22 @@ class CharacterSession(
     }
 
     /**
-     * Installs or removes the rig's spring chains. Chains are the debug host's anatomy lesson: a
-     * shipped body declares none, so this is a no-op outside a device session.
+     * Installs the rig's spring chains: the ones the preset's own cloth declares, plus the debug
+     * host's finger chains when it asks for them.
+     *
+     * A shipped rig that declares cloth chains gets them in production — the secondary pass is not a
+     * debug-only layer, and a robe whose hem cannot move is a static skirt.
      */
-    private fun applySecondary(body: RigBody?) {
+    private fun applySecondary(body: RigBody?, target: CharacterPreset = preset) {
         val mapper = body?.retargeter ?: return
         val rig = body.rig ?: return
-        mapper.springs = if (secondaryDemo) SpringBoneSolver(rig, SpringChains.digits(rig)) else null
+        // The preset is passed in, not read from the field: a body is built before the session adopts
+        // it, so the field still names the body being replaced when the chains are installed.
+        val declared = SpringChains.forPreset(target, rig)
+        val chains = if (secondaryDemo) declared + SpringChains.digits(rig) else declared
+        mapper.springs = if (chains.isEmpty()) null else SpringBoneSolver(rig, chains)
+        mapper.springCapsules = if (chains.isEmpty()) null else
+            SpringCapsules(rig, BodyCapsuleSet.forPreset(target))
     }
 
     /** Re-derives the camera for the surface it is drawing on; a zero size is not a frame yet. */
@@ -441,7 +476,9 @@ class CharacterSession(
             TAG,
             "environment room=${next.id} indirectIntensity=${environmentStage?.ambientLux ?: 0f} " +
                 "keyLux=${next.key.intensity} ev100=${next.exposure.ev100} " +
-                "parts=${environmentStage?.liveParts ?: 0} triangles=${environmentStage?.triangles ?: 0}"
+                "parts=${environmentStage?.liveParts ?: 0} triangles=${environmentStage?.triangles ?: 0} " +
+                "skybox=${environmentStage?.hasSkybox ?: false} " +
+                "skyboxError=${environmentStage?.skyboxFailure}"
         )
     }
 
@@ -486,12 +523,32 @@ class CharacterSession(
         environmentError = stage.prepareLights()
 
         view.setShadowType(View.ShadowType.PCF)
+        // Grounded shadows: the key light is the caster, the drawn floor the receiver. Enabled here
+        // rather than per location, because a view that never turns shadowing on draws every frame as
+        // if the figure were floating.
+        view.setShadowingEnabled(true)
+        view.setSoftShadowOptions(View.SoftShadowOptions().apply {
+            penumbraScale = 2.0f
+            penumbraRatioScale = 1.6f
+        })
         view.setAntiAliasing(View.AntiAliasing.FXAA)
         // A view with no scene draws nothing at all: the surface keeps its default black and even
         // the clear colour never lands.
         view.scene = scene
         view.camera = camera
         view.setPostProcessingEnabled(true)
+        // A 60–90 klux key over a bright skin albedo clips straight to white under a linear transfer:
+        // the shoulder, scapula and spine planes all wash into one flat silhouette. ACES (filmic)
+        // rolls those highlights off instead of clipping, so the specular and diffuse shading the
+        // three-band IBL produces below actually reads as anatomy on device.
+        view.setToneMapping(View.ToneMapping.ACES)
+        colorGrading = ColorGrading.Builder()
+            .toneMapping(ColorGrading.ToneMapping.ACES)
+            .quality(ColorGrading.QualityLevel.MEDIUM)
+            .luminanceScaling(true)
+            .gamutMapping(true)
+            .build(engine)
+        view.setColorGrading(colorGrading!!)
         // Before the first frame: the default lens is a sunny-16 daylight exposure, and a room lit by
         // a 60–90 klux key through it lands anywhere but in the midtones.
         applyExposure()
@@ -507,7 +564,11 @@ class CharacterSession(
      * the current phase.
      */
     private fun applyFraming(width: Int, height: Int) {
-        val framing = framer.frame(pose.builder, pose.alternating, width, height, cameraPreset)
+        // While the paused stand is held, frame the stand itself: the exercise envelope tops out
+        // below a standing crown (a squat's peak pose), so framing against it crops the head of
+        // the figure the customizer is showing. Playing frames the exercise as before.
+        val builder = if (paused && heldStanding) frameProducer.standingBuilder else pose.builder
+        val framing = framer.frame(builder, pose.alternating, width, height, cameraPreset)
         framedView = framing
         viewportWidth = width
         viewportHeight = height
@@ -519,6 +580,14 @@ class CharacterSession(
             framing.targetX.toDouble(), framing.targetY.toDouble(), framing.targetZ.toDouble(),
             framing.upX.toDouble(), framing.upY.toDouble(), framing.upZ.toDouble()
         )
+        // The backdrop is authored in a dropped frame, so the direction the lens actually points is
+        // the one number that decides where its rail lands: log it beside the framing it belongs to.
+        val lookX = (framing.targetX - framing.eyeX).toDouble()
+        val lookY = (framing.targetY - framing.eyeY).toDouble()
+        val lookZ = (framing.targetZ - framing.eyeZ).toDouble()
+        val pitch = Math.toDegrees(kotlin.math.atan2(lookY, kotlin.math.hypot(lookX, lookZ)))
+        Log.i(TAG, "framing pitch=${"%.1f".format(pitch)} fov=${framing.fovVerticalDegrees} " +
+            "surface=${width}x$height")
     }
 
     fun attach(textureView: TextureView) {
@@ -633,6 +702,10 @@ class CharacterSession(
         engine.destroyRenderer(renderer)
         // The view is bound to the scene, so it is torn down before the scene it points at.
         engine.destroyView(view)
+        // The grading LUT is a separate engine object; free it only once the view that sampled it is
+        // gone, so no teardown path can leave the view holding a destroyed grading pointer.
+        colorGrading?.let { engine.destroyColorGrading(it) }
+        colorGrading = null
         engine.destroyScene(scene)
         engine.destroyCameraComponent(cameraEntity)
         engine.destroy()
@@ -783,10 +856,24 @@ class CharacterSession(
         val mapper = body.retargeter ?: return
 
         val poseStart = System.nanoTime()
-        // A paused viewport keeps the frame it stopped on; the loop still runs, so a resize, a camera
-        // preset or a body switch still land while the exercise is held.
-        val frame = if (paused) heldPose ?: frameProducer.next() else frameProducer.next()
-        heldPose = frame
+        // A paused viewport holds the rig's plumb stand rather than the rep it happened to stop on:
+        // the customizer is there to look at the body and the garment, and a half-rep reads as a
+        // postural fault. The loop still runs, so a resize, a camera preset or a body switch still
+        // land while the stand is held.
+        val frame = if (paused) {
+            if (!heldStanding) {
+                heldPose = frameProducer.standingFrame()
+                heldStanding = true
+                // The stand is framed, not the exercise it interrupted: re-derive the view now
+                // that the sampled envelope is the stand's own (see applyFraming).
+                reframe()
+            }
+            heldPose!!
+        } else {
+            if (heldStanding) reframe()
+            heldStanding = false
+            frameProducer.next()
+        }
         stageTimings.record(FrameStage.POSE_BUILD, System.nanoTime() - poseStart)
 
         // A steady frame asks for the mode it already draws and writes nothing; only a toggle lands.
@@ -961,10 +1048,10 @@ class CharacterSession(
                 )
                 this@RigBody.biomechanics = biomechanics
                 val mapper = PoseRetargeter(
-                    rig, boneByJoint, BoneMap.basis, definition, biomechanics
+                    rig, boneByJoint, BoneMap.basis, preset.bindDefinition, biomechanics
                 )
                 retargeter = mapper
-                applySecondary(this@RigBody)
+                applySecondary(this@RigBody, preset)
 
                 val instance = loaded.instance
                 jointCount = if (instance.skinCount > 0) instance.getJointCountAt(0) else 0
@@ -979,6 +1066,13 @@ class CharacterSession(
                 skinnedRenderables = loaded.renderableEntities
                     .filter { loaded.getName(it) in skinnedNames }.toIntArray()
                 if (skinnedRenderables.isEmpty()) return "$assetPath has no skinned renderable"
+                // The figure is what casts onto the ground floor; the room's own parts never cast.
+                // It also receives, which is what puts the chin's shade on the neck and the arms'
+                // shade on the torso: without self-receipt a directional key flattens the body.
+                for (entity in skinnedRenderables) {
+                    engine.renderableManager.setCastShadows(entity, true)
+                    engine.renderableManager.setReceiveShadows(entity, true)
+                }
 
                 morphTargetsByRenderable = skinnedRenderables.associateWith { entity ->
                     loaded.getMorphTargetNames(entity)?.size ?: 0
@@ -986,7 +1080,7 @@ class CharacterSession(
                 boneMatrices = FloatArray(jointCount * 16)
                 boneBuffer = ByteBuffer.allocateDirect(jointCount * 16 * 4)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer()
-                unitsPerMetre = X1Bind.unitsPerMetre(definition)
+                unitsPerMetre = X1Bind.unitsPerMetre(preset.bindDefinition)
                 val targetCount = morphTargetsByRenderable.values.maxOrNull() ?: 0
                 morphWeights = MorphWeightSet(targetCount)
                 morphUpload = FloatArray(targetCount)
@@ -1064,6 +1158,7 @@ class CharacterSession(
             muscleHeadsRefused = 0
             muscleInstancesDrawn = 0
             heldPose = null
+            heldStanding = false
         }
 
         /**
@@ -1170,14 +1265,17 @@ class CharacterSession(
             // The host builds the reference carrier through the constructor: the presenter consumes a
             // pose, it never edits one, and the bind stance is the only carrier it creates.
             val bindJoints = Array(Joint.entries.size) { Vector3() }
-            for ((joint, position) in X1Bind.bindJoints(definition)) {
+            for ((joint, position) in X1Bind.bindJoints(preset.bindDefinition)) {
                 bindJoints[joint.index].set(position)
             }
             val bind = SkeletonPose(joints = bindJoints)
             // The rest stance the anatomy is measured against is the rig's own bind stance, so a
             // muscle's reference length and the character's reference pose cannot drift apart.
-            val solver = AnatomySolver(anatomy, definition, unitsPerMetre.toDouble(), bind, lanes = SOLVE_LANES)
+            val solver = AnatomySolver(anatomy, preset.bindDefinition, unitsPerMetre.toDouble(), bind, lanes = SOLVE_LANES)
             val frame = AnatomyFrame.of(anatomy)
+            // The stance this body was bound in, solved once: helper frames are re-read here so a
+            // body whose bind differs from the manifest's own stance still starts undeformed.
+            val rest = AnatomyFrame.of(anatomy).also { solver.solve(bind, it) }
             val mesh = ProceduralMuscleMesh(anatomy, unitsPerMetre.toDouble())
             anatomySolver = solver
             anatomyFrame = frame
@@ -1203,14 +1301,18 @@ class CharacterSession(
             )
             tubeMesh = tubes
             tubeError = tubes.prepare()
-            prepareMuscleLayer(frame, sectionFrame.partition)
+            prepareMuscleLayer(frame, sectionFrame.partition, rest)
         }
 
         /**
          * Loads one helper-bound asset per partition and the skinner that drives it. A failure is
          * reported and the body still draws: a layer is an overlay, not a character failure.
          */
-        private fun prepareMuscleLayer(frame: AnatomyFrame, partition: MuscleSectionPartition) {
+        private fun prepareMuscleLayer(
+            frame: AnatomyFrame,
+            partition: MuscleSectionPartition,
+            rest: AnatomyFrame
+        ) {
             try {
                 val atlas = HelperBindSet.read(
                     context.assets.open(HelperBindSet.ASSET_PATH).bufferedReader().use { it.readText() }
@@ -1221,6 +1323,7 @@ class CharacterSession(
                 val layerIndex = HashMap<MuscleLayer, Int>(MuscleLayer.entries.size)
                 for (layer in MuscleLayer.entries) {
                     val binds = atlas.partition(layer)
+                        .reboundTo(rest, frame.heads, unitsPerMetre)
                     val bytes = context.assets.open(preset.muscleAssetPath(layer)).use { it.readBytes() }
                     val skinner = MuscleLayerSkinner(
                         rig = GltfRig.parse(bytes),

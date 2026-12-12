@@ -597,7 +597,7 @@ line rather than left as a silent downgrade. The device checklist in
 
 The first frame is dressed. `AppearanceDefaults.forPreset` gives a session a haircut cut for its own
 body (`SHORT_CROP` on `male_athletic`, `HIGH_PONYTAIL` on `female_athletic`), `BRUNETTE`,
-`COMPRESSION_SET` and the `OLIVE` tone, and the location opens in `loft` (§8.5). The empty look is one
+`COMPRESSION_SET` and the `OLIVE` tone, and the location opens on the Shaolin `terrace` (§8.5). The empty look is one
 tap away — `none` and `native` are ordinary chip values, because inspecting the asset under the
 wardrobe is what the chips exist for — but it is no longer what a user sees first. A bare head, no
 garment and the body's own flat tone read on a phone as an untextured grey mannequin, and a figure on
@@ -646,12 +646,13 @@ live skinned renderable count the Adreno 735 cares about (§8.4.1, six) is uncha
 or lit glTF ubershader declares — and every part's required set is compared with the set it supplies
 before the renderable is built, so a permutation that wants something else is refused by name.
 
-**A session opens in `loft`.** `CharacterEnvironment.DEFAULT` is the enclosed location, not the neutral
-cyc: four walls, a ceiling, a tiled floor with a mat cut out of it and a warm key from the skylight give
-the first frame a room the eye can locate, where `studio`'s seamless cove and the renderer's clear
-colour both read as a figure with nothing around it. `EnvironmentSwitchTest` holds that by requiring the
-default's own geometry to carry a downward-facing ceiling above the 2.4 m the figure moves in, so a
-default that quietly became "no backdrop" fails the suite instead of the screenshot.
+**A session opens on `terrace`.** `CharacterEnvironment.DEFAULT` is the Shaolin terrace: its painted
+`ShaolinTerracePanorama` skybox costs no renderable (the one backdrop this driver can hold beside the
+skinned body) and its generated deck, curb and hills give the first frame a place the eye can locate,
+where `studio`'s seamless cove and the renderer's clear colour both read as a figure with nothing
+around it. `EnvironmentSwitchTest` holds that by requiring the default to name the panorama and draw
+deck, hills and sky with no ceiling, so a default that quietly became "no backdrop" fails the suite
+instead of the screenshot.
 
 **The floor is exactly `y = 0`, and it has to be.** The corpus is authored against that plane, and the
 whole point of a floor in the preview is that the figure stands on it. `EnvironmentGeometryTest`

@@ -120,6 +120,9 @@ ksp {
 // parse. The app still compiles to 17, and D8 dexes the library's 21 bytecode without complaint.
 tasks.withType<Test>().configureEach {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    // Character tests measure the shipped GLBs directly, but assets are not a default test input:
+    // without this a regenerated `.glb` leaves the task UP-TO-DATE and the suite reports stale numbers.
+    inputs.dir(layout.projectDirectory.dir("src/main/assets"))
 }
 
 // Filament 1.81 declares kotlin-stdlib 2.4.0, whose metadata the compiler AGP 9.3 ships (2.2.10)

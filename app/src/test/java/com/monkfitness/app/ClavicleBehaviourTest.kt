@@ -1,6 +1,7 @@
 package com.monkfitness.app
 
 import com.monkfitness.app.animation.*
+import com.monkfitness.app.poses.BaseSquatPose
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -52,6 +53,31 @@ class ClavicleBehaviourTest {
 
         val dy = shoulderElevatedY - shoulderNeutralY
         assertTrue("clavicular elevation must raise the shoulder (glenoid) via FK", dy > 1f)
+    }
+
+    @Test
+    fun testSquatClavicleDepressionLowersBothShoulders() {
+        val nodes = SkeletonFactory.createStandardSkeleton()
+        nodes.chest.localPosition.set(0f, def.torsoLength, 0f)
+        nodes.shoulderA.localPosition.set(0f, 0f, -def.shoulderWidth)
+        nodes.shoulderP.localPosition.set(0f, 0f, def.shoulderWidth)
+        nodes.roots.forEach { it.updateWorldTransforms(zero, identity) }
+        val neutralA = nodes.shoulderA.worldPosition.y
+        val neutralP = nodes.shoulderP.worldPosition.y
+
+        // The squat asks for a depression; the sign must take both glenoids away from the neck.
+        // Elevation is an intensity (30 degrees per unit), so the degrees are converted, not passed
+        // straight through -- the pose does the same.
+        val depression = -BaseSquatPose.CLAVICLE_DEPRESSION_DEGREES * (Math.PI.toFloat() / 180f) /
+            SkeletonMath.CLAVICLE_ELEVATION_TO_RAD
+        SkeletonMath.buildClavicularRotation(depression, 0f, 0f, -1f, nodes.clavicleA.localRotation)
+        SkeletonMath.buildClavicularRotation(depression, 0f, 0f, 1f, nodes.clavicleP.localRotation)
+        nodes.roots.forEach { it.updateWorldTransforms(zero, identity) }
+
+        val dropA = nodes.shoulderA.worldPosition.y - neutralA
+        val dropP = nodes.shoulderP.worldPosition.y - neutralP
+        assertTrue("left squat clavicle must lower the glenoid, got dy=$dropA", dropA < -1f)
+        assertTrue("right squat clavicle must lower the glenoid, got dy=$dropP", dropP < -1f)
     }
 
     @Test

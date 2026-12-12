@@ -4,6 +4,20 @@ package com.monkfitness.app.animation
 interface SkeletonDefinition {
     val torsoLength: Float
     val neckLength: Float
+
+    /**
+     * Distance from the neck pivot to the head's pivot. Defaults to [neckLength] so a definition
+     * that does not state one binds exactly where it always did.
+     */
+    val headOffset: Float get() = neckLength
+
+    /**
+     * Abduction of the arms in the bind stance, about the forward axis. Zero is arms-down, which is
+     * the stance every body asset but the monk was generated in; the monk binds in MPFB's own A-pose
+     * so its armpit surface keeps the slack the mesh was modelled with.
+     */
+    val armAbductionDegrees: Float get() = 0f
+
     val thighLength: Float
     val shinLength: Float
     val footLength: Float
@@ -37,6 +51,40 @@ interface SkeletonDefinition {
 
     companion object {
         val DEFAULT_ADULT: SkeletonDefinition = HumanSkeletonDefinition()
+
+        /**
+         * The monk's rig pivots in engine units (`0.95 / 235` m each): the neck sits at the mesh's
+         * neck junction (1.4471 m) and the head at the skull's base (1.4580 m), with the crown
+         * 0.2002 m above the head's pivot.
+         */
+        val MONK: SkeletonDefinition = HumanSkeletonDefinition(
+            neckLength = 2.9668379f,
+            headOffset = 2.6963158f,
+            armAbductionDegrees = 41.1247f
+        )
+
+        /**
+         * The female frame's humeral head sits 21 mm inboard of the male's: a female deltoid pinned to
+         * the male joint measures 446 mm across, 128 mm wider than her own shoulder markers. Her body
+         * asset is generated against `export_glb.SHOULDER_METRES`, so this is the same number, and the
+         * muscle paths are solved on it. Her asset binds in the same 41.1247° A-pose as the male
+         * athletic body (and her appearance), so the bind definition must state it or every pose
+         * authored from this definition adducts 41° away from the mesh's rest pose.
+         */
+        val FEMALE: SkeletonDefinition = HumanSkeletonDefinition(
+            shoulderWidth = 38.775f,
+            armAbductionDegrees = 41.1247f
+        )
+
+        /**
+         * The male athletic frame: like the female asset, `humanoid_athletic.glb` (and its
+         * appearance) bind the arms in the 41.1247° A-pose, so the default adult definition used by
+         * the male preset states it explicitly. Poses stay on the shared definition; only the bind
+         * stance travels with the preset.
+         */
+        val MALE_ATHLETIC: SkeletonDefinition = HumanSkeletonDefinition(
+            armAbductionDegrees = 41.1247f
+        )
     }
 }
 
@@ -44,6 +92,8 @@ interface SkeletonDefinition {
 data class HumanSkeletonDefinition(
     override val torsoLength: Float = 120f,
     override val neckLength: Float = 18f,
+    override val headOffset: Float = neckLength,
+    override val armAbductionDegrees: Float = 0f,
     override val thighLength: Float = 112f,
     override val shinLength: Float = 98f,
     override val footLength: Float = 35f,

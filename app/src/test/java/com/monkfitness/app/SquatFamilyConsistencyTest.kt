@@ -29,11 +29,24 @@ class SquatFamilyConsistencyTest {
     // (+1.0 / +1.7 / +2.5 units). The epsilon is unchanged (0.5) and every variant is still pinned
     // individually; SumoSquat and DeepSquatHold did not move.
     private val baselineTravel = mapOf(
-        "SquatPose" to 192.3f,
-        "AirSquatPose" to 185.5f,
-        "SumoSquatPose" to 191.9f,
-        "JumpSquatPose" to 95.5f,
-        "DeepSquatHoldPose" to 0.0f
+        // Re-measured after the closed-chain descent clamp: a pose may no longer descend past the
+        // point its planted ankles can still be reached from (the earliest stops are the deepest
+        // authored bottoms — SquatPose's 55 and AirSquatPose's 65 both sit under the 56.009 hip-to-
+        // ankle floor the 30-degree knee leaves at a 25-unit ankle plant).
+        //
+        // Re-measured again for the level gaze and depressed girdle: the neck-to-head link now stays
+        // vertical while the trunk hinges, so the head sits several units higher at the bottom of
+        // every upright variant than it did when it was carried down with the sternum.
+        //
+        // Re-measured for the stage6b BaseSquatPose rework (closed-chain pelvis placement): a
+        // whole-corpus probe against origin/main shows exactly the squat/push-up families moved and
+        // the other 52 production poses byte-identical, so these deltas are that pass's own scope.
+        // DeepSquatHold's 3.0 is the level-gaze blend realized across its authored depth change.
+        "SquatPose" to 166.5f,
+        "AirSquatPose" to 175.5f,
+        "SumoSquatPose" to 195.0f,
+        "JumpSquatPose" to 94.4f,
+        "DeepSquatHoldPose" to 3.0f
     )
 
     @Test

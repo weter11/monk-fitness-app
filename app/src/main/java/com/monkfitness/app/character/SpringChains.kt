@@ -12,6 +12,65 @@ import kotlin.math.sqrt
 object SpringChains {
 
     /**
+     * The chains a shipped rig declares, by preset.
+     *
+     * The monk is the first body whose cloth is simulated: his sash ends and tunic hem hang free of
+     * the pose, so they are the first thing that needs a spring. Every other body declares none —
+     * a training animation's hands are aimed by the exercise, and the delicate motion a spring adds
+     * is what [digits] is for, on the debug host only.
+     */
+    fun forPreset(preset: CharacterPreset, rig: GltfRig): List<SpringChain> = when {
+        preset.clothBones == 0 -> emptyList()
+        else -> monk(rig)
+    }
+
+    /**
+     * Two sash tails of three joints and two hem runs of two, in the order the rig appends them.
+     * A chain names bones the asset may not carry (a preset without cloth), and is dropped whole
+     * rather than half-built.
+     */
+    fun monk(rig: GltfRig): List<SpringChain> {
+        val out = ArrayList<SpringChain>(4)
+        for (side in arrayOf("L", "R")) {
+            val bones = listOf("Sash_${side}1", "Sash_${side}2", "Sash_${side}3")
+            if (bones.all { rig.nodeByName(it) != null }) {
+                out += SpringChain(
+                    name = "sash:$side",
+                    bones = bones,
+                    // Linen is heavier and deader than a finger: low stiffness, real drag, full
+                    // gravity, so a squat swings the tail once and it settles instead of ringing.
+                    stiffness = 26f,
+                    drag = 2.6f,
+                    gravityScale = 1f,
+                    radius = SASH_RADIUS
+                )
+            }
+        }
+        for ((name, pair) in arrayOf("front" to listOf("Hem_F1", "Hem_F2"),
+                                     "back" to listOf("Hem_B1", "Hem_B2"))) {
+            if (pair.all { rig.nodeByName(it) != null }) {
+                out += SpringChain(
+                    name = "hem:$name",
+                    bones = pair,
+                    // The hem is stitched to the waist and only its free edge moves, so it is stiffer
+                    // than a sash tail and mostly fights gravity.
+                    stiffness = 58f,
+                    drag = 5.2f,
+                    gravityScale = 0.55f,
+                    radius = HEM_RADIUS
+                )
+            }
+        }
+        return out
+    }
+
+    /** The sash is a doubled band: its collision radius is the cloth's half-thickness plus a fold. */
+    const val SASH_RADIUS = 0.016f
+
+    /** The hem is one layer against the thigh, so it needs less room than the sash. */
+    const val HEM_RADIUS = 0.012f
+
+    /**
      * One chain per digit over its two distal joints, curled toward the palm. The proximal joint is the
      * frozen pose bone: it stays where the retargeter puts it, and only the phalanges a grip would bend
      * are simulated.

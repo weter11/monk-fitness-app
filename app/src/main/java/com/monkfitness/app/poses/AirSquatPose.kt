@@ -7,14 +7,37 @@ class AirSquatPose : BaseSquatPose() {
     override val squatH = 65f
     override val pelvisXEnd = -25f
     override val leanAngleEnd = 0.45f
-    override val armLeanEnd = 1.0f // 1.0 * 40f = 40f reach
+
+    /** Straight arms swing forward to horizontal at the bottom: the natural squat counterbalance. */
+    override val armLeanEnd = 1.0f
+
+    /**
+     * Tunic clearance, opted in for THIS variant rather than defaulted for the family: the robe's
+     * skirt is widest at hand height, and a vertical hang leaves 1 133 of the monk's 4 462 hand
+     * vertices inside the cloth (8° leaves 286; 11° is the first rung that clears it, 12.8 mm).
+     */
+    override val standingAbductionDegrees = BaseSquatPose.STANDING_ABDUCTION_DEGREES
+
+    /**
+     * Sagittal poles, opted in here: with a lateral knee pole the folded chain pushes the knee past
+     * the ankle, and with a lateral elbow pole the arm reads as a shrug. Sibling squats keep the
+     * family defaults so their pinned geometry does not move with this one.
+     */
+    override val legPoleF = Vector3(1f, 0f, -0.08f)
+    override val legPoleB = Vector3(1f, 0f, 0.08f)
+    override val armPoleA = Vector3(-1f, -0.2f, -0.15f)
+    override val armPoleP = Vector3(-1f, -0.2f, 0.15f)
+
+    /** The feet keep their stance line instead of yawing with the abducted shank. */
+    override fun articulateExtras(def: SkeletonDefinition, progress: Float, leanAngle: Float, footLift: Float) {
+        declareToeOut()
+    }
 
 /**
- * Both authored targets fall OUTSIDE their own chain's reachable annulus at this variant's
- * parameters: the standing-phase ankle is a locked-out leg (`210.288` against the engine's `0.98`
- * extension cap → `205.800`), and the counterbalance reach never leaves a `9.2 … 15.9` radius
- * (the arm chain's `minReach = 40.134`). Each target is therefore projected onto its chain's own
- * annulus — the family's reachable-by-construction convention.
+ * The standing-phase ankle is a locked-out leg (`210.288` against the engine's `0.98` extension cap →
+ * `205.800`), so the target is projected onto its own chain's annulus — the family's
+ * reachable-by-construction convention. The arms need no projection: the base authors them from the
+ * shoulder at the chain's own extension band, so they are reachable by construction.
  */
     override fun fillLegTargets(
         def: SkeletonDefinition, pelvisY: Float, pelvisX: Float, leanAngle: Float, progress: Float,
@@ -33,7 +56,8 @@ class AirSquatPose : BaseSquatPose() {
     }
 
     override val metadata = PoseMetadata(
-        camera = CameraDefinition(defaultYaw = 1.19f, defaultPitch = 0.22f, defaultZoom = 1.2f),
+        // Level with the upper torso: at 0.22 rad the hero looked down onto the crown from 1.62 m.
+        camera = CameraDefinition(defaultYaw = 1.19f, defaultPitch = 0f, defaultZoom = 1.2f),
         durationSeconds = 2.5f, loopMode = LoopMode.LOOP,
         motionCurve = MotionCurve.EASE_IN_OUT,
         environment = EnvironmentDefinition(ground = GroundDefinition(visible = true, level = 0f)),

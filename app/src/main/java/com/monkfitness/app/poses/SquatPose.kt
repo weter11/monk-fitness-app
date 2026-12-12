@@ -9,13 +9,25 @@ class SquatPose : BaseSquatPose() {
     override val leanAngleEnd = 0.40f
     override val armLeanEnd = 1.0f
 
+    /** Tunic clearance and sagittal poles, opted in here: see [AirSquatPose] for the measurements. */
+    override val standingAbductionDegrees = BaseSquatPose.STANDING_ABDUCTION_DEGREES
+    override val legPoleF = Vector3(1f, 0f, -0.08f)
+    override val legPoleB = Vector3(1f, 0f, 0.08f)
+    override val armPoleA = Vector3(-1f, -0.2f, -0.15f)
+    override val armPoleP = Vector3(-1f, -0.2f, 0.15f)
+
+    /** The feet keep their stance line instead of yawing with the abducted shank. */
+    override fun articulateExtras(def: SkeletonDefinition, progress: Float, leanAngle: Float, footLift: Float) {
+        declareToeOut()
+    }
+
     /**
-     * Two family-default targets fall outside their own chain's annulus at this variant's
-     * parameters: the standing-phase ankle is a locked-out leg (`210.288` against the `0.98` cap →
-     * `205.800`) and the counterbalance reach never leaves a `9.2 … 11.4` u radius (the arm chain's
-     * `minReach = 40.134`). The solver relocated the realized end-effector along the authored ray
-     * (`4.488 … 30.934`, up to `24.056` at this variant's bottom of rep), so the published geometry was
-     * the projection, not the authoring. Project each target onto its own annulus (family convention).
+     * The family-default ankle target falls outside its own chain's annulus at this variant's
+     * parameters: the standing-phase leg is locked out (`210.288` against the `0.98` cap →
+     * `205.800`) and the shallow bottom folds it under the chain's floor. The solver relocated the
+     * realized end-effector along the authored ray (`4.488 … 24.056`), so the published geometry was
+     * the projection, not the authoring. Project each target onto its own annulus (family
+     * convention); the arms are authored inside their band by the base and need no projection.
      */
     override fun fillLegTargets(
         def: SkeletonDefinition, pelvisY: Float, pelvisX: Float, leanAngle: Float, progress: Float,

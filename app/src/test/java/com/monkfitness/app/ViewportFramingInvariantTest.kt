@@ -448,7 +448,10 @@ class ViewportFramingInvariantTest {
             "KettlebellSwingPose", "LegSwingsPose", "NeckCirclesPose", "NeutralGripPullUpPose", "RowsPose",
             "ScapularPullUpPose", "ScapularRetractionPose", "ShoulderCarsPose",
             "SquatPose", "StandardPullUpPose", "StepUpPose", "SumoSquatPose", "ThoracicExtensionPose",
-            "UnderhandChinUpPose", "WallSitPose", "WallSlidesPose", "WideGripPullUpPose"
+            "UnderhandChinUpPose", "WallSitPose", "WallSlidesPose", "WideGripPullUpPose",
+            // The stage6b preview pose joins the inventory: a new production class whose authored
+            // frame clips on the hero canvas like the other standing poses above.
+            "StandingPreviewPose"
         )
 
         /**

@@ -429,7 +429,13 @@ class M8M9M10SupportDeclarationTest {
          * moves the digest. A RED here is either membership or a leak outside the group — attribute it
          * from a whole-corpus dump diffed against a pristine `origin/main` worktree, never by pasting the
          * new number in.
+         * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
+         * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
+         * are that pass's own scope.
+         * Re-baselined for LegSwingsPose gazeLevelWeightBottom = 1f (neck world-vertical, restoring
+         * its head-stillness invariant): the only production delta vs the previous pin, so only
+         * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 2591671124285107054L
+        const val UNAFFECTED_CORPUS_DIGEST = 7966068831099198319L
     }
 }

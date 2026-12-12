@@ -587,11 +587,14 @@ class ExerciseFramingInvariantTest {
          */
         val LARGER_THAN_PER_FRAME_FIT = setOf(
             "StandardPullUpPose", "UnderhandChinUpPose", "NeutralGripPullUpPose", "WideGripPullUpPose",
-            "ScapularPullUpPose", "HangPose", "SquatPose", "AirSquatPose", "JumpSquatPose", "SumoSquatPose",
+            "ScapularPullUpPose", "HangPose", "JumpSquatPose", "SumoSquatPose",
             "CossackSquatPose", "StepUpPose", "WallSlidesPose", "FacePullPose", "HipCarsPose",
             "KettlebellSwingPose", "ScapularRetractionPose", "ThoracicExtensionPose", "CouchStretchPose",
             "HalfKneelingStretchPose", "AlternatingForwardLungesPose", "AlternatingReverseLungesPose",
-            "AlternatingSideLungesPose"
+            "AlternatingSideLungesPose",
+            // AirSquat flipped out of THE_EXCEPTIONS in the stage6b BaseSquatPose rework: measured
+            // exercise 1.2 (the authored-zoom cap) vs per-frame fit 1.1344 at mid-rep.
+            "AirSquatPose"
         )
 
         /**
@@ -601,9 +604,14 @@ class ExerciseFramingInvariantTest {
          * ground contact makes the whole motion box taller (`ArmCirclesPose` `0.849 -> 0.847`), because
          * the envelope is wider than the drawn frame (the push-up family `1.300 -> 1.251`), or because
          * both rules are already capped at the pose's authored zoom (the supine/prone floor families).
+         *
+         * `SquatPose` and `AirSquatPose` joined in the e9377235 pass: their standing frame carries the
+         * 11 deg arm clearance, which is wider than the mid-rep frame, so the one exercise frame
+         * (Squat `1.0589576`, AirSquat `1.0723678`) is now smaller than the per-frame fit
+         * (`1.113449` / `1.0999228`) — the rep's widest frame moved from the bottom to the top.
          */
         val THE_EXCEPTIONS = setOf(
-            "BurpeePose", "ArmCirclesPose", "StandardPushUpPose", "WidePushUpPose", "MilitaryPushUpPose",
+            "SquatPose", "BurpeePose", "ArmCirclesPose", "StandardPushUpPose", "WidePushUpPose", "MilitaryPushUpPose",
             "DiamondPushUpPose", "DeclinePushUpPose", "KneePushUpPose", "SupermanPose", "ReverseSnowAngelPose",
             "DeadBugPose", "LegRaisePose", "GluteBridgePose", "PelvicTiltPose", "BirdDogPose",
             "StaticBirdDogHoldPose", "AlternatingBirdDogPose", "StaticForearmPlankPose",
@@ -636,8 +644,8 @@ class ExerciseFramingInvariantTest {
             "NeutralGripPullUpPose" to 0.9269f,
             "UnderhandChinUpPose" to 0.9239f,
             "HangPose" to 0.9109f,
-            "SquatPose" to 0.9055f,
-            "AirSquatPose" to 0.9004f,
+            "SquatPose" to 0.8452f,
+            "AirSquatPose" to 0.8825f,
             "StepUpPose" to 0.8585f,
             "CossackSquatPose" to 0.8385f,
             "KettlebellSwingPose" to 0.9070f,
@@ -653,8 +661,8 @@ class ExerciseFramingInvariantTest {
          */
         val PER_FRAME_FIT_PINS = mapOf(
             "StandardPullUpPose" to 0.654f,
-            "SquatPose" to 1.114f,
-            "AirSquatPose" to 1.101f
+            "SquatPose" to 1.1134f,
+            "AirSquatPose" to 1.1344f
         )
 
         /** The frames the hero derived, memoized by (pose class, canvas): the derivation plays the rep. */

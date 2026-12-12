@@ -209,9 +209,14 @@ class ReachBandBatch2AuthoringTest {
                 "${"%.4f".format(holdPelvis.max() - holdPelvis.min())})",
             holdPelvis.max() - holdPelvis.min() <= 1f
         )
+        // The hold's authored 60 sits below the point the legs can still hold a planted foot at: a 30
+        // degree knee leaves a 56.009 hip-to-ankle distance, and the ankles are planted at 25, so the
+        // deepest reachable pelvis is 71.0. It used to reach 60 only by driving the ankles 6 units
+        // under the floor, which is what the closed-chain clamp now refuses.
         assertTrue(
-            "DeepSquatHoldPose must still hold the deep bottom (pelvis y ${"%.2f".format(holdPelvis.min())})",
-            holdPelvis.min() <= 61f
+            "DeepSquatHoldPose must still hold the deepest bottom the planted feet allow " +
+                "(pelvis y ${"%.2f".format(holdPelvis.min())})",
+            holdPelvis.min() <= 71.5f
         )
 
         val jump = readings(JumpSquatPose())

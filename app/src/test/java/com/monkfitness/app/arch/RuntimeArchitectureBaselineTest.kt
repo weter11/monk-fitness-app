@@ -110,9 +110,11 @@ class RuntimeArchitectureBaselineTest {
         val handA = floatArrayOf(-58.32159f, 7.6293945E-6f, -69.0f)
         val handP = floatArrayOf(-58.32159f, 7.6293945E-6f, 69.0f)
         val ankleF = floatArrayOf(268.00098f, 25.0f, -22.0f)
-        val ankleB = floatArrayOf(268.00098f, 25.0f, 22.0f)
+        // The mirror side is 2e-6 off its own 22: the pelvis now carries the plank's 90-degree frame,
+        // so the back leg's cancel rotates through one more quaternion product than before.
+        val ankleB = floatArrayOf(268.00098f, 25.0f, 21.999998f)
         val toeF = floatArrayOf(285.57257f, 42.5716f, -22.0f)
-        val toeB = floatArrayOf(285.57257f, 42.5716f, 22.0f)
+        val toeB = floatArrayOf(285.57257f, 42.5716f, 21.999998f)
         const val maxIkClampAmount = 0.0f
         const val straightIntentDropped = false
         const val boneLengthsVerified = true
@@ -120,28 +122,33 @@ class RuntimeArchitectureBaselineTest {
         const val rootRotationDelta = 0.0f
         const val bilateralSymmetryDelta = 0.0f
         const val bilateralOppositeBend = false
-        val hipRomExcursion = mapOf("HIP_B" to 82.07055f, "HIP_F" to 82.07055f)
-        val hipRomSagittal = mapOf("HIP_B" to 82.07053f, "HIP_F" to 82.07053f)
+        // The hip's excursion is measured against the PELVIS, and the pelvis now carries the plank's
+        // frame instead of standing upright under a horizontal trunk: a straight prone body reads the
+        // 7.9 degrees it actually holds, not the 82 the upright pelvis frame attributed to it.
+        val hipRomExcursion = mapOf("HIP_B" to 7.9294686f, "HIP_F" to 7.9294686f)
+        val hipRomSagittal = mapOf("HIP_B" to -7.9294486f, "HIP_F" to -7.9294486f)
         val hipRomFrontal = mapOf("HIP_B" to 0.0f, "HIP_F" to -0.0f)
         val hipRomAxial = mapOf("HIP_B" to 0.0f, "HIP_F" to -0.0f)
     }
 
     private object SquatPostureGolden {
-        // `SquatPose`'s authored arm target is projected onto its chain's reachable annulus: the
-        // declared hand target sits `10.2` u from the shoulder against `minReach = 40.134` at build
-        // time, so the solver used to relocate the hand onto the minimum-flexion circle
-        // (`maxIkClampAmount` `30.000000`). The projection margin (`REACH_MARGIN = 1e-4` of the
-        // chain's span, `0.004` u here) moves handA/handP by `<= 0.0036` u and takes the stamp to
-        // `0.000000`; the leg target is INSIDE its band here (`120.5` of `[56.009, 205.800]`), so
-        // every other golden — pelvis, ankleF/B, toeF/B, other stamps, hipRom maps — is
-        // byte-identical. Cold frame: the same frame the pose's own build publishes.
+        // `SquatPose`'s arms are authored from the shoulder along the chain's own extension band
+        // (hanging at the top, swinging forward to horizontal at the bottom), so at this mid-rep
+        // frame the hand sits `143.07` u out — the band's `0.98` cap — instead of being relocated
+        // onto the `40.134` minimum-flexion circle (`maxIkClampAmount` `30.000000`).
+        //
+        // Re-baselined by the e9377235 squat kinematics (8 deg declared toe-out, sagittal leg pole):
+        // ankleF/B.x settles at exactly `0.0`, the toe line yaws to `24.759` / `-30.880`, and the
+        // hipRom frontal excursion drops `11.969 -> 6.855` because the toe line no longer derives
+        // from the abducted shank. Pelvis, hands, stamps and the rest of the maps are unchanged.
+        // Cold frame: the same frame the pose's own build publishes.
         val pelvis = floatArrayOf(0.0f, 235.0f, 0.0f)
-        val handA = floatArrayOf(8.881805f, 342.44965f, -81.834946f)
-        val handP = floatArrayOf(8.881805f, 342.44965f, 81.834946f)
-        val ankleF = floatArrayOf(-7.6293945E-6f, 115.000015f, -33.0f)
-        val ankleB = floatArrayOf(-7.6293945E-6f, 115.000015f, 33.0f)
-        val toeF = floatArrayOf(23.105614f, 115.000015f, -23.853815f)
-        val toeB = floatArrayOf(23.105614f, 115.000015f, 23.853815f)
+        val handA = floatArrayOf(124.20657f, 247.51602f, -45.82496f)
+        val handP = floatArrayOf(124.20657f, 247.51602f, 45.82496f)
+        val ankleF = floatArrayOf(0.0f, 115.000015f, -33.0f)
+        val ankleB = floatArrayOf(0.0f, 115.000015f, 33.0f)
+        val toeF = floatArrayOf(24.759432f, 115.000015f, -30.880339f)
+        val toeB = floatArrayOf(24.759432f, 115.000015f, 30.880339f)
         const val maxIkClampAmount = 0.0f
         const val straightIntentDropped = false
         const val boneLengthsVerified = true
@@ -149,9 +156,9 @@ class RuntimeArchitectureBaselineTest {
         const val rootRotationDelta = 0.0f
         const val bilateralSymmetryDelta = 0.0f
         const val bilateralOppositeBend = false
-        val hipRomExcursion = mapOf("HIP_B" to 62.003006f, "HIP_F" to 62.003006f)
-        val hipRomSagittal = mapOf("HIP_B" to 59.123177f, "HIP_F" to 59.123177f)
-        val hipRomFrontal = mapOf("HIP_B" to 11.969091f, "HIP_F" to 11.969091f)
+        val hipRomExcursion = mapOf("HIP_B" to 61.64757f, "HIP_F" to 61.64757f)
+        val hipRomSagittal = mapOf("HIP_B" to 60.681545f, "HIP_F" to 60.681545f)
+        val hipRomFrontal = mapOf("HIP_B" to 6.8550334f, "HIP_F" to 6.8550334f)
         val hipRomAxial = mapOf("HIP_B" to 0.0f, "HIP_F" to -0.0f)
     }
 

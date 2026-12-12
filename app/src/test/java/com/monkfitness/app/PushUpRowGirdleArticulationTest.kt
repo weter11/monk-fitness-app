@@ -226,7 +226,13 @@ class PushUpRowGirdleArticulationTest {
          * identical there and here, which is what makes "only the press and the row moved" a
          * measurement rather than a claim. The seven articulated ids are excluded because this pass
          * moves them on purpose; their own gates are the range and contact assertions above.
+         * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
+         * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
+         * are that pass's own scope.
+         * Re-baselined for LegSwingsPose gazeLevelWeightBottom = 1f (neck world-vertical, restoring
+         * its head-stillness invariant): the only production delta vs the previous pin, so only
+         * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -5414595749725570111L
+        const val UNAFFECTED_CORPUS_DIGEST = 8693184039551743478L
     }
 }

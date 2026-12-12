@@ -30,6 +30,10 @@ class CalfStretchPose : BaseSquatPose() {
     override val leanAngleEnd = HOLD_LEAN
     override val armLeanEnd = 0f
 
+    // A held calf stretch, not a squat rep: keep the neck world-vertical so the pinned silhouette
+    // and loop seam stay exactly as they were before the squat gaze fix.
+    override val gazeLevelWeightBottom = 1f
+
     override val legPoleF = Vector3(1f, 0f, -0.25f)
     override val legPoleB = Vector3(1f, 0f, 0.2f)
     override val armPoleA = Vector3(0f, 1f, -1f)

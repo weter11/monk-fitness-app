@@ -1,5 +1,6 @@
 package com.monkfitness.app.character
 
+import com.monkfitness.app.animation.CameraDefinition
 import com.monkfitness.app.animation.Joint
 import com.monkfitness.app.animation.PoseBuilder
 import com.monkfitness.app.animation.PoseContext
@@ -262,13 +263,14 @@ class ExerciseCameraFramingInvariantTest {
         }
 
         // the overrides the corpus declares are distinguishable in the shot, not just in the data:
-        // a plank and a row author 0.16, a push-up the 0.22 default.
+        // a plank and a row author 0.16, a push-up 0.22; the builder default itself is level.
         val plank = aimedAngles(framer.frame(config("plank_standard").builder, false, PHONE))[1]
         val row = aimedAngles(framer.frame(config("row_standard").builder, false, PHONE))[1]
         val pushup = aimedAngles(framer.frame(config("pushup_standard").builder, false, PHONE))[1]
         assertEquals("plank_standard must reflect its authored pitch", 0.16f.toDouble(), plank.toDouble(), 1e-4)
         assertEquals("row_standard must reflect its authored pitch", 0.16f.toDouble(), row.toDouble(), 1e-4)
-        assertEquals("pushup_standard must reflect the default pitch", 0.22f.toDouble(), pushup.toDouble(), 1e-4)
+        assertEquals("pushup_standard must keep its authored pitch", 0.22f.toDouble(), pushup.toDouble(), 1e-4)
+        assertEquals("the un-authored camera is level", 0f, CameraDefinition.DEFAULT.defaultPitch)
         assertTrue("the two authored elevations must not collapse to one shot", abs(pushup - plank) > 0.05f)
     }
 
@@ -377,6 +379,26 @@ class ExerciseCameraFramingInvariantTest {
         )
         // The measured ledger, so a device run and this gate quote the same numbers.
         println("hero joints @ 4:3 = $measured; envelope = $envelopeFill")
+    }
+
+    @Test
+    fun theCardLeavesHeadroomAboveThePeakPosture() {
+        // The card crops at its top border; the monk's crown sits above the Head joint and the fit
+        // stops at the envelope. One squat cycle with and without the headroom setting must show the
+        // peak sitting lower, and neither may leave the containment box.
+        val padded = framer.frame(config("squat_standard").builder, false, HERO_ASPECT)
+        val tight = ExerciseCameraFramer3D(definition, ExerciseCameraFramer3D.Settings(headroomMetres = 0f))
+            .frame(config("squat_standard").builder, false, HERO_ASPECT)
+        val paddedBounds = boundsThrough("squat_standard", HERO_ASPECT, padded)
+        val tightBounds = boundsThrough("squat_standard", HERO_ASPECT, tight)
+        println("squat headroom: tight top=${tightBounds[3]} padded top=${paddedBounds[3]} " +
+            "bottom ${tightBounds[2]} -> ${paddedBounds[2]}")
+        assertTrue(
+            "the headroom setting must lower the peak by a measurable margin",
+            paddedBounds[3] < tightBounds[3] - 0.03f
+        )
+        assertTrue("the padded view must still contain the athlete", paddedBounds.maxOf { abs(it) } <= CONTAINMENT)
+        assertTrue("the headroom must not clip the floor contact", paddedBounds[2] > -CONTAINMENT)
     }
 
     private fun config(id: String) = PoseRegistry.getPoseConfig(id) ?: error("no pose registered for $id")

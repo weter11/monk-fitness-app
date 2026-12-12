@@ -25,6 +25,10 @@ class AnkleMobilityPose : BaseSquatPose() {
     override val leanAngleEnd = HOLD_LEAN
     override val armLeanEnd = 0f
 
+    // This is a held calf stretch, not a squat rep: the neck stays world-vertical throughout so
+    // the silhouette (and its pinned loop seam) is exactly what it was before the squat gaze fix.
+    override val gazeLevelWeightBottom = 1f
+
     override val legPoleF = Vector3(1f, 0f, -0.3f)
     override val legPoleB = Vector3(1f, 0f, 0.2f)
     override val armPoleA = Vector3(0f, -1f, -1f)

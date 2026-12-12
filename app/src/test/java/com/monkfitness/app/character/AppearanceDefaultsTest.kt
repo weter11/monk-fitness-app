@@ -46,15 +46,26 @@ class AppearanceDefaultsTest {
     fun everyPresetStartsInAFullLookItsOwnAssetCanDraw() {
         for (preset in CharacterPreset.entries) {
             val look = AppearanceDefaults.forPreset(preset)
-            assertNotEquals("${preset.id} must not open bare-headed", HairStyle.NONE, look.hairStyle)
             assertNotEquals("${preset.id} must not open undressed", ApparelSet.NONE, look.apparel)
-            assertTrue("${preset.id} must open on an authored tone", look.skinTone.authored)
+            // A shaved head is an authored look, so NONE is allowed — but only when the asset ships
+            // no haircut to draw, and a preset whose asset does ship one must wear it.
+            val styles = HairStyle.entries.filter { it.meshName != null }
+            if (look.hairStyle == HairStyle.NONE) {
+                assertTrue(
+                    "${preset.id} opens bare-headed, so its asset must ship no haircut",
+                    styles.none { asset(preset).part(it.meshName) != null }
+                )
+            }
+            assertTrue(
+                "${preset.id} must open on an authored tone or on its own baked maps",
+                look.skinTone.authored || look.skinTone == SkinTone.NATIVE
+            )
 
             val worn = asset(preset)
-            assertNotNull(
-                "${preset.id} cannot draw its default haircut ${look.hairStyle.id}",
-                worn.part(look.hairStyle.meshName)
-            )
+            // A bare-headed look names no part; a style it does name has to be in the asset.
+            look.hairStyle.meshName?.let {
+                assertNotNull("${preset.id} cannot draw its default haircut ${look.hairStyle.id}", worn.part(it))
+            }
             assertNotNull(
                 "${preset.id} cannot draw its default garment ${look.apparel.id}",
                 worn.part(look.apparel.meshName)
@@ -98,15 +109,35 @@ class AppearanceDefaultsTest {
     }
 
     @Test
-    fun aHaircutTheUserPickedSurvivesABodySwitch() {
+    fun aChosenHaircutSurvivesEveryBodyThatCanWearIt() {
         val chosen = Appearance(HairStyle.BOB_CUT, HairColor.BLONDE, ApparelSet.COMPRESSION_SET, SkinTone.FAIR)
 
-        for (preset in CharacterPreset.entries) {
+        for (preset in CharacterPreset.entries.filter { !it.ownLook }) {
             assertEquals(
-                "a chosen haircut must not be re-homed onto ${preset.id}",
+                "a chosen look must not be re-homed onto ${preset.id}",
                 chosen,
                 AppearanceDefaults.afterPresetChange(chosen, preset, hairChosen = true)
             )
+        }
+
+        // The monk is a whole look: his asset ships one garment and his skin maps are the surface, so
+        // the athlete's set and flat tone cannot be drawn on him. The body chip dresses him instead of
+        // leaving the stage to refuse a mesh it does not carry.
+        val monk = AppearanceDefaults.afterPresetChange(chosen, CharacterPreset.MONK, hairChosen = true)
+        assertEquals("the user's haircut still rides the new body", HairStyle.BOB_CUT, monk.hairStyle)
+        assertEquals("the shade is the user's", HairColor.BLONDE, monk.hairColor)
+        assertEquals("the monk wears the robe his asset carries", ApparelSet.SHAOLIN_ROBE, monk.apparel)
+        assertEquals("the monk's baked maps are his tone", SkinTone.NATIVE, monk.skinTone)
+    }
+
+    @Test
+    fun theMonksWardrobeDoesNotFollowHimOntoAnAthlete() {
+        val monk = AppearanceDefaults.forPreset(CharacterPreset.MONK)
+        for (preset in CharacterPreset.entries.filter { !it.ownLook }) {
+            val athlete = AppearanceDefaults.afterPresetChange(monk, preset, hairChosen = false)
+            assertEquals("${preset.id} cannot wear the robe", AppearanceDefaults.APPAREL, athlete.apparel)
+            assertEquals("${preset.id} has no baked maps to draw", AppearanceDefaults.SKIN_TONE, athlete.skinTone)
+            assertEquals("the new body brings its own haircut", AppearanceDefaults.hairFor(preset), athlete.hairStyle)
         }
     }
 

@@ -23,6 +23,15 @@ class PoseRetargeter(
      */
     var springs: SpringBoneSolver? = null
 
+    /**
+     * Capsule source for the springs when no biomechanics pass is running.
+     *
+     * A session with the muscle layer hidden never builds a [BiomechanicsSolver], and the garment
+     * would then swing through the thighs: this is the preset's own capsule set, written from the
+     * frame that was just walked.
+     */
+    var springCapsules: SpringCapsules? = null
+
     private val noCapsules = FloatArray(0)
 
     private val jointByNode: Map<Int, Joint> =
@@ -70,7 +79,9 @@ class PoseRetargeter(
         // the capsules the pose actually produced rather than out of the bind stance.
         springs?.advance(
             System.nanoTime(), worldRotations, worldPositions,
-            biomechanics?.springCapsuleSegments ?: noCapsules
+            biomechanics?.springCapsuleSegments
+                ?: springCapsules?.write(worldRotations, worldPositions)
+                ?: noCapsules
         )
 
         val inverseMesh = Mat4.inverse(meshWorld)

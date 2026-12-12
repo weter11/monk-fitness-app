@@ -44,4 +44,8 @@ intercept-ca-only.pem
 # Python bytecode from the offline asset generators.
 __pycache__/
 *.pyc
-app/src/main/assets/characters/*.npz
+
+# Generated scratch artifacts from the character asset and QA scripts (never commit).
+*.npz
+scripts/**/*.png
+*report*.json

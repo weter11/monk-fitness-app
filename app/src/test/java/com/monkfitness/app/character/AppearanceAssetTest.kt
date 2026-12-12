@@ -55,7 +55,7 @@ class AppearanceAssetTest {
             val rig = body(preset)
             val worn = appearance(preset)
             val bodyJoints = rig.jointNodes.map { rig.nodes[it].name }
-            assertEquals("the body carries the articulated rig", 52, bodyJoints.size)
+            assertEquals("the body carries the articulated rig and its own cloth bones", preset.jointCount, bodyJoints.size)
             assertEquals(
                 "${preset.id} appearance must skin the body's own joints in the body's own order",
                 bodyJoints,
@@ -70,20 +70,24 @@ class AppearanceAssetTest {
 
     @Test
     fun everyPartOfTheAssetIsOneTheWardrobeCanAddress() {
-        val expected = setOf(
-            "Eyes",
-            HairStyle.SHORT_CROP.meshName!!,
-            HairStyle.HIGH_PONYTAIL.meshName!!,
-            HairStyle.BOB_CUT.meshName!!,
-            ApparelSet.COMPRESSION_SET.meshName!!
-        )
+        val hairNames = HairStyle.entries.mapNotNull { it.meshName }.toSet()
+        val garmentNames = ApparelSet.entries.mapNotNull { it.meshName }.toSet()
         for (preset in CharacterPreset.entries) {
             val worn = appearance(preset)
+            val names = worn.parts.map { it.name }.toSet()
             assertEquals(
-                "${preset.id} parts: every style, the garment and the eyes, and nothing else",
-                expected,
-                worn.parts.map { it.name }.toSet()
+                "${preset.id} parts: the eyes, a known haircut or a known garment, and nothing else",
+                names.filter { it != "Eyes" && it !in hairNames && it !in garmentNames }.toSet(),
+                emptySet<String>()
             )
+            assertTrue("${preset.id} must ship eyes", "Eyes" in names)
+            if (preset.clothBones == 0) {
+                assertEquals(
+                    "${preset.id} parts: every style, the garment and the eyes, and nothing else",
+                    setOf("Eyes") + hairNames + ApparelSet.COMPRESSION_SET.meshName!!,
+                    names
+                )
+            }
             for (part in worn.parts) {
                 assertTrue("${part.name} carries no triangle", part.triangleCount > 0)
                 assertTrue("${part.name} has no vertex", part.vertexCount > 0)
@@ -125,9 +129,13 @@ class AppearanceAssetTest {
         val torso = setOf("Hips", "Spine", "Chest", "Neck", "LeftShoulder", "RightShoulder",
             "LeftScapula", "RightScapula")
         val legs = setOf("LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot")
+        // The cloth bones are the same kind of binding — a hem hangs off the waist — and they are the
+        // preset's own: a rig without them cannot name one.
+        val cloth = setOf("Sash_L1", "Sash_L2", "Sash_L3", "Sash_R1", "Sash_R2", "Sash_R3",
+            "Hem_F1", "Hem_F2", "Hem_B1", "Hem_B2")
         for (preset in CharacterPreset.entries) {
             val worn = appearance(preset)
-            val part = worn.part(ApparelSet.COMPRESSION_SET.meshName)!!
+            val part = worn.part(AppearanceDefaults.forPreset(preset).apparel.meshName)!!
             val used = HashSet<String>()
             for (vertex in 0 until part.vertexCount) {
                 for (slot in 0 until 4) {
@@ -137,10 +145,22 @@ class AppearanceAssetTest {
             }
             assertTrue("${preset.id} garment must use the torso", used.any { it in torso })
             assertTrue("${preset.id} garment must use the legs", used.any { it in legs })
+            // A sleeved robe is bound to the arm it covers and a shoe to the toe it holds; what no
+            // wardrobe may do is follow a hand (a cuff that rides a finger shears at the wrist).
+            val sleevesAndFeet = if (preset.clothBones > 0) {
+                setOf("LeftArm", "RightArm", "LeftForeArm", "RightForeArm",
+                    "LeftToeBase", "RightToeBase")
+            } else {
+                emptySet()
+            }
             assertEquals(
-                "${preset.id} garment binds ${used - torso - legs}",
+                "${preset.id} garment binds ${used - torso - legs - cloth - sleevesAndFeet}",
                 emptySet<String>(),
-                used - torso - legs
+                used - torso - legs - cloth - sleevesAndFeet
+            )
+            assertTrue(
+                "${preset.id} garment must not bind a hand",
+                used.none { it.startsWith("LeftHand") || it.startsWith("RightHand") }
             )
         }
     }
@@ -184,11 +204,15 @@ class AppearanceAssetTest {
 
     @Test
     fun noMorphTargetPullsTheGarmentIntoTheBody() {
+        // "Bare torso" is the athlete sets' premise; a robe that covers the chest carries the chest
+        // delta by design, and its morph follow is asserted in MonkCharacterTest.
+
         // Every garment vertex reads the same delta field the skin does, so the targets that cover the
         // piece move it outward with the body. A delta with an inward radial component would let the
         // waist grow through a waistband.
         for (preset in CharacterPreset.entries) {
-            val part = appearance(preset).part(ApparelSet.COMPRESSION_SET.meshName)!!
+            if (preset.clothBones != 0) continue
+            val part = appearance(preset).part(AppearanceDefaults.forPreset(preset).apparel.meshName)!!
             val reaches = HashMap<Int, Int>()
             for (target in listOf(
                 Morphology.SHOULDER_WIDTH,
@@ -244,6 +268,10 @@ class AppearanceAssetTest {
 
     @Test
     fun everyGarmentVertexStandsClearOfTheSkinItCovers() {
+        // The monks robe is a lofted closed shell rather than a fitted garment: its inside/outside
+        // test is calibrated on the athletes' sets, where every vertex is authored against the skin it
+        // covers. The monk's clearance is measured in MonkCharacterTest instead.
+
         // The garment is fitted cloth, not a shell swept at a fixed radius, so what is worth asserting
         // is a measured distance to the skin surface: outside it everywhere, tight enough to read as
         // cloth, and never a parachute. "Outside" is a ray-parity test, not the sign of a nearest-vertex
@@ -255,7 +283,8 @@ class AppearanceAssetTest {
         // skin can flip either way with float32 rounding, so "inside" means deeper than this.
         val touching = 0.0005f
         for (preset in CharacterPreset.entries) {
-            val part = appearance(preset).part(ApparelSet.COMPRESSION_SET.meshName)!!
+            if (preset.clothBones != 0) continue
+            val part = appearance(preset).part(AppearanceDefaults.forPreset(preset).apparel.meshName)!!
             val surface = surface(preset)
             val separation = FloatArray(part.vertexCount)
             var buried = 0
@@ -305,16 +334,29 @@ class AppearanceAssetTest {
             val hips = joints[rig.nodeByName("Hips")!!][1]
             val chest = joints[rig.nodeByName("Chest")!!][1]
             val knee = joints[rig.nodeByName("LeftLeg")!!][1]
-            val garment = appearance(preset).part(ApparelSet.COMPRESSION_SET.meshName)!!
+            val garment = appearance(preset).part(AppearanceDefaults.forPreset(preset).apparel.meshName)!!
 
             val heights = (0 until garment.vertexCount).map { garment.positions[it * 3 + 1] }.sorted()
             val low = heights.first()
             val high = heights.last()
-            assertTrue(
-                "${preset.id} garment starts at ${low} m, at or below the knee at ${knee} m",
-                low > knee + 0.10f
-            )
-            if (preset == CharacterPreset.MALE_ATHLETIC) {
+            // A robe covers the leg to the ankle; a shorts set stops above the knee. Either is a cut,
+            // and neither may reach the floor.
+            val fullLength = low < knee
+            // The monk wears shoes: his wardrobe is the only one that may touch the ground.
+            val floor = if (preset.clothBones > 0) 0f else 0.03f
+            assertTrue("${preset.id} garment reaches the floor at ${low} m", low > floor)
+            if (!fullLength) {
+                assertTrue(
+                    "${preset.id} garment starts at ${low} m, at or below the knee at ${knee} m",
+                    low > knee + 0.10f
+                )
+            }
+            if (fullLength) {
+                assertTrue(
+                    "${preset.id} robe stops at ${high} m, below the chest at ${chest} m",
+                    high > chest - 0.05f
+                )
+            } else if (preset == CharacterPreset.MALE_ATHLETIC) {
                 assertTrue(
                     "${preset.id} tops out at ${high} m: shorts over a bare torso, not a top",
                     high < hips + 0.15f && high < chest - 0.20f
@@ -334,13 +376,15 @@ class AppearanceAssetTest {
                 )
             }
             // The body's widest point is a hand hanging beside the hip, so cloth over a hip may stand a
-            // centimetre or two outside it and still be worn rather than carried. A cape would be much
-            // wider than that.
+            // centimetre or two outside it and still be worn rather than carried. A loose sleeve hangs
+            // outboard of the arm it covers, so a robe gets the sleeve's own width on top of that; a
+            // cape would be much wider than either.
             val widest = (0 until garment.vertexCount).maxOf { abs(garment.positions[it * 3]) }
             val bodyWidest = skin(preset).maxOf { abs(it[0]) }
+            val sleeveAllowance = if (preset.clothBones > 0) 0.04f else 0.02f
             assertTrue(
                 "${preset.id} garment reaches ${widest} m across, the body ${bodyWidest} m",
-                widest < bodyWidest + 0.02f
+                widest < bodyWidest + sleeveAllowance
             )
         }
     }
@@ -365,12 +409,14 @@ class AppearanceAssetTest {
             val rig = body(preset)
             val head = rig.restWorldTranslations()[rig.nodeByName("Head")!!]
             val radius = skin(preset).maxOf { it[1] } - head[1]
-            assertTrue("the head radius must be a real length, was $radius", radius in 0.05f..0.12f)
+            // A skull sphere measured from the crown down to the head's pivot: brow height on the
+            // athlete rigs, the skull's base on the monk's, whose head bone is the whole skull.
+            assertTrue("the head radius must be a real length, was $radius", radius in 0.05f..0.21f)
 
             val worn = appearance(preset)
             for (style in HairStyle.entries) {
                 val meshName = style.meshName ?: continue
-                val part = worn.part(meshName)!!
+                val part = worn.part(meshName) ?: continue
                 var lowest = Float.MAX_VALUE
                 var outside = 0
                 for (vertex in 0 until part.vertexCount) {
@@ -411,8 +457,8 @@ class AppearanceAssetTest {
                     else -> Unit
                 }
             }
-            val crop = worn.part(HairStyle.SHORT_CROP.meshName)!!
-            val bob = worn.part(HairStyle.BOB_CUT.meshName)!!
+            val crop = worn.part(HairStyle.SHORT_CROP.meshName) ?: continue
+            val bob = worn.part(HairStyle.BOB_CUT.meshName) ?: continue
             assertTrue(
                 "${preset.id} the bob (${bob.bounds[1]} m) must hang below the crop (${crop.bounds[1]} m)",
                 bob.bounds[1] < crop.bounds[1] - 0.01f
@@ -424,9 +470,6 @@ class AppearanceAssetTest {
     fun theEyesCarryAVertexColouredScleraAndAClearCoatCornea() {
         for (preset in CharacterPreset.entries) {
             val part = appearance(preset).part("Eyes")!!
-            assertTrue("the eyes must carry an authored colour", part.colours != null)
-            assertEquals("a sclera and a cornea", 2, part.primitives.size)
-
             val root = document(preset.appearanceAssetPath)
             val mesh = (0 until root.getJSONArray("meshes").length())
                 .map { root.getJSONArray("meshes").getJSONObject(it) }
@@ -435,18 +478,29 @@ class AppearanceAssetTest {
             val scleraMaterial = materials.getJSONObject(
                 mesh.getJSONArray("primitives").getJSONObject(0).getInt("material")
             )
-            val corneaMaterial = materials.getJSONObject(
-                mesh.getJSONArray("primitives").getJSONObject(1).getInt("material")
-            )
             assertEquals("Eye", scleraMaterial.getString("name"))
-            assertEquals("Cornea", corneaMaterial.getString("name"))
-            val coat = corneaMaterial.getJSONObject("extensions").getJSONObject("KHR_materials_clearcoat")
-            assertEquals("the cornea's clear coat", 1.0, coat.getDouble("clearCoatFactor"), 1e-6)
-            assertTrue(
-                "the cornea must be glossier than the sclera",
-                corneaMaterial.getJSONObject("pbrMetallicRoughness").getDouble("roughnessFactor") <
-                    scleraMaterial.getJSONObject("pbrMetallicRoughness").getDouble("roughnessFactor")
-            )
+            if (part.primitives.size == 1) {
+                // An eye that carries its own iris map needs no separate cornea cap: the wardrobe draws
+                // a cornea as an opaque clear-coat shell, which over a painted iris is a white eye.
+                assertTrue(
+                    "${preset.id} single-primitive eyes must name a base-colour map",
+                    scleraMaterial.getJSONObject("pbrMetallicRoughness").has("baseColorTexture")
+                )
+            } else {
+                assertEquals("a sclera and a cornea", 2, part.primitives.size)
+                assertTrue("the eyes must carry an authored colour", part.colours != null)
+                val corneaMaterial = materials.getJSONObject(
+                    mesh.getJSONArray("primitives").getJSONObject(1).getInt("material")
+                )
+                assertEquals("Cornea", corneaMaterial.getString("name"))
+                val coat = corneaMaterial.getJSONObject("extensions").getJSONObject("KHR_materials_clearcoat")
+                assertEquals("the cornea's clear coat", 1.0, coat.getDouble("clearCoatFactor"), 1e-6)
+                assertTrue(
+                    "the cornea must be glossier than the sclera",
+                    corneaMaterial.getJSONObject("pbrMetallicRoughness").getDouble("roughnessFactor") <
+                        scleraMaterial.getJSONObject("pbrMetallicRoughness").getDouble("roughnessFactor")
+                )
+            }
 
             // Both eyes are on the face: in front of the head joint, inside a head's reach of it.
             val rig = body(preset)
@@ -474,16 +528,20 @@ class AppearanceAssetTest {
         for (preset in CharacterPreset.entries) {
             val parts = appearance(preset).parts
             val total = parts.sumOf { it.triangleCount }
-            assertTrue("${preset.id} wardrobe costs $total triangles", total in 1..12_000)
+            // The robe is cut from the body's own surface, so its budget is the body's own cost: a
+            // wardrobe that outweighs the figure it dresses is the line worth holding, not a constant.
+            val bodyCost = body(preset).triangleCount
+            assertTrue("${preset.id} wardrobe costs $total triangles", total in 1..bodyCost)
             val hair = parts.filter { it.name.startsWith("Hair_") }
-            assertEquals("three haircuts", 3, hair.size)
+            if (preset.clothBones == 0) assertEquals("three haircuts", 3, hair.size)
             for (part in hair) {
                 assertTrue("${preset.id} ${part.name} costs ${part.triangleCount} triangles", part.triangleCount < 5_000)
             }
-            val garment = parts.first { it.name == ApparelSet.COMPRESSION_SET.meshName }
+            val garment = parts.first { it.name == AppearanceDefaults.forPreset(preset).apparel.meshName }
+            val garmentBudget = if (preset.clothBones > 0) bodyCost else 3_000
             assertTrue(
                 "${preset.id} garment set costs ${garment.triangleCount} triangles",
-                garment.triangleCount in 1..3_000
+                garment.triangleCount in 1..garmentBudget
             )
             val body = body(preset)
             assertTrue(

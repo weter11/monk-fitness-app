@@ -29,6 +29,24 @@ internal class AppearancePart(
     val triangleCount: Int get() = primitives.sumOf { it.indices.size } / 3
 }
 
+/** The image each of a material's texture slots reads, in image indices; -1 when the slot is a factor. */
+internal class MaterialTextureIndices(
+    val baseColor: Int = -1,
+    val normal: Int = -1,
+    val metallicRoughness: Int = -1
+) {
+    val any: Boolean get() = baseColor >= 0 || normal >= 0 || metallicRoughness >= 0
+}
+
+/** The named glTF factors of one material, read back so the runtime draws what the GLB authored. */
+internal class MaterialFactors(
+    val metallic: Float,
+    val roughness: Float,
+    val baseColor: FloatArray?,
+    val sheenColor: FloatArray?,
+    val sheenRoughness: Float?
+)
+
 /**
  * The appearance GLB read without gltfio: its skin's joint names and every part's primitives.
  *
@@ -38,7 +56,13 @@ internal class AppearancePart(
  */
 internal class AppearanceAsset private constructor(
     val jointNames: List<String>,
-    val parts: List<AppearancePart>
+    val parts: List<AppearancePart>,
+    /** The asset's own PNG maps, by image index: the linen weave and the iris. */
+    val images: List<ByteArray>,
+    /** Which image each material's slots read, or -1 for a slot the asset leaves as a factor. */
+    val textures: Map<String, MaterialTextureIndices>,
+    /** The authored PBR/sheen factors by material name; the stage reads these instead of hardcoding. */
+    val materialFactors: Map<String, MaterialFactors>
 ) {
 
     fun part(name: String?): AppearancePart? = parts.firstOrNull { it.name == name }
@@ -249,7 +273,54 @@ internal class AppearanceAsset private constructor(
                 )
             }
             require(parts.isNotEmpty()) { "the appearance GLB carries no part" }
-            return AppearanceAsset(jointNames, parts)
+
+            val imageBytes = ArrayList<ByteArray>(json.optJSONArray("images")?.length() ?: 0)
+            val declaredImages = json.optJSONArray("images")
+            if (declaredImages != null) {
+                for (index in 0 until declaredImages.length()) {
+                    val view = views.getJSONObject(declaredImages.getJSONObject(index).getInt("bufferView"))
+                    val start = view.optInt("byteOffset", 0)
+                    val length = view.getInt("byteLength")
+                    imageBytes += ByteArray(length) { entry -> bin.get(start + entry) }
+                }
+            }
+            val textureIndexToImage = IntArray(json.optJSONArray("textures")?.length() ?: 0) { -1 }
+            json.optJSONArray("textures")?.let { declared ->
+                for (index in 0 until declared.length()) {
+                    textureIndexToImage[index] = declared.getJSONObject(index).optInt("source", -1)
+                }
+            }
+            fun imageOf(textureIndex: Int): Int =
+                if (textureIndex in textureIndexToImage.indices) textureIndexToImage[textureIndex] else -1
+
+            val textureSlots = HashMap<String, MaterialTextureIndices>(4)
+            val materialFactors = HashMap<String, MaterialFactors>(4)
+            for (index in 0 until (materials?.length() ?: 0)) {
+                val material = materials!!.getJSONObject(index)
+                val pbr = material.optJSONObject("pbrMetallicRoughness")
+                val name = materialName(index)
+                textureSlots[name] = MaterialTextureIndices(
+                    baseColor = imageOf(pbr?.optJSONObject("baseColorTexture")?.optInt("index", -1) ?: -1),
+                    normal = imageOf(material.optJSONObject("normalTexture")?.optInt("index", -1) ?: -1),
+                    metallicRoughness = imageOf(
+                        pbr?.optJSONObject("metallicRoughnessTexture")?.optInt("index", -1) ?: -1
+                    )
+                )
+                val sheen = material.optJSONObject("extensions")?.optJSONObject("KHR_materials_sheen")
+                materialFactors[name] = MaterialFactors(
+                    metallic = pbr?.optDouble("metallicFactor", 0.0)?.toFloat() ?: 0f,
+                    roughness = pbr?.optDouble("roughnessFactor", 1.0)?.toFloat() ?: 1f,
+                    baseColor = pbr?.optJSONArray("baseColorFactor")?.let { array ->
+                        FloatArray(array.length()) { array.optDouble(it, 1.0).toFloat() }
+                    },
+                    sheenColor = sheen?.optJSONArray("sheenColorFactor")?.let { array ->
+                        FloatArray(array.length()) { array.optDouble(it, 0.0).toFloat() }
+                    },
+                    sheenRoughness = sheen?.optDouble("sheenRoughnessFactor", Double.NaN)
+                        ?.takeUnless { it.isNaN() }?.toFloat()
+                )
+            }
+            return AppearanceAsset(jointNames, parts, imageBytes, textureSlots, materialFactors)
         }
     }
 

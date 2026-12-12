@@ -150,8 +150,14 @@ class MuscleSkinSurface private constructor(
         /** Surfaces closer together than the parts' own overlap belong to one body wall. */
         private const val PART_OVERLAP_METRES = 0.03f
 
-        /** Clearance a muscle vertex keeps from the skin, so the layer never touches the surface. */
-        const val SKIN_MARGIN_METRES = 0.0015f
+        /**
+         * Clearance a muscle vertex keeps from the skin, so the layer never touches the surface.
+         *
+         * 3 mm, not the 1.5 mm that just clears the bind: the body and the layer are skinned with
+         * different palettes, and at the bottom of a squat they close by the better part of a
+         * millimetre. The clearance is what keeps that difference from becoming a poke-through.
+         */
+        const val SKIN_MARGIN_METRES = 0.003f
 
         private fun cellOf(value: Float): Int = Math.floor((value / CELL).toDouble()).toInt()
 

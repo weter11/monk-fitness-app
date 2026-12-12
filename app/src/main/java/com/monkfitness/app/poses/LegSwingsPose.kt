@@ -19,6 +19,10 @@ class LegSwingsPose : BaseSquatPose() {
     override val leanAngleEnd = TRUNK_LEAN
     override val armLeanEnd = 0f
 
+    // A standing drill, not a squat rep: keep the neck world-vertical so the still head stays
+    // still while the swinging leg travels (the CalfStretchPose/AnkleMobilityPose pattern).
+    override val gazeLevelWeightBottom = 1f
+
     /** The swing plane is sagittal; the knees track straight over their own feet. */
     override val legPoleF = Vector3(1f, 0f, -0.15f)
     override val legPoleB = Vector3(1f, 0f, 0.15f)

@@ -580,7 +580,13 @@ class M3M5ProneTrunkGeometryTest {
          * contains the poses each later correction owns and any such correction moves the value. A RED
          * here is either membership or a leak outside the prone family — attribute it from a whole-corpus
          * dump diffed against a pristine `origin/main` worktree, never by pasting the new number in.
+         * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
+         * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
+         * are that pass's own scope.
+         * Re-baselined for LegSwingsPose gazeLevelWeightBottom = 1f (neck world-vertical, restoring
+         * its head-stillness invariant): the only production delta vs the previous pin, so only
+         * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -4570110339366812023L
+        const val UNAFFECTED_CORPUS_DIGEST = 4267102059642254986L
     }
 }
