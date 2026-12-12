@@ -229,7 +229,10 @@ class PushUpRowGirdleArticulationTest {
          * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
          * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
          * are that pass's own scope.
+         * Re-baselined for LegSwingsPose gazeLevelWeightBottom = 1f (neck world-vertical, restoring
+         * its head-stillness invariant): the only production delta vs the previous pin, so only
+         * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 7286168667186111712L
+        const val UNAFFECTED_CORPUS_DIGEST = 8693184039551743478L
     }
 }

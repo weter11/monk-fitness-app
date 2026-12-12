@@ -591,7 +591,10 @@ class ExerciseFramingInvariantTest {
             "CossackSquatPose", "StepUpPose", "WallSlidesPose", "FacePullPose", "HipCarsPose",
             "KettlebellSwingPose", "ScapularRetractionPose", "ThoracicExtensionPose", "CouchStretchPose",
             "HalfKneelingStretchPose", "AlternatingForwardLungesPose", "AlternatingReverseLungesPose",
-            "AlternatingSideLungesPose"
+            "AlternatingSideLungesPose",
+            // AirSquat flipped out of THE_EXCEPTIONS in the stage6b BaseSquatPose rework: measured
+            // exercise 1.2 (the authored-zoom cap) vs per-frame fit 1.1344 at mid-rep.
+            "AirSquatPose"
         )
 
         /**
@@ -608,7 +611,7 @@ class ExerciseFramingInvariantTest {
          * (`1.113449` / `1.0999228`) — the rep's widest frame moved from the bottom to the top.
          */
         val THE_EXCEPTIONS = setOf(
-            "SquatPose", "AirSquatPose", "BurpeePose", "ArmCirclesPose", "StandardPushUpPose", "WidePushUpPose", "MilitaryPushUpPose",
+            "SquatPose", "BurpeePose", "ArmCirclesPose", "StandardPushUpPose", "WidePushUpPose", "MilitaryPushUpPose",
             "DiamondPushUpPose", "DeclinePushUpPose", "KneePushUpPose", "SupermanPose", "ReverseSnowAngelPose",
             "DeadBugPose", "LegRaisePose", "GluteBridgePose", "PelvicTiltPose", "BirdDogPose",
             "StaticBirdDogHoldPose", "AlternatingBirdDogPose", "StaticForearmPlankPose",
@@ -642,7 +645,7 @@ class ExerciseFramingInvariantTest {
             "UnderhandChinUpPose" to 0.9239f,
             "HangPose" to 0.9109f,
             "SquatPose" to 0.8452f,
-            "AirSquatPose" to 0.8558f,
+            "AirSquatPose" to 0.8825f,
             "StepUpPose" to 0.8585f,
             "CossackSquatPose" to 0.8385f,
             "KettlebellSwingPose" to 0.9070f,
@@ -659,7 +662,7 @@ class ExerciseFramingInvariantTest {
         val PER_FRAME_FIT_PINS = mapOf(
             "StandardPullUpPose" to 0.654f,
             "SquatPose" to 1.1134f,
-            "AirSquatPose" to 1.0999f
+            "AirSquatPose" to 1.1344f
         )
 
         /** The frames the hero derived, memoized by (pose class, canvas): the derivation plays the rep. */

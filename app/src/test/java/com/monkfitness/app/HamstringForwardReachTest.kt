@@ -302,9 +302,12 @@ class HamstringForwardReachTest {
          * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
          * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
          * are that pass's own scope.
+         * Re-baselined for the stage6b BaseSquatPose/BasePushUpPose rework + StandingPreviewPose:
+         * a whole-corpus probe against origin/main shows 52 poses byte-identical and exactly the
+         * squat/push-up families (16) plus the new preview pose moved — that pass's scope, not a leak.
          *
 */
-        const val UNAFFECTED_CORPUS_DIGEST = 48845695503067667L
+        const val UNAFFECTED_CORPUS_DIGEST = -8818522853920961239L
     }
 }
 

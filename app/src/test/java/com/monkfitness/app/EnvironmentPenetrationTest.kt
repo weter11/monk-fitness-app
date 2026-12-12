@@ -205,10 +205,13 @@ class EnvironmentPenetrationTest {
      *  - `QuadrupedThoracicRotationsPose` / `ThoracicExtensionPose` / `DeadBugPose` / `LegRaisePose`
      *    — no record assigns them a declaration, and their floor contact is torso/hips (no derivation
      *    consumes `HIPS`/`PELVIS`/`BACK`) plus a planted hand or hand-on-mat chain a future pass owns.
+     *  - `StandingPreviewPose` — the paused-stand preview is authored at the rest pelvis height with
+     *    a CUSTOM (pass-through) intent and declares no contact by design; it is a preview of the
+     *    bind stance, not an exercise with a support chain.
      */
     private val undeclaringPoses = setOf(
         "DeadBugPose", "HamstringStretchPose", "LegRaisePose",
-        "QuadrupedThoracicRotationsPose", "ThoracicExtensionPose"
+        "QuadrupedThoracicRotationsPose", "StandingPreviewPose", "ThoracicExtensionPose"
     )
 
     /** The worst (most negative) delta of every declared pose/contact pair. */

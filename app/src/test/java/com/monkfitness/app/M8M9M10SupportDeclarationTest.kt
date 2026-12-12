@@ -432,7 +432,10 @@ class M8M9M10SupportDeclarationTest {
          * Re-baselined for the e9377235 squat kinematics: 64 of 68 pose classes came out byte-identical
          * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
          * are that pass's own scope.
+         * Re-baselined for LegSwingsPose gazeLevelWeightBottom = 1f (neck world-vertical, restoring
+         * its head-stillness invariant): the only production delta vs the previous pin, so only
+         * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 4867796545023384665L
+        const val UNAFFECTED_CORPUS_DIGEST = 7966068831099198319L
     }
 }

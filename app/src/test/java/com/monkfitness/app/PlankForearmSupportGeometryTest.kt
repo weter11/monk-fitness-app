@@ -524,7 +524,10 @@ class PlankForearmSupportGeometryTest {
          * to the pre-change tree, and the four that moved (AirSquat, Squat, DeepSquatHold, JumpSquat)
          * are that pass's own scope.
          *
+* Re-baselined for LegSwingsPose gazeLevelWeightBottom = 1f (neck world-vertical, restoring
+* its head-stillness invariant): the only production delta vs the previous pin, so only
+* LegSwingsPose geometry moves in this corpus.
 */
-        const val UNAFFECTED_CORPUS_DIGEST = -5883087307916019673L
+        const val UNAFFECTED_CORPUS_DIGEST = 2422194346643995965L
     }
 }
