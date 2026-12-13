@@ -527,7 +527,9 @@ class M3M5ProneTrunkGeometryTest {
         )
     }
 
-    /** Every concrete production pose class in `poses/` except the three this correction owns. */
+    /** Every concrete production pose class in `poses/` except the three this correction owns.          * Re-baselined for Phase 1 (standing proportions + elbow flexion): the only corpus
+         * member that moved is StandingPreviewPose (9 degree carrying angle), the pass's own scope.
+*/
     private fun corpusDigest(): Long {
         var dir = java.io.File(System.getProperty("user.dir") ?: error("user.dir is not set"))
         var moduleRoot: java.io.File? = null
@@ -587,6 +589,6 @@ class M3M5ProneTrunkGeometryTest {
          * its head-stillness invariant): the only production delta vs the previous pin, so only
          * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 4267102059642254986L
+        const val UNAFFECTED_CORPUS_DIGEST = -4288434418446807226L
     }
 }

@@ -496,7 +496,9 @@ class M1StepUpGeometryTest {
             UNAFFECTED_CORPUS_DIGEST, digest
         )
     }
-    /** Every concrete production pose class in `poses/` except the corrected step-up. */
+    /** Every concrete production pose class in `poses/` except the corrected step-up.          * Re-baselined for Phase 1 (standing proportions + elbow flexion): the only corpus
+         * member that moved is StandingPreviewPose (9 degree carrying angle), the pass's own scope.
+*/
     private fun corpusDigest(): Long {
         var dir = File(System.getProperty("user.dir") ?: error("user.dir is not set"))
         var moduleRoot: File? = null
@@ -549,6 +551,6 @@ class M1StepUpGeometryTest {
          * a whole-corpus probe against origin/main shows 52 poses byte-identical and exactly the
          * squat/push-up families (16) plus the new preview pose moved — that pass's scope, not a leak.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -5352200594878878805L
+        const val UNAFFECTED_CORPUS_DIGEST = 4539007000741610599L
     }
 }

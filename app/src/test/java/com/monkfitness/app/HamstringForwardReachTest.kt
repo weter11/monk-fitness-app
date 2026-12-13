@@ -241,7 +241,9 @@ class HamstringForwardReachTest {
         )
     }
 
-    /** Every concrete production pose class in `poses/` except the corrected hamstring stretch. */
+    /** Every concrete production pose class in `poses/` except the corrected hamstring stretch.          * Re-baselined for Phase 1 (standing proportions + elbow flexion): the only corpus
+         * member that moved is StandingPreviewPose (9 degree carrying angle), the pass's own scope.
+*/
     private fun corpusDigest(): Long {
         var dir = java.io.File(System.getProperty("user.dir") ?: error("user.dir is not set"))
         var moduleRoot: java.io.File? = null
@@ -307,7 +309,7 @@ class HamstringForwardReachTest {
          * squat/push-up families (16) plus the new preview pose moved — that pass's scope, not a leak.
          *
 */
-        const val UNAFFECTED_CORPUS_DIGEST = -8818522853920961239L
+        const val UNAFFECTED_CORPUS_DIGEST = 597060197721923045L
     }
 }
 

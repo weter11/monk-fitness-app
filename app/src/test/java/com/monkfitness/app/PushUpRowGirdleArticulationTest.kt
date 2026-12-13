@@ -139,7 +139,9 @@ class PushUpRowGirdleArticulationTest {
         )
     }
 
-    /** Every concrete pose class in `poses/` except the seven this pass authors, like the sibling guards. */
+    /** Every concrete pose class in `poses/` except the seven this pass authors, like the sibling guards.          * Re-baselined for Phase 1 (standing proportions + elbow flexion): the only corpus
+         * member that moved is StandingPreviewPose (9 degree carrying angle), the pass's own scope.
+*/
     private fun corpusClasses(): List<String> {
         var dir = java.io.File(System.getProperty("user.dir") ?: error("user.dir is not set"))
         var moduleRoot: java.io.File? = null
@@ -233,6 +235,6 @@ class PushUpRowGirdleArticulationTest {
          * its head-stillness invariant): the only production delta vs the previous pin, so only
          * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 8693184039551743478L
+        const val UNAFFECTED_CORPUS_DIGEST = 137647561462681266L
     }
 }

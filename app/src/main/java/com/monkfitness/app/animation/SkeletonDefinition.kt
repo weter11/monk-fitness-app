@@ -73,7 +73,10 @@ interface SkeletonDefinition {
          */
         val FEMALE: SkeletonDefinition = HumanSkeletonDefinition(
             shoulderWidth = 38.775f,
-            armAbductionDegrees = 41.1247f
+            armAbductionDegrees = 41.1247f,
+            // 68/56 units = 274.9/226.4 mm: a lowered arm puts the wrist at 0.934 m, at hip level.
+            upperArmLength = 68f,
+            forearmLength = 56f
         )
 
         /**
@@ -83,7 +86,10 @@ interface SkeletonDefinition {
          * stance travels with the preset.
          */
         val MALE_ATHLETIC: SkeletonDefinition = HumanSkeletonDefinition(
-            armAbductionDegrees = 41.1247f
+            armAbductionDegrees = 41.1247f,
+            // 72/60 units = 291.1/242.6 mm, the male athletic arm; the monk keeps the shared 80/66.
+            upperArmLength = 72f,
+            forearmLength = 60f
         )
     }
 }

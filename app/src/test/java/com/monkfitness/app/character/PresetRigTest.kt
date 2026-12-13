@@ -1,5 +1,6 @@
 package com.monkfitness.app.character
 
+import com.monkfitness.app.animation.Joint
 import com.monkfitness.app.animation.PoseContext
 import com.monkfitness.app.animation.PoseMetadata
 import com.monkfitness.app.animation.PivotType
@@ -17,6 +18,8 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.sqrt
 
 /**
  * Every preset is a reskin of `humanoid_v2`, never a second rig: each body carries the same 34 frozen
@@ -325,6 +328,95 @@ class PresetRigTest {
                     "$preset $left z=${l[2]} vs $right z=${r[2]} differ",
                     abs(l[2] - r[2]) < 0.002f
                 )
+            }
+        }
+    }
+
+    /**
+     * Retargeting must rotate bones, never stretch them: a length delta here is a runtime stretch,
+     * distinct from long bones authored into the asset or the bind definition.
+     */
+    @Test
+    fun standingPreviewRetargetingPreservesArmBoneLengths() {
+        fun dist(a: FloatArray, b: FloatArray): Float {
+            val dx = a[0] - b[0]; val dy = a[1] - b[1]; val dz = a[2] - b[2]
+            return sqrt(dx * dx + dy * dy + dz * dz)
+        }
+
+        for (preset in listOf(CharacterPreset.FEMALE_ATHLETIC, CharacterPreset.MALE_ATHLETIC)) {
+            val rig = rig(preset.bodyAssetPath)
+            val def = preset.bindDefinition
+            val units = X1Bind.unitsPerMetre(def)
+            val rest = rig.restWorldTranslations()
+            fun restPos(name: String): FloatArray = rest[rig.nodeByName(name)!!]
+
+            // Engine-space stand, snapshotted in metres before the producer reuses the builder.
+            val builder = StandingPreviewPose()
+            val authored = builder.build(
+                PoseContext(progress = 0f, side = Side.RIGHT, definition = def)
+            )
+            fun engine(joint: Joint): FloatArray {
+                val p = authored.getJoint(joint)
+                return floatArrayOf(p.x / units, p.y / units, p.z / units)
+            }
+            val hipY = engine(Joint.HIP_F)[1]
+            val midThighY = (engine(Joint.HIP_F)[1] + engine(Joint.KNEE_F)[1]) * 0.5f
+            val armJoints = listOf(
+                listOf(Joint.SHOULDER_A, Joint.ELBOW_A, Joint.HAND_A, Joint.WRIST_A, Joint.CLAVICLE_A),
+                listOf(Joint.SHOULDER_P, Joint.ELBOW_P, Joint.HAND_P, Joint.WRIST_P, Joint.CLAVICLE_P)
+            )
+            for ((index, joints) in armJoints.withIndex()) {
+                val label = if (index == 0) "L" else "R"
+                val s = engine(joints[0]); val e = engine(joints[1])
+                val h = engine(joints[2]); val w = engine(joints[3])
+                val toS = floatArrayOf(s[0] - e[0], s[1] - e[1], s[2] - e[2])
+                val toH = floatArrayOf(h[0] - e[0], h[1] - e[1], h[2] - e[2])
+                val ls = dist(s, e); val lh = dist(e, h)
+                val cosAngle = ((toS[0] * toH[0] + toS[1] * toH[1] + toS[2] * toH[2]) / (ls * lh))
+                    .coerceIn(-1f, 1f)
+                val flexion = 180f - Math.toDegrees(acos(cosAngle.toDouble())).toFloat()
+                println(
+                    "ARM-DIAG $preset $label engine upperArmMm=${ls * 1000f} forearmMm=${lh * 1000f} " +
+                        "shoulderY=${s[1]} clavicleY=${engine(joints[4])[1]} elbowFlexionDeg=$flexion " +
+                        "wristMinusHipMm=${(w[1] - hipY) * 1000f} wristMinusMidThighMm=${(w[1] - midThighY) * 1000f}"
+                )
+            }
+
+            val pipeline = SkeletonPipeline(def)
+            val metadata = PoseMetadata(
+                environment = EnvironmentDefinition(),
+                support = SupportDefinition(PivotType.FEET, emptySet())
+            )
+            val source = object : CharacterPoseSource {
+                override fun pose(): SkeletonPose = builder.build(
+                    PoseContext(progress = 0f, side = Side.RIGHT, definition = def)
+                )
+            }
+            val producer = CharacterFrameProducer(pipeline, metadata, source, def)
+            repeat(2) { producer.next() }
+            val stand = producer.standingFrame()
+            val solver = BiomechanicsSolver(
+                rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f
+            )
+            val retargeter = PoseRetargeter(
+                rig, MonkJointResolver.resolve(rig), BoneMap.basis, def, biomechanics = solver
+            )
+            retargeter.boneMatrices(stand, units)
+            fun retargeted(name: String): FloatArray = retargeter.worldPositions[rig.nodeByName(name)!!]
+            for (side in listOf("Left", "Right")) {
+                val upperRaw = dist(restPos("${side}Arm"), restPos("${side}ForeArm"))
+                val foreRaw = dist(restPos("${side}ForeArm"), restPos("${side}Hand"))
+                val upperRetargeted = dist(retargeted("${side}Arm"), retargeted("${side}ForeArm"))
+                val foreRetargeted = dist(retargeted("${side}ForeArm"), retargeted("${side}Hand"))
+                println(
+                    "ARM-DIAG $preset $side rawUpperMm=${upperRaw * 1000f} retargetedUpperMm=${upperRetargeted * 1000f} " +
+                        "deltaUpperMm=${(upperRetargeted - upperRaw) * 1000f} rawForearmMm=${foreRaw * 1000f} " +
+                        "retargetedForearmMm=${foreRetargeted * 1000f} deltaForearmMm=${(foreRetargeted - foreRaw) * 1000f} " +
+                        "retargetedShoulderY=${retargeted("${side}Arm")[1]} retargetedWristY=${retargeted("${side}Hand")[1]} " +
+                        "retargetedHipY=${retargeted("${side}UpLeg")[1]}"
+                )
+                assertEquals("$preset $side upper-arm length changed under retargeting", upperRaw, upperRetargeted, 0.0001f)
+                assertEquals("$preset $side forearm length changed under retargeting", foreRaw, foreRetargeted, 0.0001f)
             }
         }
     }
