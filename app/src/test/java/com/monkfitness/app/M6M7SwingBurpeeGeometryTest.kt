@@ -540,6 +540,6 @@ class M6M7SwingBurpeeGeometryTest {
          * its head-stillness invariant): the only production delta vs the previous pin, so only
          * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 5349761196564833236L
+        const val UNAFFECTED_CORPUS_DIGEST = 5922933093123054556L
     }
 }

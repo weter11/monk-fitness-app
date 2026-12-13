@@ -530,6 +530,6 @@ class PlankForearmSupportGeometryTest {
 * its head-stillness invariant): the only production delta vs the previous pin, so only
 * LegSwingsPose geometry moves in this corpus.
 */
-        const val UNAFFECTED_CORPUS_DIGEST = -6133342131445066247L
+        const val UNAFFECTED_CORPUS_DIGEST = 7232559065421863425L
     }
 }

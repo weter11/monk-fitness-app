@@ -10,6 +10,7 @@ import com.monkfitness.app.animation.SkeletonPipeline
 import com.monkfitness.app.animation.SkeletonPose
 import com.monkfitness.app.animation.SupportDefinition
 import com.monkfitness.app.poses.StandingPreviewPose
+import com.monkfitness.app.poses.AirSquatPose
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -417,6 +418,62 @@ class PresetRigTest {
                 )
                 assertEquals("$preset $side upper-arm length changed under retargeting", upperRaw, upperRetargeted, 0.0001f)
                 assertEquals("$preset $side forearm length changed under retargeting", foreRaw, foreRetargeted, 0.0001f)
+            }
+        }
+    }
+
+    /**
+     * The squat's counterbalance raise, retargeted: elbows and wrists must stay forward of the chest
+     * and on their own side of the sagittal midline at every phase. A sign/axis slip in the retarget
+     * (or a backwards shoulder pitch) puts the upper arms behind the back and the forearms through
+     * the ribcage in an X-cross on device, which this reads off the retargeted world positions:
+     * asset +z is forward, asset +x is the left side (BoneMap.basis).
+     */
+    @Test
+    fun squatArmRaiseKeepsWristsForwardAndUncrossed() {
+        for (preset in listOf(CharacterPreset.FEMALE_ATHLETIC, CharacterPreset.MALE_ATHLETIC)) {
+            val rig = rig(preset.bodyAssetPath)
+            val def = preset.bindDefinition
+            val units = X1Bind.unitsPerMetre(def)
+            for (progress in floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
+                val builder = AirSquatPose()
+                val pipeline = SkeletonPipeline(def)
+                val source = object : CharacterPoseSource {
+                    override fun pose(): SkeletonPose = builder.build(
+                        PoseContext(progress = progress, side = Side.RIGHT, definition = def)
+                    )
+                }
+                val producer = CharacterFrameProducer(pipeline, builder.metadata, source, def)
+                repeat(2) { producer.next() }
+                val frame = producer.next()
+                val solver = BiomechanicsSolver(
+                    rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f
+                )
+                val retargeter = PoseRetargeter(
+                    rig, MonkJointResolver.resolve(rig), BoneMap.basis, def, biomechanics = solver
+                )
+                retargeter.boneMatrices(frame, units)
+                fun p(name: String): FloatArray = retargeter.worldPositions[rig.nodeByName(name)!!]
+                val chest = p("Chest")
+                val lElbow = p("LeftForeArm"); val lWrist = p("LeftHand")
+                val rElbow = p("RightForeArm"); val rWrist = p("RightHand")
+                println(
+                    "SQUAT-DIAG $preset p=$progress chestZ=${chest[2]} " +
+                        "L elbow=(${lElbow[0]},${lElbow[1]},${lElbow[2]}) wrist=(${lWrist[0]},${lWrist[1]},${lWrist[2]}) " +
+                        "R elbow=(${rElbow[0]},${rElbow[1]},${rElbow[2]}) wrist=(${rWrist[0]},${rWrist[1]},${rWrist[2]})"
+                )
+                // Never behind the torso: at the hang (p=0) the wrist is beside the thigh at chest
+                // depth; once the raise starts it must be strictly forward of the chest plane.
+                val forwardFloor = if (progress == 0f) chest[2] - 0.005f else chest[2]
+                assertTrue("$preset p=$progress left wrist behind chest: L=${lWrist[2]} chest=${chest[2]}", lWrist[2] > forwardFloor)
+                assertTrue("$preset p=$progress right wrist behind chest: R=${rWrist[2]} chest=${chest[2]}", rWrist[2] > forwardFloor)
+                assertTrue("$preset p=$progress left elbow behind chest: L=${lElbow[2]} chest=${chest[2]}", lElbow[2] > forwardFloor)
+                assertTrue("$preset p=$progress right elbow behind chest: R=${rElbow[2]} chest=${chest[2]}", rElbow[2] > forwardFloor)
+                // Never across the midline: asset +x is the left side.
+                assertTrue("$preset p=$progress left wrist crossed midline x=${lWrist[0]}", lWrist[0] > 0f)
+                assertTrue("$preset p=$progress right wrist crossed midline x=${rWrist[0]}", rWrist[0] < 0f)
+                assertTrue("$preset p=$progress left elbow crossed midline x=${lElbow[0]}", lElbow[0] > 0f)
+                assertTrue("$preset p=$progress right elbow crossed midline x=${rElbow[0]}", rElbow[0] < 0f)
             }
         }
     }

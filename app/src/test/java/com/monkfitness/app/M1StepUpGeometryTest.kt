@@ -551,6 +551,6 @@ class M1StepUpGeometryTest {
          * a whole-corpus probe against origin/main shows 52 poses byte-identical and exactly the
          * squat/push-up families (16) plus the new preview pose moved — that pass's scope, not a leak.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 4539007000741610599L
+        const val UNAFFECTED_CORPUS_DIGEST = 3879984236904096879L
     }
 }

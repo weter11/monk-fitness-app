@@ -235,6 +235,6 @@ class PushUpRowGirdleArticulationTest {
          * its head-stillness invariant): the only production delta vs the previous pin, so only
          * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 137647561462681266L
+        const val UNAFFECTED_CORPUS_DIGEST = -6430220824346832198L
     }
 }

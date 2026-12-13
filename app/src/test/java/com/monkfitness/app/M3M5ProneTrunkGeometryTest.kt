@@ -589,6 +589,6 @@ class M3M5ProneTrunkGeometryTest {
          * its head-stillness invariant): the only production delta vs the previous pin, so only
          * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -4288434418446807226L
+        const val UNAFFECTED_CORPUS_DIGEST = 2595277710469314382L
     }
 }

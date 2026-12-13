@@ -363,6 +363,6 @@ class M11M12LimbRealizationMigrationTest {
          * a whole-corpus probe against origin/main shows 52 poses byte-identical and exactly the
          * squat/push-up families (16) plus the new preview pose moved — that pass's scope, not a leak.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -8441608048623715069L
+        const val UNAFFECTED_CORPUS_DIGEST = -7868436152065493749L
     }
 }

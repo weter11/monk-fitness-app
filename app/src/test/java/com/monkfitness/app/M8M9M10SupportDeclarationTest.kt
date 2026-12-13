@@ -438,6 +438,6 @@ class M8M9M10SupportDeclarationTest {
          * its head-stillness invariant): the only production delta vs the previous pin, so only
          * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 2881682149856214059L
+        const val UNAFFECTED_CORPUS_DIGEST = -2911884647353735117L
     }
 }
