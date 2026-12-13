@@ -15,7 +15,12 @@ class PoseRetargeter(
     private val boneByJoint: Map<Joint, Int>,
     private val basis: Quat,
     private val definition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT,
-    private val biomechanics: BiomechanicsSolver? = null
+    private val biomechanics: BiomechanicsSolver? = null,
+    /**
+     * Abduction of the arms in the asset's mesh bind, degrees from straight down. Defaults to the
+     * definition's bind abduction (no correction); an arms-down mesh states 0.
+     */
+    meshArmAbductionDegrees: Float = definition.armAbductionDegrees
 ) {
     /**
      * Secondary motion for the rig's spring chains, or null when it declares none. Installed by the
@@ -43,6 +48,62 @@ class PoseRetargeter(
     private val bindDirections: Map<Joint, FloatArray> = bindDirections()
     private val pelvisNode: Int? = boneByJoint[Joint.PELVIS]
     private val restPelvisY: Float = bindPose.getValue(Joint.PELVIS).y
+
+    // Skinning correction per skin joint, or null when mesh and node binds agree. A mesh that
+    // binds arms-down under A-pose nodes is the node bind rigidly rotated about the shoulder
+    // pivot, so each arm-chain bone's bind offset first rotates from the mesh stance onto the
+    // node stance and shifts by the distance between the two bind pivots; the walked rotation
+    // (tuned to the node bind) then aims it down the published segment.
+    private val bindCorrections: Array<FloatArray>? = armBindCorrections(meshArmAbductionDegrees)
+
+    private fun armBindCorrections(meshArmAbductionDegrees: Float): Array<FloatArray>? {
+        val deltaDegrees = definition.armAbductionDegrees - meshArmAbductionDegrees
+        if (abs(deltaDegrees) < 1e-4f) return null
+        val corrected = Array(rig.jointNodes.size) { Mat4.identity() }
+        val skinIndexByNode = HashMap<Int, Int>()
+        rig.jointNodes.forEachIndexed { skinIndex, node -> skinIndexByNode[node] = skinIndex }
+        val unitScale = floatArrayOf(1f, 1f, 1f)
+        val origin = FloatArray(3)
+        for ((side, sign) in listOf(Joint.SHOULDER_A to 1f, Joint.SHOULDER_P to -1f)) {
+            val root = boneByJoint[side] ?: continue
+            val rootPos = restWorldPositions[root]
+            val quat = Quat.fromAxisAngle(
+                0f, 0f, sign,
+                Math.toRadians(deltaDegrees.toDouble()).toFloat()
+            )
+            val inverseQuat = quat.conjugate()
+            val stack = ArrayDeque(listOf(root))
+            while (stack.isNotEmpty()) {
+                val node = stack.removeLast()
+                skinIndexByNode[node]?.let { skinIndex ->
+                    val offset = floatArrayOf(
+                        restWorldPositions[node][0] - rootPos[0],
+                        restWorldPositions[node][1] - rootPos[1],
+                        restWorldPositions[node][2] - rootPos[2]
+                    )
+                    // The same pivot in the mesh bind: the node offset rotated back about the
+                    // shoulder, so the correction carries a vertex from mesh offset to the
+                    // offset the walked rotation expects.
+                    val meshOffset = rotate(inverseQuat, offset)
+                    val pivotShift = rotate(
+                        quat,
+                        floatArrayOf(
+                            offset[0] - meshOffset[0],
+                            offset[1] - meshOffset[1],
+                            offset[2] - meshOffset[2]
+                        )
+                    )
+                    val correction = Mat4.compose(origin, quat, unitScale)
+                    correction[12] = pivotShift[0]
+                    correction[13] = pivotShift[1]
+                    correction[14] = pivotShift[2]
+                    corrected[skinIndex] = correction
+                }
+                rig.nodes[node].children.forEach { stack.addLast(it) }
+            }
+        }
+        return corrected
+    }
 
     // Reused across frames: the render path calls this once per frame and never re-enters it.
     /** Per-node world rotation of the frame last walked, `[x, y, z, w]` per node. */
@@ -89,7 +150,11 @@ class PoseRetargeter(
         for (k in 0 until jointCount) {
             val node = rig.jointNodes[k]
             val jointWorld = Mat4.compose(worldPositions[node], worldRotations, node * 4, unitScale)
-            val skinned = Mat4.multiply(jointWorld, rig.inverseBinds[k])
+            // The correction sits between the walked world and the inverse bind, so it rotates
+            // only the bind offset: joint positions above already follow the published segment.
+            val corrected = if (bindCorrections == null) jointWorld
+                else Mat4.multiply(jointWorld, bindCorrections[k])
+            val skinned = Mat4.multiply(corrected, rig.inverseBinds[k])
             val bone = Mat4.multiply(inverseMesh, skinned)
             bone.copyInto(result, k * 16)
         }

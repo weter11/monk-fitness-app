@@ -1048,7 +1048,8 @@ class CharacterSession(
                 )
                 this@RigBody.biomechanics = biomechanics
                 val mapper = PoseRetargeter(
-                    rig, boneByJoint, BoneMap.basis, preset.bindDefinition, biomechanics
+                    rig, boneByJoint, BoneMap.basis, preset.bindDefinition, biomechanics,
+                    meshArmAbductionDegrees = preset.meshArmAbductionDegrees
                 )
                 retargeter = mapper
                 applySecondary(this@RigBody, preset)

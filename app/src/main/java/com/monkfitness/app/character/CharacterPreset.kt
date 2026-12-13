@@ -45,7 +45,12 @@ enum class CharacterPreset(
      * The bind stance this preset's rig was authored in. Poses stay on the engine's shared
      * definition; only a body whose mesh moved a pivot states its own.
      */
-    val bindDefinition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
+    val bindDefinition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT,
+    /**
+     * Abduction of the arms in this preset's mesh bind, degrees from straight down: the monk's mesh
+     * binds in its nodes' 41.1247° A-pose, the athletic meshes bind arms-down under A-pose nodes.
+     */
+    val meshArmAbductionDegrees: Float = 41.1247f
 ) {
     MALE_ATHLETIC(
         id = "male_athletic",
@@ -56,7 +61,9 @@ enum class CharacterPreset(
         appearanceAssetPath = "characters/appearance_athletic.glb",
         // Binds in the 41.1247° A-pose like the female asset and the monk; the preset's bind
         // definition must state it so poses authored from it rest at the mesh's own stance.
-        bindDefinition = SkeletonDefinition.MALE_ATHLETIC
+        bindDefinition = SkeletonDefinition.MALE_ATHLETIC,
+        // The mesh binds arms-down under A-pose nodes (see meshArmAbductionDegrees).
+        meshArmAbductionDegrees = 0f
     ),
     FEMALE_ATHLETIC(
         id = "female_athletic",
@@ -67,7 +74,8 @@ enum class CharacterPreset(
         appearanceAssetPath = "characters/appearance_female_athletic.glb",
         // Her humeral heads sit 21 mm inboard of the male's, so the bind and every muscle path have to
         // be solved on her own frame rather than on the shared adult one.
-        bindDefinition = SkeletonDefinition.FEMALE
+        bindDefinition = SkeletonDefinition.FEMALE,
+        meshArmAbductionDegrees = 0f
     ),
 
     /**
@@ -87,7 +95,8 @@ enum class CharacterPreset(
         clothBones = 10,
         groundAnchored = true,
         ownLook = true,
-        bindDefinition = SkeletonDefinition.MONK
+        bindDefinition = SkeletonDefinition.MONK,
+        meshArmAbductionDegrees = 41.1247f
     );
 
     /** Every joint the asset carries: the 52 the pose drives, then the cloth and floor roots. */

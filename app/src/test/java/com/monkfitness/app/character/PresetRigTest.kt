@@ -478,6 +478,203 @@ class PresetRigTest {
         }
     }
 
+    /**
+     * The squat counterbalance swing, measured on the skin rather than the joints: a preset whose
+     * mesh bind disagrees with its node bind passes every joint-position check while the drawn arm
+     * twists off the published segment, so the centroids here are LBS-skinned mesh vertices
+     * weighted to the forearm and hand. Reach, height and lateral clearance are normalized by the
+     * preset's own arm length and read against the monk's at the same phase.
+     */
+    @Test
+    fun squatArmSwingMatchesMonkInSkinnedMesh() {
+        data class Reading(val reach: Float, val height: Float, val elbowReach: Float, val lateral: Float)
+
+        fun dist(a: FloatArray, b: FloatArray): Float {
+            val dx = a[0] - b[0]; val dy = a[1] - b[1]; val dz = a[2] - b[2]
+            return sqrt(dx * dx + dy * dy + dz * dz)
+        }
+
+        val readings = HashMap<Pair<CharacterPreset, Float>, Reading>()
+        for (preset in CharacterPreset.entries) {
+            val rig = rig(preset.bodyAssetPath)
+            val def = preset.bindDefinition
+            val units = X1Bind.unitsPerMetre(def)
+            val rest = rig.restWorldTranslations()
+            fun restPos(name: String): FloatArray = rest[rig.nodeByName(name)!!]
+            val armLen = listOf("Left", "Right").map { side ->
+                dist(restPos("${side}Arm"), restPos("${side}ForeArm")) +
+                    dist(restPos("${side}ForeArm"), restPos("${side}Hand"))
+            }
+            for (progress in floatArrayOf(0f, 0.5f, 1f)) {
+                val builder = AirSquatPose()
+                val pipeline = SkeletonPipeline(def)
+                val source = object : CharacterPoseSource {
+                    override fun pose(): SkeletonPose = builder.build(
+                        PoseContext(progress = progress, side = Side.RIGHT, definition = def)
+                    )
+                }
+                val producer = CharacterFrameProducer(pipeline, builder.metadata, source, def)
+                repeat(2) { producer.next() }
+                val frame = producer.next()
+                val solver = BiomechanicsSolver(
+                    rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f
+                )
+                val retargeter = PoseRetargeter(
+                    rig, MonkJointResolver.resolve(rig), BoneMap.basis, def, biomechanics = solver,
+                    meshArmAbductionDegrees = preset.meshArmAbductionDegrees
+                )
+                val palette = retargeter.boneMatrices(frame, units)
+                val centroids = skinnedCentroids(preset.bodyAssetPath, rig, palette)
+                val sides = listOf("Left" to 0, "Right" to 1)
+                var reach = 0f; var height = 0f; var elbowReach = 0f; var lateral = 0f
+                for ((side, i) in sides) {
+                    val len = armLen[i]
+                    val shoulder = retargeter.worldPositions[rig.nodeByName("${side}Arm")!!]
+                    val elbow = centroids.getValue("${side}ForeArm")
+                    val hand = centroids.getValue("${side}Hand")
+                    val outward = if (side == "Left") 1f else -1f
+                    reach += (hand[2] - shoulder[2]) / len
+                    height += (hand[1] - shoulder[1]) / len
+                    elbowReach += (elbow[2] - shoulder[2]) / len
+                    lateral += outward * (hand[0] - shoulder[0]) / len
+                }
+                val reading = Reading(reach / 2f, height / 2f, elbowReach / 2f, lateral / 2f)
+                readings[preset to progress] = reading
+                println(
+                    "PARITY-DIAG ${preset.id} p=$progress reach=${reading.reach} height=${reading.height} " +
+                        "elbowReach=${reading.elbowReach} lateral=${reading.lateral}"
+                )
+            }
+        }
+        for (progress in floatArrayOf(0f, 0.5f, 1f)) {
+            val monk = readings.getValue(CharacterPreset.MONK to progress)
+            for (preset in listOf(CharacterPreset.FEMALE_ATHLETIC, CharacterPreset.MALE_ATHLETIC)) {
+                val r = readings.getValue(preset to progress)
+                assertTrue(
+                    "${preset.id} p=$progress skinned reach ${r.reach} vs monk ${monk.reach}",
+                    abs(r.reach - monk.reach) <= 0.06f
+                )
+                assertTrue(
+                    "${preset.id} p=$progress skinned height ${r.height} vs monk ${monk.height}",
+                    abs(r.height - monk.height) <= 0.06f
+                )
+                assertTrue(
+                    "${preset.id} p=$progress skinned elbow reach ${r.elbowReach} vs monk ${monk.elbowReach}",
+                    abs(r.elbowReach - monk.elbowReach) <= 0.06f
+                )
+                assertTrue(
+                    "${preset.id} p=$progress skinned lateral ${r.lateral} vs monk ${monk.lateral}",
+                    abs(r.lateral - monk.lateral) <= 0.06f
+                )
+            }
+        }
+    }
+
+    /** LBS-skinned vertex centroids per dominant bone, in rig joint order. */
+    private fun skinnedCentroids(path: String, rig: GltfRig, palette: FloatArray): Map<String, FloatArray> {
+        val buffer = ByteBuffer.wrap(bytes(path)).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.int; buffer.int; buffer.int
+        var root: JSONObject? = null
+        var bin = ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN)
+        while (buffer.remaining() >= 8) {
+            val length = buffer.int
+            val type = buffer.int
+            val chunk = ByteArray(length)
+            buffer.get(chunk)
+            when (type) {
+                0x4E4F534A -> root = JSONObject(String(chunk, Charsets.UTF_8))
+                0x004E4942 -> bin = ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN)
+            }
+        }
+        val json = requireNotNull(root) { "no JSON chunk in $path" }
+        val names = rig.jointNodes.map { rig.nodes[it].name }
+        val sums = HashMap<String, FloatArray>()
+        val counts = HashMap<String, Int>()
+
+        fun accessor(index: Int): List<FloatArray> {
+            val a = json.getJSONArray("accessors").getJSONObject(index)
+            val view = json.getJSONArray("bufferViews").getJSONObject(a.getInt("bufferView"))
+            val start = view.optInt("byteOffset", 0) + a.optInt("byteOffset", 0)
+            val components = when (a.getString("type")) {
+                "VEC3" -> 3
+                "VEC4" -> 4
+                else -> 1
+            }
+            val elemSize = when (a.getInt("componentType")) {
+                5126 -> 4
+                5123 -> 2
+                else -> 1
+            }
+            val stride = view.optInt("byteStride", components * elemSize)
+            return (0 until a.getInt("count")).map { v ->
+                val at = start + v * stride
+                FloatArray(components) { c ->
+                    val normalized = a.optBoolean("normalized", false)
+                    when (a.getInt("componentType")) {
+                        5126 -> bin.getFloat(at + c * 4)
+                        5123 -> {
+                            val v = (bin.getShort(at + c * 2).toInt() and 0xFFFF).toFloat()
+                            if (normalized) v / 65535f else v
+                        }
+                        else -> {
+                            val v = (bin.get(at + c).toInt() and 0xFF).toFloat()
+                            if (normalized) v / 255f else v
+                        }
+                    }
+                }
+            }
+        }
+
+        fun transform(joint: Int, p: FloatArray): FloatArray {
+            val o = joint * 16
+            return floatArrayOf(
+                palette[o] * p[0] + palette[o + 4] * p[1] + palette[o + 8] * p[2] + palette[o + 12],
+                palette[o + 1] * p[0] + palette[o + 5] * p[1] + palette[o + 9] * p[2] + palette[o + 13],
+                palette[o + 2] * p[0] + palette[o + 6] * p[1] + palette[o + 10] * p[2] + palette[o + 14]
+            )
+        }
+
+        val meshes = json.getJSONArray("meshes")
+        for (m in 0 until meshes.length()) {
+            val prims = meshes.getJSONObject(m).getJSONArray("primitives")
+            for (pr in 0 until prims.length()) {
+                val prim = prims.getJSONObject(pr)
+                val attrs = prim.getJSONObject("attributes")
+                if (!attrs.has("JOINTS_0")) continue
+                val pos = accessor(attrs.getInt("POSITION"))
+                val joints0 = accessor(attrs.getInt("JOINTS_0"))
+                val weights0 = accessor(attrs.getInt("WEIGHTS_0"))
+                val joints1 = if (attrs.has("JOINTS_1")) accessor(attrs.getInt("JOINTS_1")) else null
+                val weights1 = if (attrs.has("WEIGHTS_1")) accessor(attrs.getInt("WEIGHTS_1")) else null
+                for (v in pos.indices) {
+                    val skinned = floatArrayOf(0f, 0f, 0f)
+                    var bestJoint = -1; var bestWeight = 0f
+                    for (set in 0 until if (joints1 == null) 1 else 2) {
+                        val js = if (set == 0) joints0[v] else joints1!![v]
+                        val ws = if (set == 0) weights0[v] else weights1!![v]
+                        for (k in 0 until 4) {
+                            if (ws[k] <= 0f) continue
+                            val joint = js[k].toInt()
+                            val t = transform(joint, pos[v])
+                            skinned[0] += ws[k] * t[0]; skinned[1] += ws[k] * t[1]; skinned[2] += ws[k] * t[2]
+                            if (ws[k] > bestWeight) { bestWeight = ws[k]; bestJoint = joint }
+                        }
+                    }
+                    if (bestJoint >= 0 && bestWeight > 0.5f) {
+                        val name = names[bestJoint]
+                        val sum = sums.getOrPut(name) { FloatArray(3) }
+                        sum[0] += skinned[0]; sum[1] += skinned[1]; sum[2] += skinned[2]
+                        counts[name] = (counts[name] ?: 0) + 1
+                    }
+                }
+            }
+        }
+        return sums.mapValues { (name, sum) ->
+            val n = counts.getValue(name).toFloat()
+            floatArrayOf(sum[0] / n, sum[1] / n, sum[2] / n)
+        }
+    }
+
     private fun targetName(slot: Int): String = when (slot) {
         Morphology.SHOULDER_WIDTH -> "ShoulderWidth"
         Morphology.CHEST_VOLUME -> "ChestVolume"
