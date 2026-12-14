@@ -70,6 +70,11 @@ class StandingPreviewPose : PoseBuilder {
         val abduction = toRadians(def.armAbductionDegrees.toDouble())
         val cosA = cos(abduction).toFloat()
         val sinA = sin(abduction).toFloat()
+        // Physiological carrying angle: the forearm leaves the upper-arm line 9 degrees forward,
+        // the elbow's rest angle, symmetric on both sides so the stand stays plumb.
+        val flexion = toRadians(9.0)
+        val cosF = cos(flexion).toFloat()
+        val sinF = sin(flexion).toFloat()
         for (left in listOf(true, false)) {
             val lateral = if (left) -1f else 1f
             val clavicle = if (left) n.clavicleA else n.clavicleP
@@ -84,13 +89,17 @@ class StandingPreviewPose : PoseBuilder {
             scapula.localPosition.set(0f, 0f, 0f)
             shoulder.localPosition.set(0f, 0f, lateral * def.shoulderWidth)
             elbow.localPosition.set(0f, -def.upperArmLength * cosA, lateral * def.upperArmLength * sinA)
-            hand.localPosition.set(0f, -def.forearmLength * cosA, lateral * def.forearmLength * sinA)
-            palm.localPosition.set(0f, -def.hand.palmLength * 0.5f * cosA,
-                lateral * def.hand.palmLength * 0.5f * sinA)
-            knuckles.localPosition.set(0f, -def.hand.palmLength * 0.5f * cosA,
-                lateral * def.hand.palmLength * 0.5f * sinA)
-            fingertips.localPosition.set(0f, -def.hand.fingerLength * cosA,
-                lateral * def.hand.fingerLength * sinA)
+            // Forearm direction: the abduction line rotated forward (+X) by the carrying angle.
+            val fx = sinF
+            val fy = -cosA * cosF
+            val fz = lateral * sinA * cosF
+            hand.localPosition.set(fx * def.forearmLength, fy * def.forearmLength, fz * def.forearmLength)
+            palm.localPosition.set(fx * def.hand.palmLength * 0.5f, fy * def.hand.palmLength * 0.5f,
+                fz * def.hand.palmLength * 0.5f)
+            knuckles.localPosition.set(fx * def.hand.palmLength * 0.5f, fy * def.hand.palmLength * 0.5f,
+                fz * def.hand.palmLength * 0.5f)
+            fingertips.localPosition.set(fx * def.hand.fingerLength, fy * def.hand.fingerLength,
+                fz * def.hand.fingerLength)
         }
 
         n.roots.forEach { it.updateWorldTransforms(Vector3(0f, 0f, 0f), com.monkfitness.app.animation.JointRotation()) }

@@ -191,16 +191,20 @@ class ExerciseCameraFramer3D(
         // Vertical headroom above the envelope's own top. This is the only place the margin is
         // asymmetric: the bottom keeps its measured clearance, and the camera simply moves back far
         // enough that the crown never meets the card's top border at peak posture.
-        if (settings.headroomMetres > 0f) {
-            needed = max(needed, (maxU + settings.headroomMetres - midU) / tanV)
+        // The side preset gets more: shot in pure profile the figure foreshortens by nothing, so its
+        // projected height is the full envelope and the crown sits closer to the top border than in
+        // the 3/4 default view at the same distance.
+        val headroom = settings.headroomMetres +
+            if (camera == CameraPreset.SIDE) SIDE_HEADROOM_EXTRA_METRES else 0f
+        if (headroom > 0f) {
+            needed = max(needed, (maxU + headroom - midU) / tanV)
         }
 
         val distance = max(needed * settings.paddingFactor, settings.minimumDistanceMetres)
         // The headroom is also an aim offset: pulling back alone barely moves the top when the
         // horizontal fit is the limiting axis, while lifting the aim point moves the figure down in
         // the frame. The bottom margin is measured in the same units, so it absorbs the shift.
-        val targetU = minU + (maxU - minU) * settings.verticalTargetFraction +
-            settings.headroomMetres
+        val targetU = minU + (maxU - minU) * settings.verticalTargetFraction + headroom
         val targetX = right.x * midR + up.x * targetU + towards.x * midD
         val targetY = right.y * midR + up.y * targetU + towards.y * midD
         val targetZ = right.z * midR + up.z * targetU + towards.z * midD
@@ -275,6 +279,14 @@ class ExerciseCameraFramer3D(
     private companion object {
         val ONE_SIDE = listOf(Side.RIGHT)
         val BOTH_SIDES = listOf(Side.RIGHT, Side.LEFT)
+
+        /**
+         * Extra top margin for the side (+90° yaw) preset, on top of [Settings.headroomMetres]. In
+         * pure profile the standing figure projects its full height, so at the distance the fit
+         * solves for the default 3/4 view the crown meets the card's top border; the extra margin
+         * drops the whole figure in frame without moving any other preset's framing.
+         */
+        const val SIDE_HEADROOM_EXTRA_METRES = 0.10f
 
         /**
          * Frames played and discarded before measuring, so the sweep starts from a settled builder.

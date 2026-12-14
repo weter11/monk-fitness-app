@@ -13,8 +13,8 @@ class SquatPose : BaseSquatPose() {
     override val standingAbductionDegrees = BaseSquatPose.STANDING_ABDUCTION_DEGREES
     override val legPoleF = Vector3(1f, 0f, -0.08f)
     override val legPoleB = Vector3(1f, 0f, 0.08f)
-    override val armPoleA = Vector3(-1f, -0.2f, -0.15f)
-    override val armPoleP = Vector3(-1f, -0.2f, 0.15f)
+    override val armPoleA = Vector3(0f, -1f, -0.15f)
+    override val armPoleP = Vector3(0f, -1f, 0.15f)
 
     /** The feet keep their stance line instead of yawing with the abducted shank. */
     override fun articulateExtras(def: SkeletonDefinition, progress: Float, leanAngle: Float, footLift: Float) {

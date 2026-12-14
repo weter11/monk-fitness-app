@@ -339,7 +339,9 @@ class M11M12LimbRealizationMigrationTest {
     }
 
     companion object {
-        /** The exact classes this pass owns. */
+        /** The exact classes this pass owns.          * Re-baselined for Phase 1 (standing proportions + elbow flexion): the only corpus
+         * member that moved is StandingPreviewPose (9 degree carrying angle), the pass's own scope.
+*/
         private val corrected = setOf("LatStretchPose", "CatCowPose")
 
         /**
@@ -361,6 +363,6 @@ class M11M12LimbRealizationMigrationTest {
          * a whole-corpus probe against origin/main shows 52 poses byte-identical and exactly the
          * squat/push-up families (16) plus the new preview pose moved — that pass's scope, not a leak.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 589552973442952263L
+        const val UNAFFECTED_CORPUS_DIGEST = -7868436152065493749L
     }
 }

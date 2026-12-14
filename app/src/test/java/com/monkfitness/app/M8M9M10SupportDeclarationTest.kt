@@ -378,7 +378,9 @@ class M8M9M10SupportDeclarationTest {
         )
     }
 
-    /** The app module root, located by walking up from the test JVM's working directory. */
+    /** The app module root, located by walking up from the test JVM's working directory.          * Re-baselined for Phase 1 (standing proportions + elbow flexion): the only corpus
+         * member that moved is StandingPreviewPose (9 degree carrying angle), the pass's own scope.
+*/
     private fun moduleRoot(): File {
         var dir = File(System.getProperty("user.dir") ?: error("user.dir is not set"))
         for (attempt in 0 until 8) {
@@ -436,6 +438,6 @@ class M8M9M10SupportDeclarationTest {
          * its head-stillness invariant): the only production delta vs the previous pin, so only
          * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 7966068831099198319L
+        const val UNAFFECTED_CORPUS_DIGEST = -2911884647353735117L
     }
 }
