@@ -862,6 +862,162 @@ class PresetRigTest {
         assertTrue("skin poked through garment: ${failures.joinToString("; ")}", failures.isEmpty())
     }
 
+    /**
+     * Decimated sawtooth rims fail bounded turn/edge-length checks; the centre-crotch bridge box is
+     * excluded because the documented bridge is intentionally tight.
+     */
+    @Test
+    fun femaleCompressionGarmentHemsAreNotSawtooth() {
+        val garment = readSkinnedPrim(
+            CharacterPreset.FEMALE_ATHLETIC.appearanceAssetPath, "Apparel_CompressionSet"
+        )
+        val pos = garment.positions
+        fun vx(v: Int) = pos[v * 3]
+        fun vy(v: Int) = pos[v * 3 + 1]
+        fun vz(v: Int) = pos[v * 3 + 2]
+
+        val edgeCount = HashMap<Long, Int>()
+        var fi = 0
+        while (fi < garment.faces.size) {
+            for (e in 0 until 3) {
+                val a = garment.faces[fi + e]
+                val b = garment.faces[fi + (e + 1) % 3]
+                val lo = minOf(a, b)
+                val hi = maxOf(a, b)
+                val key = lo.toLong() shl 32 or hi.toLong()
+                edgeCount[key] = (edgeCount[key] ?: 0) + 1
+            }
+            fi += 3
+        }
+        val boundaryVerts = HashMap<Int, Int>()
+        val boundaryEdges = ArrayList<Pair<Int, Int>>()
+        for ((key, count) in edgeCount) {
+            if (count != 1) continue
+            val a = (key shr 32).toInt()
+            val b = key.toInt()
+            boundaryEdges += a to b
+            boundaryVerts.getOrPut(a) { boundaryVerts.size }
+            boundaryVerts.getOrPut(b) { boundaryVerts.size }
+        }
+        val bIds = boundaryVerts.keys.toIntArray()
+        val parent = IntArray(bIds.size) { it }
+        fun find(x: Int): Int {
+            var r = x
+            while (parent[r] != r) r = parent[r]
+            var c = x
+            while (parent[c] != c) {
+                val n = parent[c]
+                parent[c] = r
+                c = n
+            }
+            return r
+        }
+        val tol2 = 0.0005f * 0.0005f
+        for (i in bIds.indices) {
+            val vi = bIds[i]
+            for (j in i + 1 until bIds.size) {
+                val vj = bIds[j]
+                val dx = vx(vi) - vx(vj)
+                val dy = vy(vi) - vy(vj)
+                val dz = vz(vi) - vz(vj)
+                if (dx * dx + dy * dy + dz * dz < tol2) {
+                    val ra = find(i)
+                    val rb = find(j)
+                    if (ra != rb) parent[ra] = rb
+                }
+            }
+        }
+        val rootToCanon = HashMap<Int, Int>()
+        val canonOfRaw = IntArray(pos.size / 3) { -1 }
+        for (i in bIds.indices) {
+            val c = rootToCanon.getOrPut(find(i)) { rootToCanon.size }
+            canonOfRaw[bIds[i]] = c
+        }
+        val nCanon = rootToCanon.size
+        val cx = FloatArray(nCanon)
+        val cy = FloatArray(nCanon)
+        val cz = FloatArray(nCanon)
+        val cnt = IntArray(nCanon)
+        for (i in bIds.indices) {
+            val c = canonOfRaw[bIds[i]]
+            val v = bIds[i]
+            cx[c] += vx(v)
+            cy[c] += vy(v)
+            cz[c] += vz(v)
+            cnt[c]++
+        }
+        for (c in 0 until nCanon) {
+            cx[c] /= cnt[c]
+            cy[c] /= cnt[c]
+            cz[c] /= cnt[c]
+        }
+
+        val canonEdgeCount = HashMap<Long, Int>()
+        for ((a, b) in boundaryEdges) {
+            val ca = canonOfRaw[a]
+            val cb = canonOfRaw[b]
+            if (ca == cb) continue
+            val lo = minOf(ca, cb)
+            val hi = maxOf(ca, cb)
+            val key = lo.toLong() shl 32 or hi.toLong()
+            canonEdgeCount[key] = (canonEdgeCount[key] ?: 0) + 1
+        }
+        val adj = HashMap<Int, ArrayList<Int>>()
+        val hemEdges = ArrayList<Pair<Int, Int>>()
+        for ((key, count) in canonEdgeCount) {
+            if (count != 1) continue
+            val a = (key shr 32).toInt()
+            val b = key.toInt()
+            hemEdges += a to b
+            adj.getOrPut(a) { ArrayList() } += b
+            adj.getOrPut(b) { ArrayList() } += a
+        }
+        fun inCrotch(c: Int): Boolean =
+            abs(cx[c]) <= 0.02f && cy[c] in 0.83f..0.87f && cz[c] in -0.035f..-0.010f
+
+        var maxEdge = 0f
+        var hemEdgeCount = 0
+        for ((a, b) in hemEdges) {
+            if (inCrotch(a) || inCrotch(b)) continue
+            val dx = cx[a] - cx[b]
+            val dy = cy[a] - cy[b]
+            val dz = cz[a] - cz[b]
+            val len = sqrt(dx * dx + dy * dy + dz * dz)
+            if (len > maxEdge) maxEdge = len
+            hemEdgeCount++
+        }
+        val turns = ArrayList<Float>()
+        for (v in adj.keys) {
+            if (inCrotch(v)) continue
+            val nb = adj[v]!!.filter { !inCrotch(it) }
+            if (nb.size != 2) continue
+            val a = nb[0]
+            val b = nb[1]
+            val ax = cx[v] - cx[a]
+            val ay = cy[v] - cy[a]
+            val az = cz[v] - cz[a]
+            val bx = cx[b] - cx[v]
+            val by = cy[b] - cy[v]
+            val bz = cz[b] - cz[v]
+            val la = sqrt(ax * ax + ay * ay + az * az)
+            val lb = sqrt(bx * bx + by * by + bz * bz)
+            if (la < 1e-6f || lb < 1e-6f) continue
+            val c = ((ax * bx + ay * by + az * bz) / (la * lb)).coerceIn(-1f, 1f)
+            turns += Math.toDegrees(acos(c).toDouble()).toFloat()
+        }
+        turns.sort()
+        assertTrue("female hem turns missing: ${turns.size} < 250", turns.size >= 250)
+        fun pct(p: Int) = turns[(turns.size - 1) * p / 100]
+        val p90 = pct(90)
+        val p95 = pct(95)
+        val sharp = turns.count { it > 90f }.toFloat() / turns.size
+        assertTrue("hem p90 turn ${p90}deg > 75", p90 <= 75f)
+        assertTrue("hem p95 turn ${p95}deg > 100", p95 <= 100f)
+        assertTrue("hem sharp-turn fraction $sharp > 8%", sharp <= 0.08f)
+        assertTrue("hem edge max ${maxEdge * 1000f}mm > 60mm", maxEdge <= 0.060f)
+        assertTrue("hem edges too few: $hemEdgeCount", hemEdgeCount >= 250)
+    }
+
     private class SkinnedPrim(
         val positions: FloatArray, val normals: FloatArray,
         val joints: FloatArray, val weights: FloatArray, val faces: IntArray
