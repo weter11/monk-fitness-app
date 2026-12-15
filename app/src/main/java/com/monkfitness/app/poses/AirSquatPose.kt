@@ -60,6 +60,7 @@ class AirSquatPose : BaseSquatPose() {
         camera = CameraDefinition(defaultYaw = 1.19f, defaultPitch = 0f, defaultZoom = 1.2f),
         durationSeconds = 2.5f, loopMode = LoopMode.LOOP,
         motionCurve = MotionCurve.EASE_IN_OUT,
+        exerciseFamily = "squats",
         environment = EnvironmentDefinition(ground = GroundDefinition(visible = true, level = 0f)),
         support = SupportDefinition(
             pivot = PivotType.FEET,

@@ -161,7 +161,7 @@ class MonkCharacterTest {
         // Every morph target is declared, with no delta: a target count that differed between the two
         // primitives makes gltfio refuse the mesh, and a non-zero delta would lift the floor with the body.
         val targets = primitive.getJSONArray("targets")
-        assertEquals("the floor declares the body's own morph count", 5, targets.length())
+        assertEquals("the floor declares the body's own morph count", Morphology.TARGETS, targets.length())
         for (index in 0 until targets.length()) {
             val delta = doc.floats(targets.getJSONObject(index).getInt("POSITION"))
             assertTrue("morph $index leaves the floor alone", delta.all { it == 0f })

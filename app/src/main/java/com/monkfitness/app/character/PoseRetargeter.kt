@@ -261,18 +261,41 @@ class PoseRetargeter(
                     armLocal[2] * bindArmLocal[sideIndex][2]
             ).coerceIn(-1f, 1f)
             val elevationDegrees = acos(cosine) * (180.0 / PI).toFloat()
+            // Humeral abduction from straight down in the torso frame separates the two halves of
+            // the coupling: below 25° the arm is hanging and the clavicle depresses; above the
+            // A-pose shelf only real elevation feeds the existing 2:1 lift.
+            val humeralAbductionDegrees =
+                acos((-armLocal[1]).coerceIn(-1f, 1f)) * (180.0 / PI).toFloat()
+            // Only a rig bound on an A-pose shelf can depress below it; the shared default
+            // adult definition binds arms at 0° and must stay a pure rigid transport.
+            val hasShelf = definition.armAbductionDegrees > 25f
+            val depressionT = (
+                (TwistBoneDefinition.SCAPULOHUMERAL_DEPRESSION_START_DEGREES - humeralAbductionDegrees) /
+                    (TwistBoneDefinition.SCAPULOHUMERAL_DEPRESSION_START_DEGREES -
+                        TwistBoneDefinition.SCAPULOHUMERAL_DEPRESSION_FULL_DEGREES)
+                ).coerceIn(0f, 1f)
+            val depression = if (hasShelf && humeralAbductionDegrees <
+                TwistBoneDefinition.SCAPULOHUMERAL_DEPRESSION_START_DEGREES
+            ) {
+                TwistBoneDefinition.MAX_DEPRESSION_DEGREES *
+                    depressionT * depressionT * (3f - 2f * depressionT)
+            } else 0f
+            val aboveShelf = humeralAbductionDegrees > definition.armAbductionDegrees + 1f
             val excess = elevationDegrees - TwistBoneDefinition.SCAPULOHUMERAL_START_DEGREES
-            if (excess <= 0f) continue
-            val rampT = (excess / TwistBoneDefinition.SCAPULOHUMERAL_RAMP_DEGREES).coerceIn(0f, 1f)
-            val ramp = rampT * rampT * (3f - 2f * rampT)
-            val liftDegrees = excess * TwistBoneDefinition.SCAPULOHUMERAL_ADDITIONAL_SHARE * ramp
+            val liftDegrees = if (aboveShelf && excess > 0f) {
+                val rampT = (excess / TwistBoneDefinition.SCAPULOHUMERAL_RAMP_DEGREES).coerceIn(0f, 1f)
+                val ramp = rampT * rampT * (3f - 2f * rampT)
+                excess * TwistBoneDefinition.SCAPULOHUMERAL_ADDITIONAL_SHARE * ramp
+            } else 0f
+            if (liftDegrees <= 0f && depression <= 0f) continue
             val forwardness = max(0f, armLocal[2])
-            val protractionDegrees = min(
+            val protractionDegrees = if (liftDegrees > 0f) min(
                 TwistBoneDefinition.MAX_PROTRACTION_DEGREES,
                 liftDegrees * TwistBoneDefinition.PROTRACTION_SHARE * forwardness
-            )
+            ) else 0f
+            val signedElevation = liftDegrees - depression
             val sign = if (sideIndex == 0) 1f else -1f
-            val elevation = Quat.fromAxisAngle(0f, 0f, 1f, sign * liftDegrees * toRad)
+            val elevation = Quat.fromAxisAngle(0f, 0f, 1f, sign * signedElevation * toRad)
             val protraction = Quat.fromAxisAngle(0f, 1f, 0f, -sign * protractionDegrees * toRad)
             val local = (protraction * elevation).normalized()
             clavicleLocal[sideIndex] = local
@@ -281,7 +304,7 @@ class PoseRetargeter(
             // girdle motion); rotate its extra scapulothoracic share in the chest frame. The arm
             // pivot takes a conservative fraction of the clavicle's lift so the armpit skin seam
             // stretches within the squat-deformation budget while the girdle still elevates.
-            val aimElevation = Quat.fromAxisAngle(0f, 0f, 1f, sign * liftDegrees * SHOULDER_TARGET_SHARE * toRad)
+            val aimElevation = Quat.fromAxisAngle(0f, 0f, 1f, sign * signedElevation * SHOULDER_TARGET_SHARE * toRad)
             val aimProtraction = Quat.fromAxisAngle(0f, 1f, 0f, -sign * protractionDegrees * SHOULDER_TARGET_SHARE * toRad)
             val aimLocal = (aimProtraction * aimElevation).normalized()
             val engineLocal = basis * aimLocal * basis.conjugate()

@@ -31,12 +31,16 @@ class RigAssetContractTest {
     }
 
     @Test
-    fun everyShippedBodyCarriesTheFiveTargetsInOrder() {
+    fun everyShippedBodyCarriesTheTargetsInOrder() {
         for (name in listOf("humanoid_athletic.glb", "humanoid_female_athletic.glb")) {
             val r = rig(name)
             assertEquals(
                 "$name targets",
-                listOf("ShoulderWidth", "ChestVolume", "WaistWidth", "LimbThickness", "HeadScale"),
+                listOf(
+                    "ShoulderWidth", "ChestVolume", "WaistWidth", "LimbThickness", "HeadScale",
+                    "arm_lowered", "joint_elbow_flex", "joint_knee_hip_flex",
+                    "muscle_biceps_triceps", "muscle_quads_calves_glutes", "muscle_abs_core"
+                ),
                 r.morphTargetNames
             )
         }

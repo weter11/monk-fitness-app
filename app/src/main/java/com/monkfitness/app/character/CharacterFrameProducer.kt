@@ -22,7 +22,7 @@ import com.monkfitness.app.poses.StandingPreviewPose
  */
 class CharacterFrameProducer(
     private val pipeline: SkeletonPipeline,
-    metadata: PoseMetadata,
+    private val metadata: PoseMetadata,
     private val poseSource: CharacterPoseSource,
     private var bindDefinition: SkeletonDefinition = SkeletonDefinition.DEFAULT_ADULT
 ) {
@@ -30,8 +30,24 @@ class CharacterFrameProducer(
     private val environment = metadata.environment
     private val supportedPoints: Set<SupportPoint> = metadata.support.supportPoints
 
+    /** The exercise's family and current progress, for the pose-driven PSD morph weights. */
+    val poseMetadata: PoseMetadata get() = metadata
+    fun progress(): Float = poseSource.progress()
+    fun standingMetadata(): PoseMetadata = standingPreview.metadata
+
     fun next(): SkeletonPose =
         pipeline.produceFrame(poseSource.pose(), environment, supportedPoints).pose
+
+    /** Writes the pose-driven morph slots for [standing]'s frame into [out]. */
+    fun writePoseMorphs(out: FloatArray, pose: SkeletonPose, standing: Boolean) {
+        PsdMorphs.writeWeights(
+            out,
+            out.size,
+            pose,
+            if (standing) standingPreview.metadata else metadata,
+            if (standing) 0f else poseSource.progress()
+        )
+    }
 
     /**
      * The customizer's paused frame. Produced through the same pipeline (so support and the finalizer
@@ -49,10 +65,10 @@ class CharacterFrameProducer(
         bindDefinition = definition
     }
 
-    // The stand is authored on the active preset's bind definition: every shipped body binds its
-    // arms in the 41.1247° A-pose, so a stand posed at 0° adducts the whole arm chain 41° away
-    // from the mesh's rest pose and the garment (re-weighted to the body) shears through the chest.
-    // Exercises keep building on the shared definition; only the paused stand rests at the bind.
+    // Phase 2.4: the stand rests in a naturally lowered-arm stance (11° humeral abduction, the
+    // same convention the squat family uses). The retargeter's bidirectional shoulder coupling
+    // supplies the ~6° clavicle depression, and the arm_lowered corrective morph seats the
+    // trapezius/deltoid under it; both garment sets carry the matching morph so nothing shears.
     /** The paused stand's builder, exposed so framing can sample the stand itself. */
     val standingBuilder: StandingPreviewPose get() = standingPreview
 

@@ -54,6 +54,7 @@ class SquatPose : BaseSquatPose() {
         durationSeconds = 3.0f,
         loopMode = LoopMode.LOOP,
         motionCurve = MotionCurve.SLOW_DOWN_FAST_UP,
+        exerciseFamily = "squats",
         support = SupportDefinition(
             pivot = PivotType.FEET,
             contacts = setOf(

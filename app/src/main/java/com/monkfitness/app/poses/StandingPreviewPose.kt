@@ -67,7 +67,7 @@ class StandingPreviewPose : PoseBuilder {
             toe.localPosition.set(def.foot.footLength * def.foot.toeRatio, 0f, 0f)
         }
 
-        val abduction = toRadians(def.armAbductionDegrees.toDouble())
+        val abduction = toRadians(STANDING_ABDUCTION_DEGREES.toDouble())
         val cosA = cos(abduction).toFloat()
         val sinA = sin(abduction).toFloat()
         // Physiological carrying angle: the forearm leaves the upper-arm line 9 degrees forward,
@@ -107,5 +107,15 @@ class StandingPreviewPose : PoseBuilder {
         buffer.getJoint(Joint.WRIST_A).set(buffer.getJoint(Joint.HAND_A))
         buffer.getJoint(Joint.WRIST_P).set(buffer.getJoint(Joint.HAND_P))
         return buffer
+    }
+
+    companion object {
+        /**
+         * Humeral abduction of the paused stand: arms hang 11° off the torso line, matching the
+         * squat family's standing phase. This is below the ~25° adduction threshold where the
+         * retargeter depresses the clavicle, so the preview shows believable sloped shoulders.
+         * The 41.1247° bind definitions stay untouched.
+         */
+        const val STANDING_ABDUCTION_DEGREES = 11.0
     }
 }
