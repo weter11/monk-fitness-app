@@ -49,6 +49,14 @@ interface SkeletonDefinition {
     // no inherited fallback, so every definition must state its own forward.
     val anatomicalForward: Vector3
 
+    /**
+     * Swing-twist helper bones carried by the skinned rig after its 52 shared joints.
+     *
+     * They are part of the skeleton contract, not asset trivia: the retargeter routes shoulder and
+     * wrist axial twist onto these bones, and the mesh weights follow the same linear profiles.
+     */
+    val twistBones: List<TwistBoneSpec> get() = TwistBoneDefinition.DEFAULT
+
     companion object {
         val DEFAULT_ADULT: SkeletonDefinition = HumanSkeletonDefinition()
 
@@ -91,6 +99,95 @@ interface SkeletonDefinition {
             upperArmLength = 72f,
             forearmLength = 60f
         )
+    }
+}
+
+/**
+ * One swing-twist helper bone: [name] in the GLB palette, parented to [parentName], whose local
+ * axial rotation is [share] of the twist component of [drivenJoint] about [axisJoint]'s bind axis.
+ */
+data class TwistBoneSpec(
+    val name: String,
+    val parentName: String,
+    val drivenJoint: Joint,
+    val parentJoint: Joint,
+    val axisJoint: Joint,
+    val share: Float
+)
+
+/**
+ * Stage 2.2/2.3 biomechanical coupling shared by every preset.
+ *
+ * The constants are deliberately one source of truth: the asset post-processor writes the same
+ * skinning gradient, the retargeter drives the same bones with the same shares, and the tests pin
+ * the behaviour without re-declaring the numbers.
+ */
+object TwistBoneDefinition {
+    const val SHOULDER_TWIST_SHARE = 0.35f
+
+    /** Share of wrist axial twist carried at the wrist by the forearm/twist chain (world twist). */
+    const val WRIST_TWIST_SHARE = 0.70f
+
+    /**
+     * Wrist twist carried proximally by the forearm bone itself, before the twist helper adds the
+     * rest: the helper and the forearm differ by [WRIST_TWIST_SHARE] - this, keeping the worst
+     * LBS cross-section blend under 5% at 90 degrees while total wrist twist still reaches 70%.
+     */
+    const val FOREARM_PROXIMAL_SHARE = 0.35f
+
+    /** Forearm twist weight runs from 0% at the elbow to this fraction at the wrist. */
+    const val FOREARM_WRIST_WEIGHT = 0.70f
+
+    /** Upper-arm twist weight peaks at this fraction near the deltoid and is zero at the elbow. */
+    const val UPPER_ARM_DELTOID_WEIGHT = 0.35f
+
+    /** Scapulohumeral rhythm starts once humeral elevation passes this many degrees. */
+    const val SCAPULOHUMERAL_START_DEGREES = 30f
+
+    /** Of additional elevation past the start, scapulothoracic takes one third (2:1 with glenohumeral). */
+    const val SCAPULOHUMERAL_ADDITIONAL_SHARE = 1f / 3f
+
+    /** Smooth onset over this many degrees past the start so the clavicle never pops. */
+    const val SCAPULOHUMERAL_RAMP_DEGREES = 15f
+
+    /** Subtle scapular protraction as a fraction of the scapulothoracic lift. */
+    const val PROTRACTION_SHARE = 0.12f
+
+    /** Protraction cap, degrees, so forward reach never rolls the shoulder into the straps. */
+    const val MAX_PROTRACTION_DEGREES = 8f
+
+    val DEFAULT: List<TwistBoneSpec> = listOf(
+        TwistBoneSpec("LeftUpperArmTwist", "LeftArm", Joint.SHOULDER_A, Joint.SCAPULA_A, Joint.SHOULDER_A, SHOULDER_TWIST_SHARE),
+        TwistBoneSpec("RightUpperArmTwist", "RightArm", Joint.SHOULDER_P, Joint.SCAPULA_P, Joint.SHOULDER_P, SHOULDER_TWIST_SHARE),
+        TwistBoneSpec("LeftForeArmTwist", "LeftForeArm", Joint.HAND_A, Joint.ELBOW_A, Joint.ELBOW_A, WRIST_TWIST_SHARE),
+        TwistBoneSpec("RightForeArmTwist", "RightForeArm", Joint.HAND_P, Joint.ELBOW_P, Joint.ELBOW_P, WRIST_TWIST_SHARE)
+    )
+
+    fun byName(exact: String): TwistBoneSpec? = DEFAULT.firstOrNull { it.name == exact }
+
+    /** Matches the shipped camel-case names and common twist-bone spellings after normalisation. */
+    fun match(boneName: String?): TwistBoneSpec? {
+        val n = boneName?.lowercase()?.filter { it.isLetterOrDigit() } ?: return null
+        if (!n.contains("twist")) return null
+        val sideLeft = n.contains("left") || n.startsWith("l")
+        val sideRight = n.contains("right") || n.startsWith("r")
+        val forearm = n.contains("forearm") || n.contains("lowerarm") || n.contains("wrist")
+        val upper = n.contains("upperarm") || (!forearm && (n.contains("arm") || n.contains("shoulder")))
+        if (!forearm && !upper) return null
+        val side = if (forearm) {
+            when {
+                sideLeft && !sideRight -> 2
+                sideRight && !sideLeft -> 3
+                else -> return null
+            }
+        } else {
+            when {
+                sideLeft && !sideRight -> 0
+                sideRight && !sideLeft -> 1
+                else -> return null
+            }
+        }
+        return DEFAULT[side]
     }
 }
 

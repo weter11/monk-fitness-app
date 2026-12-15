@@ -149,7 +149,7 @@ class AppearanceAssetTest {
             // wardrobe may do is follow a hand (a cuff that rides a finger shears at the wrist).
             val sleevesAndFeet = if (preset.clothBones > 0) {
                 setOf("LeftArm", "RightArm", "LeftForeArm", "RightForeArm",
-                    "LeftToeBase", "RightToeBase")
+                    "LeftToeBase", "RightToeBase") + BoneMap.TWIST_BONES
             } else {
                 emptySet()
             }

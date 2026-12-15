@@ -1,6 +1,7 @@
 package com.monkfitness.app.character
 
 import com.monkfitness.app.animation.Joint
+import com.monkfitness.app.animation.JointRotation
 import com.monkfitness.app.animation.PoseContext
 import com.monkfitness.app.animation.PoseMetadata
 import com.monkfitness.app.animation.PivotType
@@ -9,8 +10,11 @@ import com.monkfitness.app.animation.Side
 import com.monkfitness.app.animation.SkeletonPipeline
 import com.monkfitness.app.animation.SkeletonPose
 import com.monkfitness.app.animation.SupportDefinition
+import com.monkfitness.app.animation.TwistBoneDefinition
+import com.monkfitness.app.animation.Vector3
 import com.monkfitness.app.poses.StandingPreviewPose
 import com.monkfitness.app.poses.AirSquatPose
+import com.monkfitness.app.poses.StandardPullUpPose
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -71,11 +75,17 @@ class PresetRigTest {
             )
             // Every preset shares the 52 rig joints exactly; a preset with cloth appends bones of its
             // own after them, which the muscle palette's 34-joint prefix and the wardrobe never see.
+            val athletic = rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath)
+            val athleticNames = athletic.jointNodes.map { athletic.nodes[it].name }
             assertEquals(
-                "${preset.id} appends past the shared rig",
-                rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).jointNodes
-                    .map { rig(CharacterPreset.MALE_ATHLETIC.bodyAssetPath).nodes[it].name },
+                "the shared rig is untouched and in order",
+                athleticNames.take(CharacterPreset.BASE_JOINTS),
                 names.take(CharacterPreset.BASE_JOINTS)
+            )
+            assertEquals(
+                "the twist helpers follow the shared rig",
+                BoneMap.TWIST_BONES,
+                names.subList(CharacterPreset.BASE_JOINTS, CharacterPreset.BASE_JOINTS + preset.twistBones)
             )
             assertEquals(
                 "${preset.id} declares the cloth bones it owns",
@@ -589,7 +599,7 @@ class PresetRigTest {
         val json = requireNotNull(root) { "no JSON chunk in $path" }
         val names = rig.jointNodes.map { rig.nodes[it].name }
         val sums = HashMap<String, FloatArray>()
-        val counts = HashMap<String, Int>()
+        val weightSums = HashMap<String, Float>()
 
         fun accessor(index: Int): List<FloatArray> {
             val a = json.getJSONArray("accessors").getJSONObject(index)
@@ -648,7 +658,6 @@ class PresetRigTest {
                 val weights1 = if (attrs.has("WEIGHTS_1")) accessor(attrs.getInt("WEIGHTS_1")) else null
                 for (v in pos.indices) {
                     val skinned = floatArrayOf(0f, 0f, 0f)
-                    var bestJoint = -1; var bestWeight = 0f
                     for (set in 0 until if (joints1 == null) 1 else 2) {
                         val js = if (set == 0) joints0[v] else joints1!![v]
                         val ws = if (set == 0) weights0[v] else weights1!![v]
@@ -657,21 +666,35 @@ class PresetRigTest {
                             val joint = js[k].toInt()
                             val t = transform(joint, pos[v])
                             skinned[0] += ws[k] * t[0]; skinned[1] += ws[k] * t[1]; skinned[2] += ws[k] * t[2]
-                            if (ws[k] > bestWeight) { bestWeight = ws[k]; bestJoint = joint }
                         }
                     }
-                    if (bestJoint >= 0 && bestWeight > 0.5f) {
-                        val name = names[bestJoint]
-                        val sum = sums.getOrPut(name) { FloatArray(3) }
-                        sum[0] += skinned[0]; sum[1] += skinned[1]; sum[2] += skinned[2]
-                        counts[name] = (counts[name] ?: 0) + 1
+                    // Soft per-bone attribution: transferring a weight to a twist helper that
+                    // shares its parent's frame must not move the limb centroid.
+                    for (set in 0 until if (joints1 == null) 1 else 2) {
+                        val js = if (set == 0) joints0[v] else joints1!![v]
+                        val ws = if (set == 0) weights0[v] else weights1!![v]
+                        for (k in 0 until 4) {
+                            val w = ws[k]
+                            if (w <= 0f) continue
+                            val raw = names[js[k].toInt()]
+                            val name = when (raw) {
+                                "LeftUpperArmTwist" -> "LeftArm"
+                                "RightUpperArmTwist" -> "RightArm"
+                                "LeftForeArmTwist" -> "LeftForeArm"
+                                "RightForeArmTwist" -> "RightForeArm"
+                                else -> raw
+                            }
+                            val sum = sums.getOrPut(name) { FloatArray(3) }
+                            sum[0] += w * skinned[0]; sum[1] += w * skinned[1]; sum[2] += w * skinned[2]
+                            weightSums[name] = (weightSums[name] ?: 0f) + w
+                        }
                     }
                 }
             }
         }
         return sums.mapValues { (name, sum) ->
-            val n = counts.getValue(name).toFloat()
-            floatArrayOf(sum[0] / n, sum[1] / n, sum[2] / n)
+            val total = weightSums.getValue(name)
+            floatArrayOf(sum[0] / total, sum[1] / total, sum[2] / total)
         }
     }
 
@@ -1017,6 +1040,282 @@ class PresetRigTest {
         assertTrue("hem edge max ${maxEdge * 1000f}mm > 60mm", maxEdge <= 0.060f)
         assertTrue("hem edges too few: $hemEdgeCount", hemEdgeCount >= 250)
     }
+
+    /**
+     * Stage 2.2: above 30 degrees of humeral elevation the clavicle carries a third of the extra
+     * elevation, so overhead reaches shrug naturally; standing keeps the clavicle neutral.
+     */
+    @Test
+    fun scapulohumeralRhythmElevatesClavicleOnReach() {
+        for (preset in CharacterPreset.entries) {
+            val rig = rig(preset.bodyAssetPath)
+            val def = preset.bindDefinition
+            val units = X1Bind.unitsPerMetre(def)
+            val solver = BiomechanicsSolver(
+                rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f
+            )
+            val retargeter = PoseRetargeter(
+                rig, MonkJointResolver.resolve(rig), BoneMap.basis, def,
+                biomechanics = solver, meshArmAbductionDegrees = preset.meshArmAbductionDegrees
+            )
+            fun frame(builder: com.monkfitness.app.animation.PoseBuilder, progress: Float): SkeletonPose {
+                val pipeline = SkeletonPipeline(def)
+                val source = object : CharacterPoseSource {
+                    override fun pose(): SkeletonPose = builder.build(
+                        PoseContext(progress = progress, side = Side.RIGHT, definition = def)
+                    )
+                }
+                val producer = CharacterFrameProducer(pipeline, builder.metadata, source, def)
+                repeat(2) { producer.next() }
+                return producer.next()
+            }
+            fun clavicleLocalDegrees(name: String): Float {
+                val chest = rig.nodeByName("Chest")!!
+                val clav = rig.nodeByName(name)!!
+                val c = quatAt(retargeter.worldRotations, chest)
+                val l = quatAt(retargeter.worldRotations, clav)
+                val local = c.conjugate() * l
+                return Math.toDegrees(2.0 * acos(abs(local.w).coerceAtMost(1f).toDouble())).toFloat()
+            }
+
+            val stand = StandingPreviewPose()
+            retargeter.boneMatrices(frame(stand, 0f), units)
+            val standLeft = clavicleLocalDegrees("LeftShoulder")
+            val standRight = clavicleLocalDegrees("RightShoulder")
+            assertTrue("$preset standing left clavicle lifts $standLeft deg", standLeft < 0.05f)
+            assertTrue("$preset standing right clavicle lifts $standRight deg", standRight < 0.05f)
+
+            val rises = mutableListOf<Pair<String, Float>>()
+            for ((label, builder, progress) in listOf(
+                Triple("airSquat", AirSquatPose() as com.monkfitness.app.animation.PoseBuilder, 1f),
+                Triple("pullUp", StandardPullUpPose() as com.monkfitness.app.animation.PoseBuilder, 0.5f)
+            )) {
+                retargeter.boneMatrices(frame(builder, progress), units)
+                val left = clavicleLocalDegrees("LeftShoulder")
+                val right = clavicleLocalDegrees("RightShoulder")
+                rises += "$label-L" to left
+                rises += "$label-R" to right
+                assertTrue("$preset $label left clavicle did not lift ($left deg)", left > 2f)
+                assertTrue("$preset $label right clavicle did not lift ($right deg)", right > 2f)
+                assertTrue("$preset $label clavicles asymmetric ($left vs $right)", abs(left - right) < 0.75f)
+            }
+            println("SCAP-DIAG $preset stand=$standLeft/$standRight rises=$rises")
+        }
+    }
+
+    /**
+     * Stage 2.3: 90 degrees of wrist pronation and 60 degrees of shoulder axial twist must be
+     * carried by the twist helpers, keeping the forearm/wrist cross-section from pinching.
+     */
+    @Test
+    fun twistBonesPreventCandyWrapperCollapseOnPronation() {
+        for (preset in CharacterPreset.entries) {
+            val rig = rig(preset.bodyAssetPath)
+            val def = preset.bindDefinition
+            val units = X1Bind.unitsPerMetre(def)
+            val builder = StandingPreviewPose()
+            val pipeline = SkeletonPipeline(def)
+            val source = object : CharacterPoseSource {
+                override fun pose(): SkeletonPose = builder.build(
+                    PoseContext(progress = 0f, side = Side.RIGHT, definition = def)
+                )
+            }
+            val producer = CharacterFrameProducer(pipeline, builder.metadata, source, def)
+            repeat(2) { producer.next() }
+            val basePose = SkeletonPose().also { it.copyFrom(producer.next()) }
+            val retargeter = PoseRetargeter(
+                rig, MonkJointResolver.resolve(rig), BoneMap.basis, def,
+                meshArmAbductionDegrees = preset.meshArmAbductionDegrees
+            )
+            val prim = readSkinnedPrim(preset.bodyAssetPath, "HumanoidBody")
+            val remap = IntArray(rig.jointNodes.size) { it }
+
+            val basePalette = retargeter.boneMatrices(basePose, units)
+            val baseDeformed = skinAll(prim, basePalette, remap)
+            val elbowBase = IntArray(2) { rig.nodeByName(if (it == 0) "LeftForeArm" else "RightForeArm")!! }
+                .map { retargeter.worldPositions[it].copyOf() }
+            val wristBase = IntArray(2) { rig.nodeByName(if (it == 0) "LeftHand" else "RightHand")!! }
+                .map { retargeter.worldPositions[it].copyOf() }
+            val baseBoneQuats = listOf("LeftArm", "LeftUpperArmTwist", "LeftForeArm", "LeftForeArmTwist", "LeftHand")
+                .associateWith { quatAt(retargeter.worldRotations, rig.nodeByName(it)!!) }
+
+            val bind = X1Bind.bindJoints(def)
+            fun dir(from: Joint, to: Joint): Vector3 {
+                val a = bind.getValue(from); val b = bind.getValue(to)
+                val x = b.x - a.x; val y = b.y - a.y; val z = b.z - a.z
+                val len = sqrt(x * x + y * y + z * z)
+                return Vector3(x / len, y / len, z / len)
+            }
+            val shoulderAxis = dir(Joint.SHOULDER_A, Joint.ELBOW_A)
+            val wristAxis = dir(Joint.ELBOW_A, Joint.HAND_A)
+            val twisted = SkeletonPose().also { it.copyFrom(basePose) }
+            applyAxialTwist(twisted, Joint.SHOULDER_A, Joint.SCAPULA_A, shoulderAxis, 60f)
+            applyAxialTwist(twisted, Joint.SHOULDER_P, Joint.SCAPULA_P, shoulderAxis, 60f)
+            applyAxialTwist(twisted, Joint.HAND_A, Joint.ELBOW_A, wristAxis, 90f)
+            applyAxialTwist(twisted, Joint.HAND_P, Joint.ELBOW_P, wristAxis, 90f)
+
+            val twistPalette = retargeter.boneMatrices(twisted, units)
+            val twistDeformed = skinAll(prim, twistPalette, remap)
+
+            // Kinematics: the forearm helper carries 70% of the 90-degree wrist twist in world,
+            // and the upper-arm helper carries 35% of the 60-degree shoulder twist.
+            val forearmAxisAsset = assetAxis(rig, "LeftForeArm", "LeftHand")
+            val upperAxisAsset = assetAxis(rig, "LeftArm", "LeftForeArm")
+            val foreQuat = quatAt(retargeter.worldRotations, rig.nodeByName("LeftForeArmTwist")!!)
+            val handQuat = quatAt(retargeter.worldRotations, rig.nodeByName("LeftHand")!!)
+            val upperQuat = quatAt(retargeter.worldRotations, rig.nodeByName("LeftUpperArmTwist")!!)
+            val armPrimaryQuat = quatAt(retargeter.worldRotations, rig.nodeByName("LeftArm")!!)
+            val armPrimaryDeg = axialAngleDegrees(
+                baseBoneQuats.getValue("LeftArm").conjugate() * armPrimaryQuat, upperAxisAsset
+            )
+            val forearmPrimaryQuat = quatAt(retargeter.worldRotations, rig.nodeByName("LeftForeArm")!!)
+            val forearmPrimaryDelta = baseBoneQuats.getValue("LeftForeArm").conjugate() * forearmPrimaryQuat
+            val forearmPrimaryDeg = axialAngleDegrees(forearmPrimaryDelta, forearmAxisAsset)
+            val foreDelta = baseBoneQuats.getValue("LeftForeArmTwist").conjugate() * foreQuat
+            val handDelta = baseBoneQuats.getValue("LeftHand").conjugate() * handQuat
+            val upperDelta = baseBoneQuats.getValue("LeftUpperArmTwist").conjugate() * upperQuat
+            // Measure twist angle about each bone's longitudinal axis directly from the deltas.
+            val foreDeg = axialAngleDegrees(foreDelta, forearmAxisAsset)
+            val handDeg = axialAngleDegrees(handDelta, forearmAxisAsset)
+            val upperDeg = axialAngleDegrees(upperDelta, upperAxisAsset)
+            val expectedUpper = TwistBoneDefinition.SHOULDER_TWIST_SHARE * 60f
+
+            // LBS radius loss on the forearm/wrist cross-section, measured in the forearm's own
+            // rest frame so mesh-stance bind corrections cannot tilt the reference axis.
+            val rest = rig.restWorldTranslations()
+            var worstLoss = 0f
+            var worstInfo = ""
+            var samples = 0
+            val names = rig.jointNodes.map { rig.nodes[it].name }
+            fun boneIndex(name: String) = names.indexOf(name)
+            for (side in 0 until 2) {
+                val prefix = if (side == 0) "Left" else "Right"
+                val fore = boneIndex("${prefix}ForeArm")
+                val twist = boneIndex("${prefix}ForeArmTwist")
+                val hand = boneIndex("${prefix}Hand")
+                val upperArmBone = boneIndex("${prefix}Arm")
+                val handJoints = names.indices.filter { names[it].startsWith("${prefix}Hand") }.toSet()
+                var elbow = rest[rig.nodeByName("${prefix}ForeArm")!!].copyOf()
+                var wrist = rest[rig.nodeByName("${prefix}Hand")!!].copyOf()
+                val shoulderRest = rest[rig.nodeByName("${prefix}Arm")!!]
+                val deltaDeg = 41.1247f - preset.meshArmAbductionDegrees
+                if (abs(deltaDeg) > 1e-4f) {
+                    val ang = Math.toRadians(-(if (side == 0) 1.0 else -1.0) * deltaDeg)
+                    val c = kotlin.math.cos(ang).toFloat(); val s2 = kotlin.math.sin(ang).toFloat()
+                    fun toMesh(p: FloatArray): FloatArray {
+                        val vx = p[0] - shoulderRest[0]; val vy = p[1] - shoulderRest[1]; val vz = p[2] - shoulderRest[2]
+                        return floatArrayOf(shoulderRest[0] + vx * c - vy * s2, shoulderRest[1] + vx * s2 + vy * c, shoulderRest[2] + vz)
+                    }
+                    elbow = toMesh(elbow); wrist = toMesh(wrist)
+                }
+                val axis = FloatArray(3) { wrist[it] - elbow[it] }
+                val len = sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2])
+                for (c in 0 until 3) axis[c] /= len
+                val m = fore * 16
+                fun applyMat(px: Float, py: Float, pz: Float): FloatArray = floatArrayOf(
+                    basePalette[m] * px + basePalette[m + 4] * py + basePalette[m + 8] * pz + basePalette[m + 12],
+                    basePalette[m + 1] * px + basePalette[m + 5] * py + basePalette[m + 9] * pz + basePalette[m + 13],
+                    basePalette[m + 2] * px + basePalette[m + 6] * py + basePalette[m + 10] * pz + basePalette[m + 14]
+                )
+                val axisNowRaw = applyMat(axis[0], axis[1], axis[2]).let {
+                    floatArrayOf(it[0] - basePalette[m + 12], it[1] - basePalette[m + 13], it[2] - basePalette[m + 14])
+                }
+                val axisNowLen = sqrt(axisNowRaw[0] * axisNowRaw[0] + axisNowRaw[1] * axisNowRaw[1] + axisNowRaw[2] * axisNowRaw[2])
+                val axisNow = FloatArray(3) { axisNowRaw[it] / axisNowLen }
+                val originNow = applyMat(elbow[0], elbow[1], elbow[2])
+                for (v in 0 until prim.positions.size / 3) {
+                    var armWeight = 0f
+                    var upperWeight = 0f
+                    for (k in 0 until 4) {
+                        val j = prim.joints[v * 4 + k].toInt()
+                        val w = prim.weights[v * 4 + k]
+                        if (j == fore || j == twist || j in handJoints) armWeight += w
+                        if (j == upperArmBone) upperWeight += w
+                    }
+                    if (armWeight < 0.85f || upperWeight > 0.001f) continue
+                    val px = prim.positions[v * 3] - elbow[0]
+                    val py = prim.positions[v * 3 + 1] - elbow[1]
+                    val pz = prim.positions[v * 3 + 2] - elbow[2]
+                    val tRest = (px * axis[0] + py * axis[1] + pz * axis[2])
+                    if (tRest / len !in 0.75f..1.05f) continue
+                    val r0vx = px - axis[0] * tRest
+                    val r0vy = py - axis[1] * tRest
+                    val r0vz = pz - axis[2] * tRest
+                    val r0 = sqrt(r0vx * r0vx + r0vy * r0vy + r0vz * r0vz)
+                    if (r0 < 1e-4f) continue
+                    val p0 = floatArrayOf(baseDeformed[v * 3], baseDeformed[v * 3 + 1], baseDeformed[v * 3 + 2])
+                    val p1 = floatArrayOf(twistDeformed[v * 3], twistDeformed[v * 3 + 1], twistDeformed[v * 3 + 2])
+                    fun radial(p: FloatArray): Float {
+                        val vx = p[0] - originNow[0]; val vy = p[1] - originNow[1]; val vz = p[2] - originNow[2]
+                        val axial = vx * axisNow[0] + vy * axisNow[1] + vz * axisNow[2]
+                        val rx = vx - axisNow[0] * axial; val ry = vy - axisNow[1] * axial; val rz = vz - axisNow[2] * axial
+                        return sqrt(rx * rx + ry * ry + rz * rz)
+                    }
+                    val rBase = radial(p0); val rTwist = radial(p1)
+                    val loss = (rBase - rTwist) / rBase
+                    if (loss > worstLoss) {
+                        worstLoss = loss
+                        val ws = (0 until 4).map { k ->
+                            "${names[prim.joints[v * 4 + k].toInt()]}:${"%.2f".format(prim.weights[v * 4 + k])}"
+                        }
+                        worstInfo = "side=$side v=$v t=${"%.2f".format(tRest / len)} r0=${"%.4f".format(r0)} rBase=${"%.4f".format(rBase)} rTwist=${"%.4f".format(rTwist)} w=$ws"
+                    }
+                    samples++
+                }
+            }
+            fun fullDeg(q: Quat): Float = Math.toDegrees(2.0 * kotlin.math.acos(abs(q.w).coerceAtMost(1f).toDouble())).toFloat()
+            println(
+                "TWIST-DIAG $preset arm=${armPrimaryDeg}/${fullDeg(baseBoneQuats.getValue("LeftArm").conjugate() * armPrimaryQuat)} " +
+                    "forePrimary=${forearmPrimaryDeg}/${fullDeg(forearmPrimaryDelta)} " +
+                    "fore=${foreDeg}/${fullDeg(foreDelta)} hand=${handDeg}/${fullDeg(handDelta)} " +
+                    "upper=${upperDeg}/${fullDeg(upperDelta)} " +
+                    "worstLoss=${"%.2f".format(worstLoss * 100)}% samples=$samples $worstInfo"
+            )
+            assertTrue("$preset forearm twist world $foreDeg deg", abs(foreDeg - 0.70f * 90f) < 3f)
+            assertTrue("$preset hand follows forearm twist $handDeg deg", abs(handDeg - 0.70f * 90f) < 3f)
+            assertTrue("$preset upper twist $upperDeg deg vs $expectedUpper", abs(upperDeg - expectedUpper) < 2.5f)
+            assertTrue("$preset cross-section samples too few: $samples", samples > 20)
+            assertTrue(
+                "$preset candy-wrapper radius loss ${"%.2f".format(worstLoss * 100)}% (samples=$samples)",
+                worstLoss < 0.05f
+            )
+        }
+    }
+
+    private fun quatAt(array: FloatArray, node: Int): Quat =
+        Quat(array[node * 4], array[node * 4 + 1], array[node * 4 + 2], array[node * 4 + 3])
+
+    private fun assetAxis(rig: GltfRig, from: String, to: String): FloatArray {
+        val rest = rig.restWorldTranslations()
+        val a = rest[rig.nodeByName(from)!!]
+        val b = rest[rig.nodeByName(to)!!]
+        val out = floatArrayOf(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        val len = sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2])
+        for (i in 0..2) out[i] /= len
+        return out
+    }
+
+    private fun axialAngleDegrees(delta: Quat, axis: FloatArray): Float {
+        val d = delta.x * axis[0] + delta.y * axis[1] + delta.z * axis[2]
+        return Math.toDegrees((2.0 * kotlin.math.atan2(d, delta.w)).toDouble()).toFloat()
+    }
+
+    private fun applyAxialTwist(
+        pose: SkeletonPose, child: Joint, parent: Joint, axis: Vector3, degrees: Float
+    ) {
+        val parentQ = quatOfRotation(pose.getJointRotation(parent))
+        val childQ = quatOfRotation(pose.getJointRotation(child))
+        val local = parentQ.conjugate() * childQ
+        val twist = Quat.fromAxisAngle(axis.x, axis.y, axis.z, Math.toRadians(degrees.toDouble()).toFloat())
+        val world = (parentQ * (twist * local)).normalized()
+        val x = world.x; val y = world.y; val z = world.z; val w = world.w
+        val angle = 2f * kotlin.math.acos(w.coerceIn(-1f, 1f))
+        val s = sqrt(1f - w * w)
+        val v = if (s < 1e-5f) Vector3(axis.x, axis.y, axis.z) else Vector3(x / s, y / s, z / s)
+        pose.setJointRotation(child, JointRotation(v, angle))
+    }
+
+    private fun quatOfRotation(r: JointRotation): Quat = Quat.fromAxisAngle(r.axis.x, r.axis.y, r.axis.z, r.angle)
 
     private class SkinnedPrim(
         val positions: FloatArray, val normals: FloatArray,

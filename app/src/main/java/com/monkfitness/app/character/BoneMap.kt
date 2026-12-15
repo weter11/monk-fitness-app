@@ -1,6 +1,7 @@
 package com.monkfitness.app.character
 
 import com.monkfitness.app.animation.Joint
+import com.monkfitness.app.animation.TwistBoneDefinition
 import kotlin.math.PI
 
 /** How a bone the engine cannot drive is allowed to move: named, never inherited by accident. */
@@ -80,6 +81,9 @@ object BoneMap {
         "RightHandIndex2", "RightHandIndex3", "RightHandMiddle2", "RightHandMiddle3",
         "RightHandRing2", "RightHandRing3", "RightHandPinky2", "RightHandPinky3"
     )
+
+    /** Stage 2.3 swing-twist helper bones, present on every preset after the 52 shared joints. */
+    val TWIST_BONES: List<String> = TwistBoneDefinition.DEFAULT.map { it.name }
 
     /** Applies to every unmapped bone until a character declares otherwise. */
     val twistPolicy: TwistPolicy = TwistPolicy.TWIST_NONE

@@ -41,13 +41,19 @@ class MonkCharacterTest {
         val names = jointNames(body)
         val athletic = jointNames(GltfRig.parse(bytes(CharacterPreset.MALE_ATHLETIC.bodyAssetPath)))
         assertEquals("the monk declares its cloth bones", preset.clothBones, 10)
-        assertEquals("the monk's joint count", CharacterPreset.BASE_JOINTS + 11, names.size)
-        assertEquals("the shared rig is untouched and in order", athletic, names.take(CharacterPreset.BASE_JOINTS))
+        assertEquals("the monk's joint count", preset.jointCount, names.size)
+        assertEquals("the shared rig is untouched and in order", athletic.take(CharacterPreset.BASE_JOINTS), names.take(CharacterPreset.BASE_JOINTS))
+        assertEquals(
+            "the twist helpers follow the shared rig",
+            BoneMap.TWIST_BONES,
+            names.subList(CharacterPreset.BASE_JOINTS, CharacterPreset.BASE_JOINTS + preset.twistBones)
+        )
+        val clothStart = CharacterPreset.BASE_JOINTS + preset.twistBones
         assertEquals(
             "the cloth bones are the ones the chains name",
             listOf("Sash_L1", "Sash_L2", "Sash_L3", "Sash_R1", "Sash_R2", "Sash_R3",
                    "Hem_F1", "Hem_F2", "Hem_B1", "Hem_B2"),
-            names.subList(CharacterPreset.BASE_JOINTS, CharacterPreset.BASE_JOINTS + 10)
+            names.subList(clothStart, clothStart + 10)
         )
         // The floor's root is last and outside the pelvis subtree, so the retargeter's walk never
         // reaches it: a squat must not lift the ground with the hips.

@@ -21,7 +21,14 @@ enum class CharacterPreset(
     /** The eyes, haircuts and garments cut on this preset's own skin. */
     val appearanceAssetPath: String,
     /**
-     * Bones the asset carries after its 52 rig joints that only cloth is skinned to.
+     * Swing-twist helper bones the asset carries after its 52 shared rig joints.
+     *
+     * Stage 2.3 ships the same four (upper-arm and forearm twists per side) on every preset, so
+     * the retargeter can route shoulder and wrist axial twist without candy-wrapper collapse.
+     */
+    val twistBones: Int = 4,
+    /**
+     * Bones the asset carries after its 52 rig joints and twist helpers that only cloth is skinned to.
      *
      * They ride the same skin as the body so the wardrobe shares one palette upload; a body that
      * declares none is a body whose garment cannot swing.
@@ -99,11 +106,11 @@ enum class CharacterPreset(
         meshArmAbductionDegrees = 41.1247f
     );
 
-    /** Every joint the asset carries: the 52 the pose drives, then the cloth and floor roots. */
+    /** Every joint the asset carries: the 52 the pose drives, twist helpers, cloth and floor roots. */
     val jointCount: Int get() = BASE_JOINTS + appendedBones
 
-    /** Bones past the shared rig: the cloth chains, then the stationary floor root when it has one. */
-    val appendedBones: Int get() = clothBones + if (groundAnchored) 1 else 0
+    /** Bones past the shared rig: twist helpers, the cloth chains, then the floor root when present. */
+    val appendedBones: Int get() = twistBones + clothBones + if (groundAnchored) 1 else 0
 
     /** The GLB that skins [layer] for this preset: each partition is exported under the 255-bone limit. */
     fun muscleAssetPath(layer: MuscleLayer): String = when (layer) {

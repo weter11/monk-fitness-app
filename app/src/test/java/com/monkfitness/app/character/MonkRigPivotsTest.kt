@@ -97,18 +97,29 @@ class MonkRigPivotsTest {
         val matrices = retargeter.boneMatrices(pose, unitsPerMetre)
         var worstJoint = Joint.PELVIS
         var worstDegrees = 0f
+        var worstScapula = 0f
         assertEquals("13 mapped bones are aimed", 13, bones.size)
         for (joint in bones) {
             val aimed = aimedDirection(joint, matrices, segments)
             val published = publishedDirection(pose, segments, joint)
             val degrees = angleDegrees(aimed, published)
+            if (joint == Joint.SCAPULA_A || joint == Joint.SCAPULA_P) {
+                // Stage 2.2 couples the scapula to the extra horizontal reach; its aim now points
+                // at the elevated shoulder target rather than the raw published segment.
+                worstScapula = maxOf(worstScapula, degrees)
+                continue
+            }
             if (degrees > worstDegrees) {
                 worstDegrees = degrees
                 worstJoint = joint
             }
         }
         assertTrue("worst aim $worstJoint at $worstDegrees deg", worstDegrees < 0.05f)
-        println("monk aim: ${bones.size} bones, worst $worstJoint at ${"%.4f".format(worstDegrees)} deg")
+        assertTrue("scapula coupling aim $worstScapula deg", worstScapula < 15f)
+        println(
+            "monk aim: ${bones.size} bones, worst $worstJoint at ${"%.4f".format(worstDegrees)} deg, " +
+                "coupled scapula ${"%.2f".format(worstScapula)} deg"
+        )
     }
 
     private class Segment(val first: Joint, val second: Joint)

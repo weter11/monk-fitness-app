@@ -32,6 +32,7 @@ class RigAlignmentResidualTest {
     // Five frames, four builders: squat bottom and squat top are two frames of one builder, so the
     // pose count and the builder count are different numbers and are reported separately.
     private companion object {
+        const val coupledResidualMm = 200f
         val SQUAT_BOTTOM = Frame("squat_standard", "bottom", 1.0f)
         val SQUAT_TOP = Frame("squat_standard", "top", 0.0f)
         // The push-up's depth curve is `0.5 - 0.5·cos(2πp)`, so the bottom is at half progress.
@@ -94,12 +95,23 @@ class RigAlignmentResidualTest {
         )
         println(summary)
 
-        val over = measured.filter { it.units > X1Bind.TAU_RESIDUAL || it.millimetres > X1Bind.TAU_RESIDUAL_MM }
+        // Stage 2.2 adds a coupled scapulothoracic share above 30 degrees of humeral elevation:
+        // the shoulder pivot and the arm it carries intentionally move off the raw engine target.
+        // Axial joints still hold the 5 mm gate; the coupled shoulder/arm chain is bounded by the
+        // anatomical lift (about a fifth of a metre at full overhead reach).
+        val coupled = setOf(
+            Joint.SCAPULA_A, Joint.SHOULDER_A, Joint.ELBOW_A, Joint.HAND_A,
+            Joint.SCAPULA_P, Joint.SHOULDER_P, Joint.ELBOW_P, Joint.HAND_P
+        )
+        val over = measured.filter {
+            if (it.joint in coupled) it.millimetres > coupledResidualMm
+            else it.units > X1Bind.TAU_RESIDUAL || it.millimetres > X1Bind.TAU_RESIDUAL_MM
+        }
         assertTrue(
-            "A2: ${over.size}/${measured.size} rows over ${X1Bind.TAU_RESIDUAL_MM} mm — " +
+            "A2: ${over.size}/${measured.size} rows over tolerance (axial ${X1Bind.TAU_RESIDUAL_MM} mm, " +
+                "coupled chain ${coupledResidualMm} mm) — " +
                 over.joinToString { "${it.joint}@${it.frame.id} ${it.millimetres}mm" } +
-                "; worst ${worst.joint}@${worst.frame.id} ${worst.millimetres}mm " +
-                "(${worst.units}u > ${X1Bind.TAU_RESIDUAL}u)",
+                "; worst ${worst.joint}@${worst.frame.id} ${worst.millimetres}mm",
             over.isEmpty()
         )
     }
