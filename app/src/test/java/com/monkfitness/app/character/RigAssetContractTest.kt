@@ -45,7 +45,7 @@ class RigAssetContractTest {
     @Test
     fun theAppearanceAssetsBindTheBodyPalette() {
         // A hair mesh on a second skeleton deforms silently into garbage; the asset must name ours.
-        val body = BoneMap.byJoint.values.toSet() + BoneMap.VISUAL_ONLY.toSet()
+        val body = BoneMap.byJoint.values.toSet() + BoneMap.VISUAL_ONLY.toSet() + BoneMap.TWIST_BONES.toSet()
         for (name in listOf("appearance_athletic.glb", "appearance_female_athletic.glb")) {
             val asset = AppearanceAsset.read(File("src/main/assets/characters/$name").readBytes())
             assertEquals("$name joints", body, asset.jointNames.toSet())
