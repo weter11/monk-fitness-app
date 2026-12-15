@@ -481,6 +481,7 @@ class M6M7SwingBurpeeGeometryTest {
 
     /** Every concrete production pose class in `poses/` except the two this correction owns.          * Re-baselined for Phase 1 (standing proportions + elbow flexion): the only corpus
          * member that moved is StandingPreviewPose (9 degree carrying angle), the pass's own scope.
+         * Re-baselined for Phase 2.4: StandingPreviewPose lowered-arm preview (11 degrees) is the only corpus member that moved.
 */
     private fun corpusDigest(): Long {
         var dir = java.io.File(System.getProperty("user.dir") ?: error("user.dir is not set"))
@@ -540,6 +541,6 @@ class M6M7SwingBurpeeGeometryTest {
          * its head-stillness invariant): the only production delta vs the previous pin, so only
          * LegSwingsPose geometry moves in this corpus.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = 5922933093123054556L
+        const val UNAFFECTED_CORPUS_DIGEST = 2776179243571057656L
     }
 }

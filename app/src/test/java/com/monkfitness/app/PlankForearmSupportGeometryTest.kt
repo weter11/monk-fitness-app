@@ -474,6 +474,7 @@ class PlankForearmSupportGeometryTest {
 
     /** Every concrete production pose class in `poses/` except the corrected planks.          * Re-baselined for Phase 1 (standing proportions + elbow flexion): the only corpus
          * member that moved is StandingPreviewPose (9 degree carrying angle), the pass's own scope.
+         * Re-baselined for Phase 2.4: StandingPreviewPose lowered-arm preview (11 degrees) is the only corpus member that moved.
 */
     private fun corpusDigest(excluded: Set<String>): Long {
         val start = java.io.File(System.getProperty("user.dir") ?: error("user.dir is not set"))
@@ -530,6 +531,6 @@ class PlankForearmSupportGeometryTest {
 * its head-stillness invariant): the only production delta vs the previous pin, so only
 * LegSwingsPose geometry moves in this corpus.
 */
-        const val UNAFFECTED_CORPUS_DIGEST = 7232559065421863425L
+        const val UNAFFECTED_CORPUS_DIGEST = -7559599272590058979L
     }
 }
