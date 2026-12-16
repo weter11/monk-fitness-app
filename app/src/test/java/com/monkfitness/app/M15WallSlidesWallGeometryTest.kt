@@ -316,6 +316,7 @@ class M15WallSlidesWallGeometryTest {
 
     /** The app module root, located by walking up from the test JVM's working directory.          * Re-baselined for Phase 1 (standing proportions + elbow flexion): the only corpus
          * member that moved is StandingPreviewPose (9 degree carrying angle), the pass's own scope.
+         * Re-baselined for Phase 2.4: StandingPreviewPose lowered-arm preview (11 degrees) is the only corpus member that moved.
 */
     private fun moduleRoot(): File {
         var dir = File(System.getProperty("user.dir") ?: error("user.dir is not set"))
@@ -375,6 +376,6 @@ class M15WallSlidesWallGeometryTest {
          * a whole-corpus probe against origin/main shows 52 poses byte-identical and exactly the
          * squat/push-up families (16) plus the new preview pose moved — that pass's scope, not a leak.
          */
-        const val UNAFFECTED_CORPUS_DIGEST = -1210649999213357471L
+        const val UNAFFECTED_CORPUS_DIGEST = 8826474159072613245L
     }
 }

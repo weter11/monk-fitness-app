@@ -143,6 +143,15 @@ object TwistBoneDefinition {
 
     /** Scapulohumeral rhythm starts once humeral elevation passes this many degrees. */
     const val SCAPULOHUMERAL_START_DEGREES = 30f
+    /**
+     * Bidirectional shoulder coupling (Phase 2.4): when the humerus adducts below the A-pose shelf
+     * the clavicle depresses, reaching [MAX_DEPRESSION_DEGREES] below the shelf once the arm is
+     * within [SCAPULOHUMERAL_DEPRESSION_FULL_DEGREES] of the torso line. The upward 2:1 elevation
+     * above [SCAPULOHUMERAL_START_DEGREES] stays untouched.
+     */
+    const val SCAPULOHUMERAL_DEPRESSION_START_DEGREES = 25f
+    const val SCAPULOHUMERAL_DEPRESSION_FULL_DEGREES = 12f
+    const val MAX_DEPRESSION_DEGREES = 6f
 
     /** Of additional elevation past the start, scapulothoracic takes one third (2:1 with glenohumeral). */
     const val SCAPULOHUMERAL_ADDITIONAL_SHARE = 1f / 3f

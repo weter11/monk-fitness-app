@@ -53,6 +53,7 @@ import com.monkfitness.app.anatomy.MuscleLayer
 import com.monkfitness.app.animation.MotionCurves
 import com.monkfitness.app.animation.PoseBuilder
 import com.monkfitness.app.animation.PoseContext
+import com.monkfitness.app.animation.SkeletonPose
 import com.monkfitness.app.animation.SkeletonDefinition
 import com.monkfitness.app.poses.PoseConfig
 import com.monkfitness.app.poses.PoseRegistry
@@ -161,9 +162,12 @@ fun CharacterStage(
     )
     val definition = SkeletonDefinition.DEFAULT_ADULT
     val poseSource = remember(poseConfig, controller, definition) {
-        CharacterPoseSource {
-            val progress = MotionCurves.transform(poseConfig.builder.metadata.motionCurve, controller.progress)
-            poseConfig.builder.build(PoseContext(progress = progress, side = controller.side, definition = definition))
+        object : CharacterPoseSource {
+            override fun pose(): SkeletonPose {
+                val progress = MotionCurves.transform(poseConfig.builder.metadata.motionCurve, controller.progress)
+                return poseConfig.builder.build(PoseContext(progress = progress, side = controller.side, definition = definition))
+            }
+            override fun progress(): Float = controller.progress
         }
     }
 

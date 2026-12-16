@@ -167,7 +167,11 @@ class AppearanceAssetTest {
 
     @Test
     fun everyPartDeclaresTheBodysMorphTargets() {
-        val expected = listOf("ShoulderWidth", "ChestVolume", "WaistWidth", "LimbThickness", "HeadScale")
+        val expected = listOf(
+            "ShoulderWidth", "ChestVolume", "WaistWidth", "LimbThickness", "HeadScale",
+            "arm_lowered", "joint_elbow_flex", "joint_knee_hip_flex",
+            "muscle_biceps_triceps", "muscle_quads_calves_glutes", "muscle_abs_core"
+        )
         for (preset in CharacterPreset.entries) {
             val rig = body(preset)
             assertEquals("the body's own targets are the contract", expected, rig.morphTargetNames)

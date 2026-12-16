@@ -15,6 +15,7 @@ import com.monkfitness.app.animation.Vector3
 import com.monkfitness.app.poses.StandingPreviewPose
 import com.monkfitness.app.poses.AirSquatPose
 import com.monkfitness.app.poses.StandardPullUpPose
+import com.monkfitness.app.poses.StandardPushUpPose
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -23,7 +24,10 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.acos
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -1069,21 +1073,24 @@ class PresetRigTest {
                 repeat(2) { producer.next() }
                 return producer.next()
             }
-            fun clavicleLocalDegrees(name: String): Float {
+            fun clavicleSignedDegrees(name: String): Float {
                 val chest = rig.nodeByName("Chest")!!
                 val clav = rig.nodeByName(name)!!
                 val c = quatAt(retargeter.worldRotations, chest)
                 val l = quatAt(retargeter.worldRotations, clav)
                 val local = c.conjugate() * l
-                return Math.toDegrees(2.0 * acos(abs(local.w).coerceAtMost(1f).toDouble())).toFloat()
+                val sideSign = if (name.startsWith("Left")) 1.0 else -1.0
+                return (Math.toDegrees(2.0 * atan2(local.z.toDouble(), local.w.toDouble())) * sideSign).toFloat()
             }
 
             val stand = StandingPreviewPose()
             retargeter.boneMatrices(frame(stand, 0f), units)
-            val standLeft = clavicleLocalDegrees("LeftShoulder")
-            val standRight = clavicleLocalDegrees("RightShoulder")
-            assertTrue("$preset standing left clavicle lifts $standLeft deg", standLeft < 0.05f)
-            assertTrue("$preset standing right clavicle lifts $standRight deg", standRight < 0.05f)
+            val standLeft = clavicleSignedDegrees("LeftShoulder")
+            val standRight = clavicleSignedDegrees("RightShoulder")
+            // Stage 2.4: lowered arms depress the clavicle to the 6-degree shelf floor.
+            assertTrue("$preset standing left clavicle depression $standLeft deg not in [-7, -5]", standLeft in -7f..-5f)
+            assertTrue("$preset standing right clavicle depression $standRight deg not in [-7, -5]", standRight in -7f..-5f)
+            assertTrue("$preset standing clavicles asymmetric ($standLeft vs $standRight)", abs(standLeft - standRight) < 0.75f)
 
             val rises = mutableListOf<Pair<String, Float>>()
             for ((label, builder, progress) in listOf(
@@ -1091,8 +1098,8 @@ class PresetRigTest {
                 Triple("pullUp", StandardPullUpPose() as com.monkfitness.app.animation.PoseBuilder, 0.5f)
             )) {
                 retargeter.boneMatrices(frame(builder, progress), units)
-                val left = clavicleLocalDegrees("LeftShoulder")
-                val right = clavicleLocalDegrees("RightShoulder")
+                val left = clavicleSignedDegrees("LeftShoulder")
+                val right = clavicleSignedDegrees("RightShoulder")
                 rises += "$label-L" to left
                 rises += "$label-R" to right
                 assertTrue("$preset $label left clavicle did not lift ($left deg)", left > 2f)
@@ -1282,6 +1289,477 @@ class PresetRigTest {
         }
     }
 
+    /**
+     * Stage 2.4: the paused stand hangs the arms at 11°, the bidirectional shoulder coupling
+     * depresses the clavicles ~6°, the arm_lowered corrective target rounds the trapezius/deltoid
+     * and the monk robe cap slopes instead of flaring, and the female compression top keeps >=4mm
+     * normal clearance over chest, underbust and straps with zero poke triangles.
+     */
+    @Test
+    fun loweredArmsDoNotProduceShruggedShouldersOrRobeFlaring() {
+        for (preset in CharacterPreset.entries) {
+            val rig = rig(preset.bodyAssetPath)
+            val def = preset.bindDefinition
+            val units = X1Bind.unitsPerMetre(def)
+            val solver = BiomechanicsSolver(
+                rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f
+            )
+            val retargeter = PoseRetargeter(
+                rig, MonkJointResolver.resolve(rig), BoneMap.basis, def,
+                biomechanics = solver, meshArmAbductionDegrees = preset.meshArmAbductionDegrees
+            )
+            val builder = StandingPreviewPose()
+            val pipeline = SkeletonPipeline(def)
+            val source = object : CharacterPoseSource {
+                override fun pose(): SkeletonPose = builder.build(
+                    PoseContext(progress = 0f, side = Side.RIGHT, definition = def)
+                )
+            }
+            val producer = CharacterFrameProducer(pipeline, builder.metadata, source, def)
+            repeat(2) { producer.next() }
+            val frame = producer.next()
+            val palette = retargeter.boneMatrices(frame, units)
+            val body = readSkinnedPrim(preset.bodyAssetPath, "HumanoidBody")
+            val bodyNames = rig.jointNodes.map { rig.nodes[it].name }
+            val bodyRemap = IntArray(bodyNames.size) { it }
+            val weights = FloatArray(Morphology.TARGETS)
+            PsdMorphs.writeWeights(weights, weights.size, frame, builder.metadata, 0f)
+            assertTrue(
+                "$preset lowered stand arm_lowered=${weights[Morphology.ARM_LOWERED]} (<0.75)",
+                weights[Morphology.ARM_LOWERED] > 0.75f
+            )
+            assertTrue("$preset arm_lowered target missing", morphSlot(body, "arm_lowered") >= 0)
+            val bodyMorphed = morphedPositions(body, weights)
+            val bodySkinned = skinAll(body, palette, bodyRemap, bodyMorphed)
+            val bodySkinnedRest = skinAll(body, palette, bodyRemap)
+
+            val shoulderX = when (preset) {
+                CharacterPreset.FEMALE_ATHLETIC -> 0.165f
+                CharacterPreset.MALE_ATHLETIC, CharacterPreset.MONK -> 0.186f
+            }
+            fun topOf(source: FloatArray, xlo: Float, xhi: Float): Float {
+                var best = -Float.MAX_VALUE
+                val verts = body.positions.size / 3
+                for (v in 0 until verts) {
+                    val x = kotlin.math.abs(body.positions[v * 3])
+                    if (x < xlo || x >= xhi) continue
+                    if (body.positions[v * 3 + 1] < 1.20f) continue
+                    if (source[v * 3 + 1] > best) best = source[v * 3 + 1]
+                }
+                return best
+            }
+            val innerBind = topOf(bodyMorphed, 0.09f, 0.12f)
+            val outerBind = topOf(bodyMorphed, shoulderX - 0.02f, shoulderX + 0.05f)
+            assertTrue(
+                "$preset trapezius/deltoid contour still shelves: inner=$innerBind outer=$outerBind",
+                outerBind <= innerBind - 0.004f
+            )
+            val innerSk = topOf(bodySkinned, 0.09f, 0.12f)
+            val outerSk = topOf(bodySkinned, shoulderX - 0.02f, shoulderX + 0.05f)
+            assertTrue(
+                "$preset standing shoulder profile still shelves: inner=$innerSk outer=$outerSk",
+                outerSk <= innerSk - 0.002f
+            )
+            val noMorphInner = topOf(bodySkinnedRest, 0.09f, 0.12f)
+            val noMorphOuter = topOf(bodySkinnedRest, shoulderX - 0.02f, shoulderX + 0.05f)
+            assertTrue(
+                "arm_lowered did not lower the shoulder profile: skinned outer $noMorphOuter -> $outerSk",
+                outerSk <= noMorphOuter - 0.001f
+            )
+
+            println(
+                "LOWERED-DIAG $preset armLowered=${"%.2f".format(weights[Morphology.ARM_LOWERED])} " +
+                    "bindInner/Outer=${"%.4f".format(innerBind)}/${"%.4f".format(outerBind)} " +
+                    "skinnedInner/Outer=${"%.4f".format(innerSk)}/${"%.4f".format(outerSk)}"
+            )
+
+            if (preset == CharacterPreset.MONK) {
+                val robe = readSkinnedPrim(preset.appearanceAssetPath, "Apparel_ShaolinRobe")
+                val robeRig = rig(preset.appearanceAssetPath)
+                val garmentNames = robeRig.jointNodes.map { robeRig.nodes[it].name }
+                val paletteIndexByName = bodyNames.withIndex().associate { (i, n) -> n to i }
+                val remap = IntArray(garmentNames.size) { paletteIndexByName.getValue(garmentNames[it]) }
+                val robeWeights = FloatArray(Morphology.TARGETS)
+                PsdMorphs.writeWeights(robeWeights, robeWeights.size, frame, builder.metadata, 0f)
+                val robeMorphed = morphedPositions(robe, robeWeights)
+                val robeSkinned = skinAll(robe, palette, remap, robeMorphed)
+                fun robeTop(source: FloatArray, xlo: Float, xhi: Float): Float {
+                    var best = -Float.MAX_VALUE
+                    val verts = robe.positions.size / 3
+                    for (v in 0 until verts) {
+                        val x = kotlin.math.abs(robe.positions[v * 3])
+                        if (x < xlo || x >= xhi) continue
+                        if (robe.positions[v * 3 + 1] < 1.20f) continue
+                        if (source[v * 3 + 1] > best) best = source[v * 3 + 1]
+                    }
+                    return best
+                }
+                val robeInner = robeTop(robeMorphed, 0.09f, 0.12f)
+                val robeOuter = robeTop(robeMorphed, shoulderX - 0.02f, shoulderX + 0.05f)
+                assertTrue(
+                    "monk robe shoulder cap still flares: inner=$robeInner outer=$robeOuter",
+                    robeOuter <= robeInner - 0.005f
+                )
+                val robeInnerSk = robeTop(robeSkinned, 0.09f, 0.12f)
+                val robeOuterSk = robeTop(robeSkinned, shoulderX - 0.02f, shoulderX + 0.05f)
+                assertTrue(
+                    "monk robe shoulder cap still flares in the stand: inner=$robeInnerSk outer=$robeOuterSk",
+                    robeOuterSk <= robeInnerSk - 0.003f
+                )
+                println(
+                    "ROBE-DIAG inner/outer bind=${"%.4f".format(robeInner)}/${"%.4f".format(robeOuter)} " +
+                        "skinned=${"%.4f".format(robeInnerSk)}/${"%.4f".format(robeOuterSk)}"
+                )
+            }
+
+            if (preset == CharacterPreset.FEMALE_ATHLETIC) {
+                val garment = readSkinnedPrim(preset.appearanceAssetPath, "Apparel_CompressionSet")
+                val garmentRig = rig(preset.appearanceAssetPath)
+                val garmentNames = garmentRig.jointNodes.map { garmentRig.nodes[it].name }
+                val paletteIndexByName = bodyNames.withIndex().associate { (i, n) -> n to i }
+                val remap = IntArray(garmentNames.size) { paletteIndexByName.getValue(garmentNames[it]) }
+                val garmentWeights = FloatArray(Morphology.TARGETS)
+                PsdMorphs.writeWeights(garmentWeights, garmentWeights.size, frame, builder.metadata, 0f)
+                val garmentSkinned = skinAll(garment, palette, remap, morphedPositions(garment, garmentWeights))
+                val bodyNormals = skinNormals(body, palette, bodyRemap)
+                val grid = TriGrid(garmentSkinned, garment.faces)
+                val bindGrid = TriGrid(garment.positions, garment.faces)
+                var minClearance = Float.MAX_VALUE
+                var underMin = Float.MAX_VALUE
+                var chestMin = Float.MAX_VALUE
+                var strapMin = Float.MAX_VALUE
+                var samples = 0
+                var pokes = 0
+                val verts = body.positions.size / 3
+                val torsoOwned = bodyNames.withIndex().filter { (_, n) ->
+                    n in setOf("Hips", "Spine", "Chest", "Neck", "LeftShoulder", "RightShoulder",
+                        "LeftScapula", "RightScapula", "LeftUpLeg", "RightUpLeg")
+                }.map { it.index }.toIntArray()
+                for (v in 0 until verts) {
+                    var torsoWeight = 0f
+                    for (q in 0 until 4) {
+                        val joint = body.joints[v * 4 + q].toInt()
+                        if (joint in torsoOwned.toList()) torsoWeight += body.weights[v * 4 + q]
+                    }
+                    if (torsoWeight < 0.5f) continue
+                    if (body.positions[v * 3 + 1] > 1.33f && torsoWeight < 0.5f) continue
+                    val bx = body.positions[v * 3]; val by = body.positions[v * 3 + 1]; val bz = body.positions[v * 3 + 2]
+                    if (by < 1.15f || by > 1.45f) continue
+                    if (kotlin.math.abs(bx) > 0.16f) continue
+                    if (body.normals[v * 3 + 2] < -0.12f) continue
+                    val bindAhead = bindGrid.rayRange(bx, by, bz, body.normals[v * 3], body.normals[v * 3 + 1], body.normals[v * 3 + 2]).first
+                    if (bindAhead > 0.032f || bindAhead < 0.0005f) continue
+                    val px = bodySkinned[v * 3]; val py = bodySkinned[v * 3 + 1]; val pz = bodySkinned[v * 3 + 2]
+                    val nx = bodyNormals[v * 3]; val ny = bodyNormals[v * 3 + 1]; val nz = bodyNormals[v * 3 + 2]
+                    val (ahead, behind) = grid.rayRange(px, py, pz, nx, ny, nz)
+                    if (behind > -1.0e30f && behind < -0.0015f && ahead > 0.04f) {
+                        val cp = grid.nearestPoint(px, py, pz) ?: continue
+                        val ddx = cp[0] - px; val ddy = cp[1] - py; val ddz = cp[2] - pz
+                        if (ddx * ddx + ddy * ddy + ddz * ddz > 0.0004f) continue
+                        val depth = -(ddx * nx + ddy * ny + ddz * nz)
+                        if (depth > 0.0015f) {
+                            pokes++
+                            println("BRA-POKE-AT bind=(${"%.3f".format(bx)},${"%.3f".format(by)},${"%.3f".format(bz)}) behind=${"%.2f".format(depth * 1000)}mm")
+                        }
+                        continue
+                    }
+                    if (ahead > 0.04f) continue
+                    samples++
+                    minClearance = minOf(minClearance, ahead)
+                    when {
+                        by < 1.22f -> underMin = minOf(underMin, ahead)
+                        by < 1.36f -> chestMin = minOf(chestMin, ahead)
+                        else -> strapMin = minOf(strapMin, ahead)
+                    }
+                }
+                println(
+                    "BRA-DIAG samples=$samples min=${"%.2f".format(minClearance * 1000)}mm " +
+                        "under=${"%.2f".format(underMin * 1000)} chest=${"%.2f".format(chestMin * 1000)} " +
+                        "strap=${"%.2f".format(strapMin * 1000)} pokes=$pokes"
+                )
+                assertTrue("female chest/strap clearance samples too few: $samples", samples >= 40)
+                assertTrue(
+                    "female underbust clearance ${"%.2f".format(underMin * 1000)}mm < 4.0mm",
+                    underMin >= 0.004f
+                )
+                assertTrue(
+                    "female chest clearance ${"%.2f".format(chestMin * 1000)}mm < 4.0mm",
+                    chestMin >= 0.004f
+                )
+                assertTrue(
+                    "female strap clearance ${"%.2f".format(strapMin * 1000)}mm < 4.0mm",
+                    strapMin >= 0.004f
+                )
+                assertTrue(
+                    "female chest/strap min clearance ${"%.2f".format(minClearance * 1000)}mm < 4.0mm",
+                    minClearance >= 0.004f
+                )
+                assertTrue("female chest/strap poke-through count $pokes", pokes == 0)
+            }
+        }
+    }
+
+    /**
+     * Stage 2.4: joint-flexion and active muscular PSD targets activate from real joint angles and
+     * the exercise load; elbow/knee thickness stays within 5% of rest at 90°+ flexion and peak
+     * muscular morphs never push the body through the compression set or shorts.
+     */
+    @Test
+    fun psdMorphTargetsPreserveJointVolumeAndActivateMuscles() {
+        val requiredTargets = listOf(
+            "arm_lowered", "joint_elbow_flex", "joint_knee_hip_flex",
+            "muscle_biceps_triceps", "muscle_quads_calves_glutes", "muscle_abs_core"
+        )
+        for (preset in CharacterPreset.entries) {
+            val rig = rig(preset.bodyAssetPath)
+            val def = preset.bindDefinition
+            val units = X1Bind.unitsPerMetre(def)
+            val solver = BiomechanicsSolver(
+                rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f
+            )
+            val retargeter = PoseRetargeter(
+                rig, MonkJointResolver.resolve(rig), BoneMap.basis, def,
+                biomechanics = solver, meshArmAbductionDegrees = preset.meshArmAbductionDegrees
+            )
+            val body = readSkinnedPrim(preset.bodyAssetPath, "HumanoidBody")
+            val bodyNames = rig.jointNodes.map { rig.nodes[it].name }
+            val bodyRemap = IntArray(bodyNames.size) { it }
+            val garmentName = if (preset == CharacterPreset.MONK) "Apparel_ShaolinRobe"
+                else "Apparel_CompressionSet"
+            val garment = readSkinnedPrim(preset.appearanceAssetPath, garmentName)
+            for (name in requiredTargets) {
+                assertTrue("$preset body missing morph target $name", morphSlot(body, name) >= 0)
+                assertTrue("$preset garment missing morph target $name", morphSlot(garment, name) >= 0)
+            }
+
+            fun frameAndPalette(builder: com.monkfitness.app.animation.PoseBuilder, progress: Float):
+                Pair<SkeletonPose, FloatArray> {
+                val pipeline = SkeletonPipeline(def)
+                val source = object : CharacterPoseSource {
+                    override fun pose(): SkeletonPose = builder.build(
+                        PoseContext(progress = progress, side = Side.RIGHT, definition = def)
+                    )
+                    override fun progress(): Float = progress
+                }
+                val producer = CharacterFrameProducer(pipeline, builder.metadata, source, def)
+                repeat(2) { producer.next() }
+                val frame = producer.next()
+                return frame to retargeter.boneMatrices(frame, units)
+            }
+
+            val pushUp = StandardPushUpPose()
+            val pullUp = StandardPullUpPose()
+            val airSquat = AirSquatPose()
+            val (pushFrame, pushPalette) = frameAndPalette(pushUp, 0.5f)
+            val (pullFrame, _) = frameAndPalette(pullUp, 0.5f)
+            val (squatFrame, squatPalette) = frameAndPalette(airSquat, 0.5f)
+
+            fun poseWeights(frame: SkeletonPose, builder: com.monkfitness.app.animation.PoseBuilder,
+                            progress: Float): FloatArray {
+                val out = FloatArray(Morphology.TARGETS)
+                PsdMorphs.writeWeights(out, out.size, frame, builder.metadata, progress)
+                return out
+            }
+            val pushWeights = poseWeights(pushFrame, pushUp, 0.5f)
+            val pullWeights = poseWeights(pullFrame, pullUp, 0.5f)
+            val squatWeights = poseWeights(squatFrame, airSquat, 0.5f)
+
+            for ((label, w) in listOf("pushUp" to pushWeights, "pullUp" to pullWeights, "airSquat" to squatWeights)) {
+                assertTrue(
+                    "$preset $label muscle_biceps_triceps=${w[Morphology.MUSCLE_BICEPS_TRICEPS]} not active",
+                    w[Morphology.MUSCLE_BICEPS_TRICEPS] > 0.05f
+                )
+                assertTrue(
+                    "$preset $label muscle_quads_calves_glutes=${w[Morphology.MUSCLE_QUADS_CALVES_GLUTES]} not active",
+                    w[Morphology.MUSCLE_QUADS_CALVES_GLUTES] > 0.05f
+                )
+                assertTrue(
+                    "$preset $label muscle_abs_core=${w[Morphology.MUSCLE_ABS_CORE]} not active",
+                    w[Morphology.MUSCLE_ABS_CORE] > 0.05f
+                )
+            }
+            assertTrue(
+                "$preset pushUp elbow joint target not active: ${pushWeights[Morphology.JOINT_ELBOW_FLEX]}",
+                pushWeights[Morphology.JOINT_ELBOW_FLEX] > 0.15f
+            )
+            assertTrue(
+                "$preset airSquat knee/hip joint target not active: ${squatWeights[Morphology.JOINT_KNEE_HIP_FLEX]}",
+                squatWeights[Morphology.JOINT_KNEE_HIP_FLEX] > 0.15f
+            )
+
+            // Ring thickness: mean distance of the tube ring around the joint from its centroid,
+            // rest (bind) vs posed with the joint target active. Uniform radial LBS loss would
+            // fail this; the bend-plane PSD target restores the cross-section.
+            val shoulderX = when (preset) {
+                CharacterPreset.FEMALE_ATHLETIC -> 0.165f
+                CharacterPreset.MALE_ATHLETIC, CharacterPreset.MONK -> 0.186f
+            }
+            val upperLen = when (preset) {
+                CharacterPreset.FEMALE_ATHLETIC -> 0.2749f
+                CharacterPreset.MALE_ATHLETIC -> 0.2911f
+                CharacterPreset.MONK -> 0.3234f
+            }
+            val armRad = Math.toRadians(if (preset == CharacterPreset.MONK) 41.1247 else 0.0)
+            val armAxis = floatArrayOf(sin(armRad).toFloat(), -cos(armRad).toFloat(), 0f)
+            val elbowCenter = floatArrayOf(
+                shoulderX + armAxis[0] * upperLen, 1.4351f + armAxis[1] * upperLen, 0f
+            )
+            val kneeCenter = floatArrayOf(0.0889f, 0.4972f, 0f)
+            fun ringRadius(source: FloatArray, center: FloatArray, axis: FloatArray,
+                           radialMax: Float, minX: Float = -10f): Pair<Float, Int> {
+                val idx = ArrayList<Int>()
+                val verts = body.positions.size / 3
+                for (v in 0 until verts) {
+                    if (body.positions[v * 3] < minX) continue
+                    val px = body.positions[v * 3] - center[0]
+                    val py = body.positions[v * 3 + 1] - center[1]
+                    val pz = body.positions[v * 3 + 2] - center[2]
+                    val s = px * axis[0] + py * axis[1] + pz * axis[2]
+                    if (kotlin.math.abs(s) > 0.018f) continue
+                    val rx = px - axis[0] * s; val ry = py - axis[1] * s; val rz = pz - axis[2] * s
+                    val r = sqrt(rx * rx + ry * ry + rz * rz)
+                    if (r < 0.015f || r > radialMax) continue
+                    idx += v
+                }
+                var cx = 0f; var cy = 0f; var cz = 0f
+                for (v in idx) { cx += source[v * 3]; cy += source[v * 3 + 1]; cz += source[v * 3 + 2] }
+                val n = idx.size.coerceAtLeast(1)
+                cx /= n; cy /= n; cz /= n
+                var sum = 0f
+                for (v in idx) {
+                    val dx = source[v * 3] - cx; val dy = source[v * 3 + 1] - cy; val dz = source[v * 3 + 2] - cz
+                    sum += sqrt(dx * dx + dy * dy + dz * dz)
+                }
+                return (sum / n) to idx.size
+            }
+            val down = floatArrayOf(0f, -1f, 0f)
+            val pushSkinned = skinAll(body, pushPalette, bodyRemap, morphedPositions(body, pushWeights))
+            val (elbowRest, elbowN) = ringRadius(body.positions, elbowCenter, armAxis, 0.062f, shoulderX - 0.04f)
+            val (elbowPosed, _) = ringRadius(pushSkinned, elbowCenter, armAxis, 0.062f, shoulderX - 0.04f)
+            val elbowRatio = elbowPosed / elbowRest
+            println("ELBOW-DIAG $preset rest=${"%.4f".format(elbowRest)} posed=${"%.4f".format(elbowPosed)} n=$elbowN ratio=${"%.3f".format(elbowRatio)}")
+            assertTrue("$preset elbow ring too few verts: $elbowN", elbowN >= 12)
+            assertTrue(
+                "$preset elbow thickness at 90°+ flex is ${"%.1f".format(elbowRatio * 100)}% of rest",
+                elbowRatio in 0.95f..1.05f
+            )
+            val squatSkinned = skinAll(body, squatPalette, bodyRemap, morphedPositions(body, squatWeights))
+            val (kneeRest, kneeN) = ringRadius(body.positions, kneeCenter, down, 0.11f, 0f)
+            val (kneePosed, _) = ringRadius(squatSkinned, kneeCenter, down, 0.11f, 0f)
+            val kneeRatio = kneePosed / kneeRest
+            println("KNEE-DIAG $preset rest=${"%.4f".format(kneeRest)} posed=${"%.4f".format(kneePosed)} n=$kneeN ratio=${"%.3f".format(kneeRatio)}")
+            assertTrue("$preset knee ring too few verts: $kneeN", kneeN >= 15)
+            assertTrue(
+                "$preset knee thickness at 90°+ flex is ${"%.1f".format(kneeRatio * 100)}% of rest",
+                kneeRatio in 0.95f..1.05f
+            )
+            println(
+                "PSD-DIAG $preset pushBiceps=${"%.2f".format(pushWeights[Morphology.MUSCLE_BICEPS_TRICEPS])} " +
+                    "pushElbowW=${"%.2f".format(pushWeights[Morphology.JOINT_ELBOW_FLEX])} " +
+                    "squatLeg=${"%.2f".format(squatWeights[Morphology.MUSCLE_QUADS_CALVES_GLUTES])} " +
+                    "squatAbs=${"%.2f".format(squatWeights[Morphology.MUSCLE_ABS_CORE])} " +
+                    "squatKneeW=${"%.2f".format(squatWeights[Morphology.JOINT_KNEE_HIP_FLEX])} " +
+                    "elbowRatio=${"%.3f".format(elbowRatio)}($elbowN) kneeRatio=${"%.3f".format(kneeRatio)}($kneeN)"
+            )
+
+            // Peak muscular morphs on body and garment together: no garment poke-through.
+            val garmentRig = rig(preset.appearanceAssetPath)
+            val garmentNames = garmentRig.jointNodes.map { garmentRig.nodes[it].name }
+            val paletteIndexByName = bodyNames.withIndex().associate { (i, n) -> n to i }
+            val remap = IntArray(garmentNames.size) { paletteIndexByName.getValue(garmentNames[it]) }
+            fun peakWeights(winner: FloatArray): FloatArray {
+                val out = winner.copyOf()
+                for (slot in listOf(
+                    Morphology.MUSCLE_BICEPS_TRICEPS,
+                    Morphology.MUSCLE_QUADS_CALVES_GLUTES,
+                    Morphology.MUSCLE_ABS_CORE
+                )) out[slot] = 1f
+                return out
+            }
+            val peakCases: List<Triple<String, FloatArray, FloatArray>> = listOf(
+                Triple("pushUp", pushPalette, peakWeights(pushWeights)),
+                Triple("airSquat", squatPalette, peakWeights(squatWeights))
+            )
+            for ((poseName, pPalette, peak) in peakCases) {
+                val bodySk = skinAll(body, pPalette, bodyRemap, morphedPositions(body, peak))
+                val bodyNrm = skinNormals(body, pPalette, bodyRemap)
+                val gSk = skinAll(garment, pPalette, remap, morphedPositions(garment, peak))
+                val grid = TriGrid(gSk, garment.faces)
+                val bindGrid = TriGrid(garment.positions, garment.faces)
+                val isMonk = preset == CharacterPreset.MONK
+                val reach = if (isMonk) 0.15f else 0.04f
+                val maskDist = if (isMonk) 0.025f else 0.012f
+                val boundarySegs = ArrayList<Pair<Int, Int>>()
+                run {
+                    val edgeCount = HashMap<Long, Int>()
+                    var fi = 0
+                    while (fi < garment.faces.size) {
+                        for (e in 0 until 3) {
+                            val a = garment.faces[fi + e]; val b = garment.faces[fi + (e + 1) % 3]
+                            val lo = minOf(a, b); val hi = maxOf(a, b)
+                            val key = lo.toLong() shl 32 or hi.toLong()
+                            edgeCount[key] = (edgeCount[key] ?: 0) + 1
+                        }
+                        fi += 3
+                    }
+                    for ((key, count) in edgeCount) if (count == 1) {
+                        boundarySegs += (key shr 32).toInt() to key.toInt()
+                    }
+                }
+                fun boundaryDistance(px: Float, py: Float, pz: Float): Float {
+                    var best = Float.MAX_VALUE
+                    for ((a, b) in boundarySegs) {
+                        val ax = garment.positions[a * 3]; val ay = garment.positions[a * 3 + 1]; val az = garment.positions[a * 3 + 2]
+                        val bx = garment.positions[b * 3]; val by = garment.positions[b * 3 + 1]; val bz = garment.positions[b * 3 + 2]
+                        val abx = bx - ax; val aby = by - ay; val abz = bz - az
+                        val len2 = abx * abx + aby * aby + abz * abz
+                        val t = if (len2 > 0f) (((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / len2).coerceIn(0f, 1f) else 0f
+                        val dx = px - (ax + abx * t); val dy = py - (ay + aby * t); val dz = pz - (az + abz * t)
+                        val d = sqrt(dx * dx + dy * dy + dz * dz)
+                        if (d < best) best = d
+                    }
+                    return best
+                }
+                val rimMargin = if (isMonk) 0.025f else 0.006f
+                var pokes = 0
+                var worst = 0f
+                val verts = body.positions.size / 3
+                for (v in 0 until verts) {
+                    val bx = body.positions[v * 3]; val by = body.positions[v * 3 + 1]; val bz = body.positions[v * 3 + 2]
+                    if (bindGrid.nearestDistance(bx, by, bz) > maskDist) continue
+                    if (boundaryDistance(bx, by, bz) < rimMargin) continue
+                    // Bind coverage along the body normal; rims excluded by a 6mm (compression) margin.
+                    val (aheadBind, _) = bindGrid.rayRange(
+                        bx, by, bz, body.normals[v * 3], body.normals[v * 3 + 1], body.normals[v * 3 + 2]
+                    )
+                    if (aheadBind > maskDist + 0.002f) continue
+                    // Covered means wrapped, not merely near: the hit point on the cloth must sit
+                    // inside the garment boundary, matching the garment-sink gate's rim erosion.
+                    val hx = bx + body.normals[v * 3] * aheadBind
+                    val hy = by + body.normals[v * 3 + 1] * aheadBind
+                    val hz = bz + body.normals[v * 3 + 2] * aheadBind
+                    if (boundaryDistance(hx, hy, hz) < rimMargin) continue
+                    if (grid.nearestDistance(
+                            bodySk[v * 3], bodySk[v * 3 + 1], bodySk[v * 3 + 2]
+                        ) > reach) continue
+                    val (ahead, behind) = grid.rayRange(
+                        bodySk[v * 3], bodySk[v * 3 + 1], bodySk[v * 3 + 2],
+                        bodyNrm[v * 3], bodyNrm[v * 3 + 1], bodyNrm[v * 3 + 2]
+                    )
+                    if (!(behind > -1.0e30f && behind < -0.0015f && ahead > reach)) continue
+                    val cp = grid.nearestPoint(bodySk[v * 3], bodySk[v * 3 + 1], bodySk[v * 3 + 2]) ?: continue
+                    val ddx = cp[0] - bodySk[v * 3]; val ddy = cp[1] - bodySk[v * 3 + 1]; val ddz = cp[2] - bodySk[v * 3 + 2]
+                    if (ddx * ddx + ddy * ddy + ddz * ddz > 0.0004f) continue
+                    val depth = -(ddx * bodyNrm[v * 3] + ddy * bodyNrm[v * 3 + 1] + ddz * bodyNrm[v * 3 + 2])
+                    if (depth > 0.0015f) { pokes++; worst = maxOf(worst, depth) }
+                }
+                println("PEAK-POKE-DIAG $preset $poseName pokes=$pokes worst=${"%.2f".format(worst * 1000)}mm")
+                assertTrue("$preset $poseName peak muscular morphs poke garment: $pokes pokes worst ${"%.2f".format(worst * 1000)}mm",
+                    pokes == 0)
+            }
+        }
+    }
+
     private fun quatAt(array: FloatArray, node: Int): Quat =
         Quat(array[node * 4], array[node * 4 + 1], array[node * 4 + 2], array[node * 4 + 3])
 
@@ -1319,7 +1797,9 @@ class PresetRigTest {
 
     private class SkinnedPrim(
         val positions: FloatArray, val normals: FloatArray,
-        val joints: FloatArray, val weights: FloatArray, val faces: IntArray
+        val joints: FloatArray, val weights: FloatArray, val faces: IntArray,
+        val targetNames: List<String> = emptyList(),
+        val targets: List<FloatArray> = emptyList()
     )
 
     private fun readSkinnedPrim(path: String, meshName: String): SkinnedPrim {
@@ -1390,17 +1870,44 @@ class PresetRigTest {
             .getJSONArray("primitives").getJSONObject(0)
         val attrs = prim.getJSONObject("attributes")
         val indices = accessor(prim.getInt("indices"))
+        val namesArray = requireNotNull(mesh).optJSONObject("extras")?.optJSONArray("targetNames")
+        val targetNames = if (namesArray == null) emptyList()
+            else List(namesArray.length()) { namesArray.optString(it) }
+        val targetArray = prim.optJSONArray("targets")
+        val targets = if (targetArray == null) emptyList()
+            else List(targetArray.length()) { slot ->
+                accessor(targetArray.getJSONObject(slot).getInt("POSITION"))
+            }
         return SkinnedPrim(
             accessor(attrs.getInt("POSITION")),
             accessor(attrs.getInt("NORMAL")),
             accessor(attrs.getInt("JOINTS_0")),
             accessor(attrs.getInt("WEIGHTS_0")),
-            IntArray(indices.size) { indices[it].toInt() }
+            IntArray(indices.size) { indices[it].toInt() },
+            targetNames,
+            targets
         )
     }
 
-    private fun skinAll(prim: SkinnedPrim, palette: FloatArray, remap: IntArray): FloatArray {
-        val pos = prim.positions
+    /** Bind positions with the given morph weights folded in (float slots in asset order). */
+    private fun morphedPositions(prim: SkinnedPrim, weights: FloatArray): FloatArray {
+        val out = prim.positions.copyOf()
+        for (slot in prim.targets.indices) {
+            val w = weights.getOrElse(slot) { 0f }
+            if (w == 0f) continue
+            val delta = prim.targets[slot]
+            for (i in out.indices) out[i] += w * delta[i]
+        }
+        return out
+    }
+
+    private fun morphSlot(prim: SkinnedPrim, name: String): Int = prim.targetNames.indexOf(name)
+
+    private fun skinAll(
+        prim: SkinnedPrim, palette: FloatArray, remap: IntArray,
+        source: FloatArray = prim.positions
+    ): FloatArray {
+        val pos = source
         val out = FloatArray(pos.size)
         for (v in 0 until pos.size / 3) {
             var x = 0f; var y = 0f; var z = 0f
@@ -1649,6 +2156,12 @@ class PresetRigTest {
         Morphology.CHEST_VOLUME -> "ChestVolume"
         Morphology.WAIST_WIDTH -> "WaistWidth"
         Morphology.LIMB_THICKNESS -> "LimbThickness"
-        else -> "HeadScale"
+        Morphology.HEAD_SCALE -> "HeadScale"
+        Morphology.ARM_LOWERED -> "arm_lowered"
+        Morphology.JOINT_ELBOW_FLEX -> "joint_elbow_flex"
+        Morphology.JOINT_KNEE_HIP_FLEX -> "joint_knee_hip_flex"
+        Morphology.MUSCLE_BICEPS_TRICEPS -> "muscle_biceps_triceps"
+        Morphology.MUSCLE_QUADS_CALVES_GLUTES -> "muscle_quads_calves_glutes"
+        else -> "muscle_abs_core"
     }
 }

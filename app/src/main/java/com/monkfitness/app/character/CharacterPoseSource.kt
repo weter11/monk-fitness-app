@@ -5,6 +5,8 @@ import com.monkfitness.app.animation.SkeletonPose
 /** Supplies the engine frame to show, before any 2D projection; the pose carrier is reused. */
 fun interface CharacterPoseSource {
     fun pose(): SkeletonPose
+    /** Authored cycle fraction for the current frame; pose-driven morph weights read it. */
+    fun progress(): Float = 0f
 }
 
 /** Snapshot for the diagnostics screen; never read by the production UI. */

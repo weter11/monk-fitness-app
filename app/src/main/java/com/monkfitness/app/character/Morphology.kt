@@ -24,7 +24,9 @@ class Morphology(
     val id: String = "${token(muscleMass)}-${token(bodyFat)}-${token(build)}"
 
     /**
-     * Writes the weight of each of the asset's five targets into [out], in the asset's own order.
+     * Writes the weight of each of the asset's targets into [out], in the asset's own order.
+     * Shape controls occupy the first five slots; the pose-driven slots (arm_lowered and the
+     * PSD flexion/muscle targets) are zero here and filled per frame by [PsdMorphs].
      * Returns how many slots were written; a caller with fewer targets gets the prefix.
      */
     fun writeWeights(out: FloatArray, count: Int = out.size): Int {
@@ -53,12 +55,18 @@ class Morphology(
 
     companion object {
         /** The asset's morph targets, in the order the generator emits them. */
-        const val TARGETS = 5
+        const val TARGETS = 11
         const val SHOULDER_WIDTH = 0
         const val CHEST_VOLUME = 1
         const val WAIST_WIDTH = 2
         const val LIMB_THICKNESS = 3
         const val HEAD_SCALE = 4
+        const val ARM_LOWERED = 5
+        const val JOINT_ELBOW_FLEX = 6
+        const val JOINT_KNEE_HIP_FLEX = 7
+        const val MUSCLE_BICEPS_TRICEPS = 8
+        const val MUSCLE_QUADS_CALVES_GLUTES = 9
+        const val MUSCLE_ABS_CORE = 10
 
         /** Zero on every control: the build the preset's assets were authored and exported against. */
         val NEUTRAL = Morphology()

@@ -883,6 +883,7 @@ class CharacterSession(
         body.appearanceStage?.applyXray(skinMode)
 
         body.solveMuscles(frame)
+        body.uploadPoseMorphs(frame, standing = heldStanding)
 
         val retargetStart = System.nanoTime()
         mapper.boneMatrices(frame, body.unitsPerMetre, out = body.boneMatrices)
@@ -1373,6 +1374,22 @@ class CharacterSession(
             // The garment is swept outside the body at zero weights, so it takes the same weights.
             appearanceStage?.setMorphology(next)
             return true
+        }
+
+        /** Writes the pose-driven morph slots for this frame and re-uploads them to body + cloth. */
+        fun uploadPoseMorphs(pose: SkeletonPose, standing: Boolean) {
+            val weights = morphWeights ?: return
+            if (morphTargetsByRenderable.isEmpty()) return
+            frameProducer.writePoseMorphs(weights.weights, pose, standing)
+            morphTargetsByRenderable.forEach { (entity, count) ->
+                if (count <= 0) return@forEach
+                val renderable = renderableManager.getInstance(entity)
+                if (renderable == 0) return@forEach
+                val upload = weights.copyInto(morphUpload)
+                if (upload <= 0) return@forEach
+                renderableManager.setMorphWeights(renderable, morphUpload, 0)
+            }
+            appearanceStage?.setPoseMorphs(weights.weights)
         }
 
         /**

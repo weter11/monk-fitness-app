@@ -511,6 +511,17 @@ internal class AppearanceStage(
         return true
     }
 
+    /** Uploads the per-frame pose-driven morph slots (arm_lowered + PSD flexion/muscle targets). */
+    fun setPoseMorphs(weights: FloatArray): Boolean {
+        if (destroyed || parts.none { it.mesh.targets.isNotEmpty() }) return false
+        for (part in parts) {
+            if (part.mesh.targets.isEmpty()) continue
+            val renderable = renderableManager.getInstance(part.entity)
+            if (renderable != 0) renderableManager.setMorphWeights(renderable, weights, 0)
+        }
+        return true
+    }
+
     /**
      * Uploads the body's palette — the same matrices the skinned body was just given — to the one
      * skinning buffer every part reads. One upload per frame whatever the wardrobe is wearing.
