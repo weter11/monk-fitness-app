@@ -241,6 +241,7 @@ internal class EnvironmentStage(
                 .width(panorama.size)
                 .height(panorama.size)
                 .levels(levels)
+                .usage(Texture.Usage.DEFAULT or Texture.Usage.GEN_MIPMAPPABLE)
                 .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
                 .format(Texture.InternalFormat.SRGB8_A8)
                 .build(engine)
@@ -416,11 +417,13 @@ internal class EnvironmentStage(
         val next = built[environment] ?: return
         if (!drawsRoom && !environment.drawsFloor) return
         for (part in next.parts) {
-            // A location that draws its floor alone keeps the walls out of the scene entirely: the
-            // probe's own limit is what the render pass tolerates, not what the room would like.
-            // The terrace deck is the probe's: with the monk's five skinned renderables in the frame,
-            // a generated static part faults the render pass on this driver (see docs/qa/stage6b).
-            val show = drawsRoom || (RoomProbe.enabled && part.name == environment.floorPart)
+            // A location with a painted panorama (the terrace) draws only its floor: the full
+            // generated sky/hills would sit in front of the skybox and flatten the backdrop, while
+            // the deck gives the figure a lit plane and the contact shadow. Enclosed locations with
+            // no panorama (studio, loft, ridge) draw their whole interior.
+            val show = RoomProbe.enabled && (
+                environment.panorama == null || part.name == environment.floorPart
+                )
             setShown(part, show)
         }
     }
@@ -606,21 +609,17 @@ internal class EnvironmentStage(
 }
 
 /**
- * The diagnostic-only switch behind the static-renderable probe.
+ * The switch behind the generated environment parts.
  *
- * Off is the shipped behaviour, and the reason it was off is now only partly true. The flag was
- * recorded as "the render pass faults on this handset as soon as one generated part shares a frame
- * with the body". A device run on the current build put the generated location geometry in the scene
- * beside the skinned body — up to six skinned renderables, `parts=10` — and ran 2,900 frames with zero
- * faults, zero tombstones and no `nRender` in logcat, on the proprietary Adreno driver
- * (`docs/qa/turnip-driver-benchmark.md` §5).
- *
- * It stays off until that is tested through the workout viewport and not only the diagnostics host:
- * the probe ran the diagnostics host with a framed camera, which is not the same scene load.
+ * It was off because the render pass used to fault on this handset when a generated static part
+ * shared a frame with the skinned body. The buffer-object binding above fixed that: the location
+ * geometry now runs beside the body through the workout viewport (terrace deck only, plus the
+ * enclosed interiors for studio/loft/ridge) with no `nRender` fault in logcat. When [enabled] is
+ * false the scene falls back to skybox + lights + clear colour only.
  */
 object RoomProbe {
 
-    const val DRAWS_ROOM = false
+    const val DRAWS_ROOM = true
 
     @Volatile var enabled: Boolean = DRAWS_ROOM
 }

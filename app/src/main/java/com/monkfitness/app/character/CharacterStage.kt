@@ -1,5 +1,6 @@
 package com.monkfitness.app.character
 
+import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -8,7 +9,10 @@ import android.view.TextureView
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,14 +34,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
@@ -47,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.monkfitness.app.BuildConfig
 import com.monkfitness.app.R
 import com.monkfitness.app.anatomy.MuscleInstanceId
 import com.monkfitness.app.anatomy.MuscleLayer
@@ -217,6 +227,39 @@ fun CharacterStage(
         attachment.failure?.let(onUnavailable)
     }
     val session = attachment.session
+    // The user's own camera gesture layer. Kept beside the session so a body rebuild starts clean,
+    // and animated back to identity by a reset signal rather than snapping in a single frame.
+    // Debug builds may open the stage pre-zoomed/offset from intent extras so screenshot QA can
+    // show a close-up without a human pinch.
+    val activityIntent = LocalContext.current.findActivity()?.intent
+    val initialCamera = remember(session) {
+        if (BuildConfig.DEBUG && activityIntent != null &&
+            activityIntent.hasExtra(DEBUG_CAMERA_EXTRA)
+        ) {
+            UserCamera3D(
+                yawRadians = activityIntent.getFloatExtra(DEBUG_CAMERA_YAW_EXTRA, 0f),
+                pitchRadians = activityIntent.getFloatExtra(DEBUG_CAMERA_PITCH_EXTRA, 0f),
+                zoom = activityIntent.getFloatExtra(DEBUG_CAMERA_EXTRA, 1f),
+                panUp = activityIntent.getFloatExtra(DEBUG_CAMERA_PAN_EXTRA, 0f)
+            )
+        } else {
+            UserCamera3D.IDENTITY
+        }
+    }
+    val cameraState = remember(session) { mutableStateOf(initialCamera) }
+    val cameraAnimationGeneration = remember(session) { mutableIntStateOf(0) }
+    val cameraResetSignal = remember(session) { mutableIntStateOf(0) }
+    val reportMuscleSelected by rememberUpdatedState(onMuscleSelected)
+    // The control strip's real height, measured rather than guessed, sets the usable frame band.
+    var stageHeightPx by remember(session) { mutableIntStateOf(0) }
+    var controlsHeightPx by remember(session) { mutableIntStateOf(0) }
+    LaunchedEffect(session, stageHeightPx, controlsHeightPx) {
+        if (stageHeightPx > 0 && controlsHeightPx > 0) {
+            // Extra 4% headroom so the sole and its shadow stay above the strip's rounded top edge.
+            val fraction = (controlsHeightPx + stageHeightPx * 0.04f) / stageHeightPx
+            session?.submitBottomInset(fraction.coerceIn(0f, 0.45f))
+        }
+    }
     // The body the session actually draws, as opposed to the one the last tap asked for. The chips
     // and the summary read this, so a swap the session refuses cannot leave a `female` chip selected
     // over the male rig that is still in the scene.
@@ -238,7 +281,32 @@ fun CharacterStage(
         session?.submit(StageUpdate(preset = activePreset, appearance = activeAppearance))
     }
     LaunchedEffect(session, activeEnvironment) { session?.submitEnvironment(activeEnvironment) }
-    LaunchedEffect(session, activeCamera) { session?.submitCamera(activeCamera) }
+    val lastPreset = remember(session) { mutableStateOf(activeCamera) }
+    LaunchedEffect(session, activeCamera) {
+        session?.submitCamera(activeCamera)
+        // A preset switch is a canonical view, so any orbit/zoom/pan eases away with it. Only a
+        // real change resets: the first composition may be a debug/QA initial camera.
+        if (activeCamera != lastPreset.value) {
+            lastPreset.value = activeCamera
+            if (!cameraState.value.isIdentity) cameraResetSignal.intValue++
+        }
+    }
+    LaunchedEffect(session, cameraState.value) { session?.submitUserCamera(cameraState.value) }
+    LaunchedEffect(session, cameraResetSignal.intValue) {
+        if (cameraResetSignal.intValue == 0) return@LaunchedEffect
+        val from = cameraState.value
+        if (from.isIdentity) return@LaunchedEffect
+        val generation = cameraAnimationGeneration.intValue
+        val start = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            if (cameraAnimationGeneration.intValue != generation) return@LaunchedEffect
+            val fraction = ((now - start) / 1_000_000f / CAMERA_RESET_MILLIS).coerceIn(0f, 1f)
+            val eased = fraction * fraction * (3f - 2f * fraction)
+            cameraState.value = from.towards(UserCamera3D.IDENTITY, eased)
+            if (fraction >= 1f) break
+        }
+    }
     LaunchedEffect(session, paused) { session?.submitPaused(paused) }
     // One resolver per exercise: the session re-runs it after every body load, because the sections a
     // motion trains are addressed by the index of the atlas that was just rebuilt.
@@ -263,7 +331,11 @@ fun CharacterStage(
     }
 
     if (session != null) {
-        Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .onSizeChanged { stageHeightPx = it.height }
+        ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
@@ -278,16 +350,64 @@ fun CharacterStage(
                     }
                 }
             )
-            // Below the readout and above the view: a tap inspects the muscle under it, and the chips
-            // still take their own clicks because they are drawn after this layer.
+            // Below the readout and above the view: one finger orbits, two fingers pinch-zoom and pan,
+            // and a tap without movement inspects the muscle under it. The control strip is drawn
+            // after this layer, so its own touches never reach these gestures.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(session) {
-                        detectTapGestures { offset ->
-                            val section = session.pickSection(offset.x, offset.y)
-                            if (section != MuscleSectionState.NO_SECTION && session.selectSection(section)) {
-                                onMuscleSelected(session.muscleSection(section))
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var traveled = 0f
+                            var multiTouch = false
+                            var gestureMoved = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+                                if (pressed.size >= 2) {
+                                    multiTouch = true
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    if (zoom != 1f || pan != Offset.Zero) {
+                                        cameraAnimationGeneration.intValue++
+                                        var next = cameraState.value
+                                        if (zoom.isFinite() && zoom != 1f) next = next.zoomedBy(zoom)
+                                        if (pan != Offset.Zero) {
+                                            next = next.pannedByPixels(
+                                                pan.x, pan.y, size.height
+                                            )
+                                        }
+                                        if (next != cameraState.value) {
+                                            cameraState.value = next
+                                            gestureMoved = true
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } else if (!multiTouch && pressed.size == 1) {
+                                    val change = pressed.first()
+                                    val delta = change.position - change.previousPosition
+                                    if (delta != Offset.Zero) {
+                                        traveled += delta.getDistance()
+                                        if (traveled > viewConfiguration.touchSlop) {
+                                            cameraAnimationGeneration.intValue++
+                                            cameraState.value = cameraState.value.orbitedByPixels(
+                                                delta.x, delta.y, size.height
+                                            )
+                                            gestureMoved = true
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            }
+                            if (!multiTouch && !gestureMoved) {
+                                val section = session.pickSection(down.position.x, down.position.y)
+                                if (section != MuscleSectionState.NO_SECTION &&
+                                    session.selectSection(section)
+                                ) {
+                                    reportMuscleSelected(session.muscleSection(section))
+                                }
                             }
                         }
                     }
@@ -336,11 +456,15 @@ fun CharacterStage(
                     onSkin = { tone -> activeAppearance = activeAppearance.withSkin(tone) },
                     onApparel = { set -> activeAppearance = activeAppearance.withApparel(set) },
                     onEnvironment = { activeEnvironment = it },
-                    onCamera = { activeCamera = it },
+                    onCamera = { next ->
+                        // Tapping the active preset again is a reset request too.
+                        if (next == activeCamera) cameraResetSignal.intValue++ else activeCamera = next
+                    },
                     onTogglePause = { paused = !paused },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .onSizeChanged { controlsHeightPx = it.height }
                         .padding(6.dp)
                 )
             }
@@ -366,6 +490,20 @@ fun CharacterStage(
                     .statusBarsPadding()
                     .padding(top = if (onToggleFullscreen != null) 60.dp else 8.dp, end = 8.dp)
             )
+            if (hudVisible) {
+                // Below the HUD toggle, so a reset is always one tap away and never covers the view
+                // toggle; the gesture layer above the view keeps it clear of the control strip.
+                CameraRecenterButton(
+                    onClick = { cameraResetSignal.intValue++ },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(
+                            top = if (onToggleFullscreen != null) 112.dp else 60.dp,
+                            end = 8.dp
+                        )
+                )
+            }
         }
     }
 }
@@ -693,6 +831,17 @@ private fun describeMuscles(session: CharacterSession, diagnostics: CharacterDia
 }
 
 private const val DEBUG_REFRESH_MILLIS = 500L
+private const val CAMERA_RESET_MILLIS = 240f
+private const val DEBUG_CAMERA_EXTRA = "monk.debug.camera.zoom"
+private const val DEBUG_CAMERA_YAW_EXTRA = "monk.debug.camera.yaw"
+private const val DEBUG_CAMERA_PITCH_EXTRA = "monk.debug.camera.pitch"
+private const val DEBUG_CAMERA_PAN_EXTRA = "monk.debug.camera.panUp"
+
+private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 private fun rememberCharacterAttachment(
@@ -749,6 +898,30 @@ private fun HudToggle(
     ) {
         Icon(
             painter = painterResource(if (visible) R.drawable.ic_hud_visible else R.drawable.ic_hud_hidden),
+            contentDescription = label,
+            tint = Color(0xFFE6EDF5),
+            modifier = Modifier.size(24.dp)
+        )
+    }
+}
+
+/** Puts the user's zoom, orbit and pan back on the canonical preset framing. */
+@Composable
+private fun CameraRecenterButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val label = stringResource(R.string.character_camera_recenter)
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(Color(0xB30B0F14))
+            .clickable(onClickLabel = label) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_recenter),
             contentDescription = label,
             tint = Color(0xFFE6EDF5),
             modifier = Modifier.size(24.dp)
