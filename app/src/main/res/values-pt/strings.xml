@@ -1272,6 +1272,7 @@
 
     <string name="character_debug_preset_monk">monge</string>
     <string name="character_debug_preset_female">mulher</string>
+    <string name="character_camera_recenter">Recentrar câmera</string>
     <string name="character_fullscreen_enter">Ecrã inteiro</string>
     <string name="character_fullscreen_exit">Sair do ecrã inteiro</string>
     <string name="character_hud_hide">Ocultar controlos</string>

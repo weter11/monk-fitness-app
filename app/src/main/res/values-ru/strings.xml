@@ -1265,6 +1265,7 @@
 
     <string name="character_debug_preset_monk">монах</string>
     <string name="character_debug_preset_female">женский</string>
+    <string name="character_camera_recenter">Центрировать камеру</string>
     <string name="character_fullscreen_enter">Полный экран</string>
     <string name="character_fullscreen_exit">Выйти из полноэкранного режима</string>
     <string name="character_hud_hide">Скрыть элементы управления</string>
