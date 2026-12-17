@@ -303,6 +303,9 @@ internal class AppearanceStage(
         builder.enableSkinningBuffers(true).skinning(shared, asset.jointNames.size, 0)
         if (morph != null) builder.morphing(morph)
         builder.build(engine, entity)
+        val renderable = engine.renderableManager.getInstance(entity)
+        engine.renderableManager.setCastShadows(renderable, shaded)
+        engine.renderableManager.setReceiveShadows(renderable, shaded)
     }
 
     /** The part's AABB in Filament's centre-and-half-extent form; a zero extent is refused. */

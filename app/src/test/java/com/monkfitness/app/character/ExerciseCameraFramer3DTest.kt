@@ -168,12 +168,23 @@ class ExerciseCameraFramer3DTest {
         val dragged = UserCamera3D.IDENTITY.orbitedByPixels(120f, -90f, 800)
         assertTrue("horizontal drag must change yaw", abs(dragged.yawRadians) > 0.1f)
         assertTrue("upward drag must raise the camera", dragged.pitchRadians > 0.05f)
+        // Drag sensitivity doubled: 120 px across an 800 px viewport is 0.84 rad of yaw, and 90 px
+        // vertically is 0.63 rad of tilt.
+        assertEquals(0.84f, dragged.yawRadians, 1e-3f)
+        assertEquals(0.63f, dragged.pitchRadians, 1e-3f)
         val orbited = dragged.applyTo(canonical)
         assertEquals("orbit holds the target", baseTarget[0], orbited.targetX, 1e-3f)
         assertEquals(baseTarget[1], orbited.targetY, 1e-3f)
         assertEquals(baseTarget[2], orbited.targetZ, 1e-3f)
         assertEquals("orbit holds the distance", baseDistance, distance(orbited), 1e-3f)
         assertNotEquals("orbit moves the eye", canonical.eyeX, orbited.eyeX, 1e-3f)
+        val levelOrbit = UserCamera3D.IDENTITY.orbitedByPixels(120f, 0f, 800).applyTo(canonical)
+        assertEquals(
+            "orbiting must keep the eye at the same elevation (never mirrored through the aim point)",
+            canonical.eyeY - canonical.targetY,
+            levelOrbit.eyeY - levelOrbit.targetY,
+            1e-3f
+        )
 
         // Horizontal rotation is free all the way round; a full turn comes back to the start.
         val turn = 2f * PI.toFloat()
@@ -188,6 +199,11 @@ class ExerciseCameraFramer3DTest {
         val down = UserCamera3D.IDENTITY.orbitedByPixels(0f, 100_000f, 800)
         assertEquals(UserCamera3D.MAX_PITCH_RADIANS, up.pitchRadians, 1e-4f)
         assertEquals(-UserCamera3D.MAX_PITCH_RADIANS, down.pitchRadians, 1e-4f)
+        assertTrue(
+            "tilting all the way down must keep the eye above the deck",
+            down.applyTo(canonical).eyeY >= UserCamera3D.MIN_EYE_HEIGHT_METRES - 1e-4f
+        )
+        assertTrue("tilting up keeps the eye above the aim point", up.applyTo(canonical).eyeY > canonical.eyeY)
 
         // Pan moves the aim point vertically and laterally without changing the eye-target distance.
         val panned = UserCamera3D.IDENTITY.pannedByPixels(80f, -140f, 800)

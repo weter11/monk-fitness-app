@@ -98,8 +98,10 @@ class EnvironmentSwitchTest {
         val mesh = EnvironmentGeometry.build(environment)
         val names = mesh.parts.map { it.name }
         assertTrue("the default location has no hills: $names", names.contains("Hills"))
-        assertTrue("the default location has no sky: $names", names.contains("Sky"))
+        assertTrue("the default location has no parapet: $names", names.contains("Parapet"))
         assertTrue("the default location has no deck: $names", names.contains("Deck"))
+        // The sky is the cubemap skybox now, not a generated dome.
+        assertFalse("an outdoor terrace must not draw an in-scene sky shell: $names", names.contains("Sky"))
         assertFalse("an outdoor terrace must not draw a ceiling: $names", names.contains("Ceiling"))
     }
 }

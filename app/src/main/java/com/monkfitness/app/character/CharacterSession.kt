@@ -550,7 +550,7 @@ class CharacterSession(
     private fun configureScene() {
         // The location owns the key/fill/rim lights and the ambient term: even before any asset
         // exists, the body's PBR pass needs all four, so they are built with the scene.
-        val stage = EnvironmentStage(engine, scene, renderer)
+        val stage = EnvironmentStage(engine, scene, renderer, context.assets)
         environmentStage = stage
         environmentError = stage.prepareLights()
 
@@ -560,8 +560,8 @@ class CharacterSession(
         // if the figure were floating.
         view.setShadowingEnabled(true)
         view.setSoftShadowOptions(View.SoftShadowOptions().apply {
-            penumbraScale = 2.0f
-            penumbraRatioScale = 1.6f
+            penumbraScale = 1.0f
+            penumbraRatioScale = 1.0f
         })
         view.setAntiAliasing(View.AntiAliasing.FXAA)
         // A view with no scene draws nothing at all: the surface keeps its default black and even
@@ -1002,6 +1002,14 @@ class CharacterSession(
         var assetLoader: AssetLoader? = null
         var asset: FilamentAsset? = null
         var skinnedRenderables: IntArray = IntArray(0)
+
+        /**
+         * The asset's own ground quad renderables. Every drawn environment supplies its own floor, so
+         * the stale white GLB quad is taken out of the scene in [attach]; it would otherwise sit at
+         * the same height as the deck, hide its tiles and swallow the contact shadow. The asset file
+         * is untouched — only the live entities are held off the scene.
+         */
+        var groundRenderables: IntArray = IntArray(0)
         var morphTargetsByRenderable: Map<Int, Int> = emptyMap()
         var boneMatrices = FloatArray(0)
         var boneBuffer: FloatBuffer = ByteBuffer.allocateDirect(16)
@@ -1116,13 +1124,16 @@ class CharacterSession(
                 val skinnedNames = rig.skinnedNodes.map { rig.nodes[it].name }.toSet()
                 skinnedRenderables = loaded.renderableEntities
                     .filter { loaded.getName(it) in skinnedNames }.toIntArray()
+                groundRenderables = loaded.renderableEntities
+                    .filter { loaded.getName(it) == GROUND_MESH_NAME }.toIntArray()
                 if (skinnedRenderables.isEmpty()) return "$assetPath has no skinned renderable"
                 // The figure is what casts onto the ground floor; the room's own parts never cast.
                 // It also receives, which is what puts the chin's shade on the neck and the arms'
                 // shade on the torso: without self-receipt a directional key flattens the body.
                 for (entity in skinnedRenderables) {
-                    engine.renderableManager.setCastShadows(entity, true)
-                    engine.renderableManager.setReceiveShadows(entity, true)
+                    val renderable = engine.renderableManager.getInstance(entity)
+                    engine.renderableManager.setCastShadows(renderable, true)
+                    engine.renderableManager.setReceiveShadows(renderable, true)
                 }
 
                 morphTargetsByRenderable = skinnedRenderables.associateWith { entity ->
@@ -1185,6 +1196,7 @@ class CharacterSession(
             }
             inScene = false
             asset = null
+            groundRenderables = IntArray(0)
             assetLoader?.destroy()
             assetLoader = null
             // Everything that addressed the freed objects goes with them.
@@ -1220,6 +1232,8 @@ class CharacterSession(
         fun attach() {
             if (inScene) return
             asset?.let { scene.addEntities(it.entities) }
+            // The environment draws the floor the figure stands on.
+            if (groundRenderables.isNotEmpty()) scene.removeEntities(groundRenderables)
             appearanceStage?.attach()
             tubeMesh?.attach()
             muscleStage?.attach()
@@ -1584,6 +1598,9 @@ class CharacterSession(
     private companion object {
         /** The tag a device run greps for: one line per completed rig swap. */
         const val TAG = "CharacterSession"
+
+        /** The humanoid GLBs' built-in ground quad node, superseded by the environment's floor. */
+        const val GROUND_MESH_NAME = "Ground"
 
         /**
          * Which contraction channel a section key rides, `channel * sides + side`, or `-1` for a group

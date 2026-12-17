@@ -1,93 +1,111 @@
 package com.monkfitness.app.character
 
+import kotlin.math.abs
+import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * The terrace backdrop is painted, not built: six deterministic cubemap faces with a stone rail at
- * the horizon, mountains behind it and a warm sky above. These gates read the pixels the stage
- * uploads, so an empty or flat panorama fails instead of becoming the grey void it replaces.
- */
 class ShaolinTerracePanoramaTest {
 
-    private val size = 128
-    private val panorama = ShaolinTerracePanorama.build(size)
-
-    private fun pixel(face: Int, x: Int, y: Int): FloatArray {
-        val at = (y * size + x) * 4
-        return panorama.faces[face].copyOfRange(at, at + 4)
+    @Test
+    fun everyFaceIsCrispAndTheHorizonIsSmoothAllTheWayRound() {
+        val panorama = ShaolinTerracePanorama.forId(ShaolinTerracePanorama.ID)
+        assertNotNull(panorama)
+        panorama!!
+        assertEquals(1024, panorama.size)
+        assertEquals(6, panorama.faces.size)
+        for (face in panorama.faces) {
+            assertEquals(panorama.size * panorama.size * 4, face.size)
+        }
+        // A ring just above the horizon: with a clean sky gradient the colour barely changes with
+        // azimuth. Painted pillars/roof bands used to show up as large swings around this ring.
+        val ring = (0 until 36).map { step ->
+            val angle = step / 36.0 * Math.PI * 2
+            val luminance = luminance(panorama, cos = kotlin.math.cos(angle).toFloat(), sin = kotlin.math.sin(angle).toFloat(), elevation = 0.12f)
+            luminance
+        }
+        val spread = ring.max() - ring.min()
+        // Luminance is on the 0..255 byte scale; a clean sky with only the sun glow varying around
+        // the ring stays within a couple of levels.
+        assertTrue("horizon ring swings by $spread around the compass", spread < 6f)
     }
 
     @Test
-    fun theTerraceHasASkyAboveAndStoneAtTheHorizon() {
-        // +Y face centre looks straight up; the balustrade is authored in a frame dropped 0.13 rad
-        // below the true horizon, which at 128 px per 90-degree face is ~19 rows under the +Z centre.
-        // Scan that band rather than pinning one row: the cubemap is painted top-down, and a one-row
-        // assertion is a test of the row convention, not of the rail.
-        val zenith = pixel(2, size / 2, size / 2)
-        val horizon = (size / 2 - 8..size / 2 + 28)
-            .map { pixel(4, size / 2, it) }
-            .filter { it[0] in 0.15f..0.75f }
-            .maxByOrNull { it[0] - it[2] }
-        assertNotNull("the terrace must paint a mid-tone stone rail near the horizon", horizon)
-        val rail = horizon!!
-        println("terrace zenith=${zenith.take(3)} horizon=${rail.take(3)}")
+    fun theSkyIsWarmAtTheHorizonAndBlueAtTheZenith() {
+        val panorama = ShaolinTerracePanorama.build(size = 256)
+        val horizon = rgb(panorama, 0f, 0.02f, 1f)
+        val zenith = rgb(panorama, 0f, 1f, 0f)
+        val below = rgb(panorama, 0f, -0.9f, 0f)
 
-        assertTrue("the zenith must be blue sky, not the clear colour", zenith[2] > zenith[0] + 0.10f)
-        assertTrue("the horizon rail must be warm stone", rail[0] > rail[2])
-        assertTrue("the rail must be a mid-tone, not black or white", rail[0] in 0.15f..0.75f)
-        assertTrue("the rail and the sky must contrast", kotlin.math.abs(zenith[2] - rail[2]) > 0.10f)
+        assertTrue("horizon should be warm: $horizon", horizon[0] > horizon[2] + 20)
+        assertTrue("horizon should be bright: $horizon", horizon[0] > 180)
+        assertTrue("zenith should be blue: $zenith", zenith[2] > zenith[0] + 40)
+        assertTrue("below the horizon should be muted haze, not black: $below", below[0] in 80..200 && below[2] in 80..200)
     }
 
     @Test
-    fun everyFaceIsFiniteAndFullyOpaque() {
-        for ((face, pixels) in panorama.faces.withIndex()) {
-            for (index in pixels.indices step 4) {
-                val red = pixels[index]
-                val green = pixels[index + 1]
-                val blue = pixels[index + 2]
-                val alpha = pixels[index + 3]
-                assertTrue("face $face texel ${index / 4} is not finite", red.isFinite() && green.isFinite() && blue.isFinite())
-                assertTrue("face $face texel ${index / 4} is negative", red >= 0f && green >= 0f && blue >= 0f)
-                assertEquals("face $face texel ${index / 4} is transparent", 1f, alpha, 0f)
+    fun theSunGlowSitsWhereTheKeyLightComesFrom() {
+        val panorama = ShaolinTerracePanorama.build(size = 256)
+        val sunward = rgb(panorama, 0.38f, 0.68f, -0.62f)
+        val away = rgb(panorama, -0.38f, 0.68f, 0.62f)
+        assertTrue("sunward sky should be brighter: $sunward vs $away", lum(sunward) > lum(away) + 20)
+    }
+
+    @Test
+    fun otherRoomsDoNotGetATerracePanorama() {
+        assertNull(ShaolinTerracePanorama.forId("studio"))
+        assertNull(ShaolinTerracePanorama.forId("loft"))
+        assertNull(ShaolinTerracePanorama.forId("himalayas"))
+    }
+
+    private fun luminance(panorama: ShaolinTerracePanorama, cos: Float, sin: Float, elevation: Float): Float {
+        val horizontal = sqrt(1f - elevation * elevation)
+        val rgb = rgb(panorama, cos * horizontal, elevation, sin * horizontal)
+        return lum(rgb)
+    }
+
+    private fun lum(rgb: IntArray): Float = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2]
+
+    private fun rgb(panorama: ShaolinTerracePanorama, dx: Float, dy: Float, dz: Float): IntArray {
+        val length = sqrt(dx * dx + dy * dy + dz * dz)
+        val x = dx / length
+        val y = dy / length
+        val z = dz / length
+        val ax = abs(x)
+        val ay = abs(y)
+        val az = abs(z)
+        val face: Int
+        val u: Float
+        val v: Float
+        when {
+            ax >= ay && ax >= az -> if (x > 0) {
+                face = 0; u = -z / ax; v = -y / ax
+            } else {
+                face = 1; u = z / ax; v = -y / ax
+            }
+            ay >= ax && ay >= az -> if (y > 0) {
+                face = 2; u = x / ay; v = z / ay
+            } else {
+                face = 3; u = x / ay; v = -z / ay
+            }
+            else -> if (z > 0) {
+                face = 4; u = x / az; v = -y / az
+            } else {
+                face = 5; u = -x / az; v = -y / az
             }
         }
-    }
-
-    @Test
-    fun thePanoramaIsDeterministic() {
-        val again = ShaolinTerracePanorama.build(size)
-        for (face in panorama.faces.indices) {
-            assertTrue("face $face changed between builds", panorama.faces[face].contentEquals(again.faces[face]))
-        }
-    }
-
-    @Test
-    fun theUploadUsesEightBitSrgbRows() {
-        assertEquals("black", 0, ShaolinTerracePanorama.srgbByte(0f).toInt() and 0xFF)
-        assertEquals("mid grey", 188, ShaolinTerracePanorama.srgbByte(0.5f).toInt() and 0xFF)
-        assertEquals("white", 255, ShaolinTerracePanorama.srgbByte(1f).toInt() and 0xFF)
-        assertEquals("over-range clips to white", 255, ShaolinTerracePanorama.srgbByte(3f).toInt() and 0xFF)
-        val bytes = panorama.srgbBytes()
-        assertEquals("one cubemap face per face", 6, bytes.size)
-        for (face in bytes) assertEquals("RGBA rows", size * size * 4, face.size)
-        // The zenith is a blue sky, so the +Y face centre's blue byte exceeds its red byte.
-        val centre = (size / 2 * size + size / 2) * 4
-        val zenith = panorama.faces[2]
-        val zenithAt = (size / 2 * size + size / 2) * 4
-        assertTrue(zenith[zenithAt + 2] > zenith[zenithAt])
-        assertEquals(ShaolinTerracePanorama.srgbByte(zenith[zenithAt]).toInt() and 0xFF, bytes[2][centre].toInt() and 0xFF)
-    }
-
-    @Test
-    fun onlyTheTerraceAsksForTheShaolinPanorama() {
-        assertEquals(ShaolinTerracePanorama.ID, CharacterEnvironment.OUTDOOR_TERRACE.panorama)
-        assertNotNull(ShaolinTerracePanorama.forId(CharacterEnvironment.OUTDOOR_TERRACE.panorama))
-        assertNull(ShaolinTerracePanorama.forId(CharacterEnvironment.STUDIO.panorama))
-        assertNull(ShaolinTerracePanorama.forId("not_a_place"))
-        assertNull("an interior never gets a cubemap", CharacterEnvironment.TRAINING_LOFT.panorama)
+        val size = panorama.size
+        val px = ((u + 1f) * 0.5f * size).toInt().coerceIn(0, size - 1)
+        val py = ((v + 1f) * 0.5f * size).toInt().coerceIn(0, size - 1)
+        val index = (py * size + px) * 4
+        val faceBytes = panorama.faces[face]
+        return intArrayOf(
+            faceBytes[index].toInt() and 0xFF,
+            faceBytes[index + 1].toInt() and 0xFF,
+            faceBytes[index + 2].toInt() and 0xFF
+        )
     }
 }

@@ -11,13 +11,22 @@ import kotlin.math.sqrt
 /** Which material a generated part draws with: a lit surface, or a full-bright glow. */
 enum class EnvironmentSurface { LIT, GLOW }
 
+/** Seamless PBR texture sets shipped for parts that need real surface detail instead of flat colour. */
+enum class EnvironmentTextureSet {
+    /** Warm laid stone tiles, four by four per repeat, with recessed mortar and bevelled edges. */
+    TERRACE_TILE,
+    /** Warm lime-plaster blocks for the terrace parapet and planters. */
+    TERRACE_STONE
+}
+
 /**
  * One generated part: its own vertex/index streams and the surface response it draws with.
  *
  * The layout is the one an unlit or lit glTF ubershader asks for — position, two UV sets and a
  * colour — so a part can be bound without a texture. `colors` is four bytes per vertex (RGBA, linear
- * space) and is where a part's albedo, its baked distance haze and its tile variation live: this stage
- * ships no textures at all.
+ * space) and is where a part's albedo, its baked distance haze and its tile variation live. A part
+ * that names a [textureSet] instead gets albedo/roughness/normal maps in its queue, sampled through
+ * `uv0`, with the vertex colour left white.
  */
 class EnvironmentPart(
     val name: String,
@@ -28,7 +37,8 @@ class EnvironmentPart(
     val normals: FloatArray,
     val uv0: FloatArray,
     val colors: ByteArray,
-    val indices: IntArray
+    val indices: IntArray,
+    val textureSet: EnvironmentTextureSet? = null
 ) {
 
     init {
@@ -120,7 +130,7 @@ object EnvironmentGeometry {
         CharacterEnvironment.TRAINING_LOFT ->
             EnvironmentInterior("loft", 7.5f, 7.5f, radial = false, floorY = 0f, ceilingY = 4.5f)
         CharacterEnvironment.OUTDOOR_TERRACE ->
-            EnvironmentInterior("deck", 7f, 7f, radial = false, floorY = 0f, ceilingY = 40f)
+            EnvironmentInterior("deck", 9.3f, 9.3f, radial = false, floorY = 0f, ceilingY = 40f)
         CharacterEnvironment.HIMALAYAN_RIDGE ->
             EnvironmentInterior("ridge", 8f, 8f, radial = true, floorY = 0f, ceilingY = 40f)
     }
@@ -454,89 +464,187 @@ object EnvironmentGeometry {
         )
     }
 
-    // ---- Terrace: plank deck, stone curb, noise terrain and a gradient sky dome ----
+    // ---- Terrace: tiled stone deck, plaster parapet, planters, distant hills, skybox sky ----
 
     private fun terrace(environment: CharacterEnvironment): EnvironmentMesh {
-        val half = 7f
-        val parts = ArrayList<EnvironmentPart>(4)
+        val half = 10f
+        val parts = ArrayList<EnvironmentPart>(5)
         parts += terraceDeck(half)
-        parts += terraceCurb(half, width = 0.6f)
-        parts += terraceHills(environment, innerRadius = 7.4f, outerRadius = 34f)
-        parts += terraceSky(environment, radius = 45f)
+        parts += terraceParapet(half)
+        parts += terracePlanters(half)
+        parts += terraceHedges(half)
+        parts += terraceHills(environment, innerRadius = half - 0.1f, outerRadius = 82f)
         return EnvironmentMesh(environment, parts)
     }
 
+    /** Tiled stone deck: one textured plane, subdivided so lit shading and shadow cues stay smooth. */
     private fun terraceDeck(half: Float): EnvironmentPart {
-        val planks = 78
-        val dz = 2 * half / planks
-        val segments = 7
+        val segments = 8
+        val tileMetres = 2.4f
         val builder = MeshBuilder()
-        for (plank in 0 until planks) {
-            val z0 = -half + plank * dz
-            val z1 = z0 + dz
-            // Per-plank tone is the deck's grain: deterministic, so a rebuild is byte-identical.
-            val tone = 0.40f * (0.82f + 0.30f * hash(plank, 7))
-            val colour = floatArrayOf(tone, tone * 0.74f, tone * 0.52f)
-            for (segment in 0 until segments) {
-                val x0 = -half + 2 * half * segment / segments
-                val x1 = -half + 2 * half * (segment + 1) / segments
+        for (ix in 0 until segments) {
+            val x0 = -half + 2 * half * ix / segments
+            val x1 = -half + 2 * half * (ix + 1) / segments
+            for (iz in 0 until segments) {
+                val z0 = -half + 2 * half * iz / segments
+                val z1 = -half + 2 * half * (iz + 1) / segments
                 builder.quad(
-                    EnvVertex(x0, 0f, z0, 0f, 1f, 0f, colour[0], colour[1], colour[2], x0, z0),
-                    EnvVertex(x1, 0f, z0, 0f, 1f, 0f, colour[0], colour[1], colour[2], x1, z0),
-                    EnvVertex(x1, 0f, z1, 0f, 1f, 0f, colour[0], colour[1], colour[2], x1, z1),
-                    EnvVertex(x0, 0f, z1, 0f, 1f, 0f, colour[0], colour[1], colour[2], x0, z1)
+                    EnvVertex(x0, 0f, z0, 0f, 1f, 0f, 1f, 1f, 1f, x0 / tileMetres, z0 / tileMetres),
+                    EnvVertex(x1, 0f, z0, 0f, 1f, 0f, 1f, 1f, 1f, x1 / tileMetres, z0 / tileMetres),
+                    EnvVertex(x1, 0f, z1, 0f, 1f, 0f, 1f, 1f, 1f, x1 / tileMetres, z1 / tileMetres),
+                    EnvVertex(x0, 0f, z1, 0f, 1f, 0f, 1f, 1f, 1f, x0 / tileMetres, z1 / tileMetres)
                 )
             }
         }
-        return builder.part("Deck", EnvironmentSurface.LIT, roughness = 0.66f)
+        return builder.part(
+            "Deck", EnvironmentSurface.LIT, roughness = 0.62f,
+            textureSet = EnvironmentTextureSet.TERRACE_TILE
+        )
     }
 
-    /** A stone curb around the deck: top, inner face and outer face, tiled without overlap. */
-    private fun terraceCurb(half: Float, width: Float): EnvironmentPart {
-        val outer = half + width
-        val top = 0.12f
-        val bottom = -0.45f
-        val shade = 0.30f
-        val warm = 0.34f
+    /**
+     * Low plaster parapet around the deck with a stone cap and posts at the corners and thirds. It
+     * sits at the deck's edge instead of framing the camera, so every canonical and full-orbit view
+     * stays inside the deck while the perimeter still reads as an outdoor rooftop terrace.
+     */
+    private fun terraceParapet(half: Float): EnvironmentPart {
+        val inner = half - 0.60f
+        val outer = half - 0.15f
+        val bottom = -0.55f
+        val top = 0.90f
         val builder = MeshBuilder()
-        fun topFace(x0: Float, z0: Float, x1: Float, z1: Float) {
+        val plaster = 1.6f
+
+        fun verticalFace(x0: Float, z0: Float, x1: Float, z1: Float, nx: Float, nz: Float, y0: Float, y1: Float) {
+            val length = sqrt((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0)) / plaster
             builder.quad(
-                EnvVertex(x0, top, z0, 0f, 1f, 0f, warm, shade, shade * 0.92f, 0f, 0f),
-                EnvVertex(x1, top, z0, 0f, 1f, 0f, warm, shade, shade * 0.92f, 1f, 0f),
-                EnvVertex(x1, top, z1, 0f, 1f, 0f, warm, shade, shade * 0.92f, 1f, 1f),
-                EnvVertex(x0, top, z1, 0f, 1f, 0f, warm, shade, shade * 0.92f, 0f, 1f)
+                EnvVertex(x0, y0, z0, nx, 0f, nz, 1f, 1f, 1f, 0f, y0 / plaster),
+                EnvVertex(x1, y0, z1, nx, 0f, nz, 1f, 1f, 1f, length, y0 / plaster),
+                EnvVertex(x1, y1, z1, nx, 0f, nz, 1f, 1f, 1f, length, y1 / plaster),
+                EnvVertex(x0, y1, z0, nx, 0f, nz, 1f, 1f, 1f, 0f, y1 / plaster)
             )
         }
-        topFace(-half, -outer, half, -half)
-        topFace(-half, half, half, outer)
-        topFace(-outer, -half, -half, half)
-        topFace(half, -half, outer, half)
-        topFace(-outer, -outer, -half, -half)
-        topFace(half, -outer, outer, -half)
-        topFace(-outer, half, -half, outer)
-        topFace(half, half, outer, outer)
-        fun face(
-            x0: Float, z0: Float, x1: Float, z1: Float,
-            nx: Float, nz: Float, y0: Float, y1: Float
-        ) {
+
+        fun topFace(x0: Float, z0: Float, x1: Float, z1: Float, y: Float) {
             builder.quad(
-                EnvVertex(x0, y0, z0, nx, 0f, nz, shade, shade, shade, 0f, y0),
-                EnvVertex(x1, y0, z1, nx, 0f, nz, shade, shade, shade, 1f, y0),
-                EnvVertex(x1, y1, z1, nx, 0f, nz, shade, shade, shade, 1f, y1),
-                EnvVertex(x0, y1, z0, nx, 0f, nz, shade, shade, shade, 0f, y1)
+                EnvVertex(x0, y, z0, 0f, 1f, 0f, 1f, 1f, 1f, x0 / plaster, z0 / plaster),
+                EnvVertex(x1, y, z0, 0f, 1f, 0f, 1f, 1f, 1f, x1 / plaster, z0 / plaster),
+                EnvVertex(x1, y, z1, 0f, 1f, 0f, 1f, 1f, 1f, x1 / plaster, z1 / plaster),
+                EnvVertex(x0, y, z1, 0f, 1f, 0f, 1f, 1f, 1f, x0 / plaster, z1 / plaster)
             )
         }
-        // Inner faces look at the deck; outer faces look away from it. The deck's own edge is closed by
-        // the inner face, so there is no second fascia to z-fight it.
-        face(-half, -half, half, -half, 0f, 1f, bottom, top)
-        face(half, half, -half, half, 0f, -1f, bottom, top)
-        face(-half, half, -half, -half, 1f, 0f, bottom, top)
-        face(half, -half, half, half, -1f, 0f, bottom, top)
-        face(-outer, -outer, outer, -outer, 0f, -1f, bottom, top)
-        face(outer, outer, -outer, outer, 0f, 1f, bottom, top)
-        face(-outer, outer, -outer, -outer, -1f, 0f, bottom, top)
-        face(outer, -outer, outer, outer, 1f, 0f, bottom, top)
-        return builder.part("Curb", EnvironmentSurface.LIT, roughness = 0.80f)
+
+        // Back (-Z), front (+Z), left (-X) and right (+X) wall strips, each with an inward and an
+        // outward face so the parapet is closed from both inside and outside the terrace.
+        verticalFace(-outer, -outer, outer, -outer, 0f, -1f, bottom, top)
+        verticalFace(-outer, -inner, outer, -inner, 0f, 1f, bottom, top)
+        verticalFace(-outer, outer, outer, outer, 0f, 1f, bottom, top)
+        verticalFace(-outer, inner, outer, inner, 0f, -1f, bottom, top)
+        verticalFace(-outer, -inner, -outer, inner, -1f, 0f, bottom, top)
+        verticalFace(-inner, -inner, -inner, inner, 1f, 0f, bottom, top)
+        verticalFace(outer, -inner, outer, inner, 1f, 0f, bottom, top)
+        verticalFace(inner, -inner, inner, inner, -1f, 0f, bottom, top)
+
+        // Stone cap: four strips with no overlap so their top faces never z-fight at the corners.
+        val capInner = inner - 0.06f
+        val capOuter = outer + 0.06f
+        val capTop = top + 0.11f
+        verticalFace(-capOuter, -capOuter, capOuter, -capOuter, 0f, -1f, top, capTop)
+        verticalFace(-capOuter, -capInner, capOuter, -capInner, 0f, 1f, top, capTop)
+        verticalFace(-capOuter, capOuter, capOuter, capOuter, 0f, 1f, top, capTop)
+        verticalFace(-capOuter, capInner, capOuter, capInner, 0f, -1f, top, capTop)
+        verticalFace(-capOuter, -capInner, -capOuter, capInner, -1f, 0f, top, capTop)
+        verticalFace(-capInner, -capInner, -capInner, capInner, 1f, 0f, top, capTop)
+        verticalFace(capOuter, -capInner, capOuter, capInner, 1f, 0f, top, capTop)
+        verticalFace(capInner, -capInner, capInner, capInner, -1f, 0f, top, capTop)
+        topFace(-capOuter, -capOuter, capOuter, -capInner, capTop)
+        topFace(-capOuter, capInner, capOuter, capOuter, capTop)
+        topFace(-capOuter, -capInner, -capInner, capInner, capTop)
+        topFace(capInner, -capInner, capOuter, capInner, capTop)
+
+        // Posts: four corners plus three along each side, and a cap block on each.
+        val mid = (inner + outer) * 0.5f
+        val postHalf = 0.27f
+        val postTop = 1.16f
+        val postCapTop = 1.27f
+        fun post(cx: Float, cz: Float) {
+            terraceStoneBox(builder, cx - postHalf, cz - postHalf, cx + postHalf, cz + postHalf, top - 0.30f, postTop)
+            terraceStoneBox(builder, cx - postHalf - 0.05f, cz - postHalf - 0.05f, cx + postHalf + 0.05f, cz + postHalf + 0.05f, postTop, postCapTop)
+        }
+        for (x in floatArrayOf(-mid, -6.3f, 0f, 6.3f, mid)) {
+            post(x, -mid)
+            post(x, mid)
+        }
+        for (z in floatArrayOf(-6.3f, 0f, 6.3f)) {
+            post(-mid, z)
+            post(mid, z)
+        }
+        return builder.part(
+            "Parapet", EnvironmentSurface.LIT, roughness = 0.82f,
+            textureSet = EnvironmentTextureSet.TERRACE_STONE
+        )
+    }
+
+    private fun terracePlanters(half: Float): EnvironmentPart {
+        val builder = MeshBuilder()
+        val halfSize = 0.55f
+        val capHalf = 0.62f
+        for (z in floatArrayOf(-half + 1.75f, half - 1.75f)) {
+            val x = -half + 1.75f
+            terraceStoneBox(builder, x - halfSize, z - halfSize, x + halfSize, z + halfSize, 0f, 0.56f)
+            terraceStoneBox(builder, x - capHalf, z - capHalf, x + capHalf, z + capHalf, 0.56f, 0.68f)
+        }
+        return builder.part(
+            "Planters", EnvironmentSurface.LIT, roughness = 0.85f,
+            textureSet = EnvironmentTextureSet.TERRACE_STONE
+        )
+    }
+
+    private fun terraceHedges(half: Float): EnvironmentPart {
+        val builder = MeshBuilder()
+        val halfSize = 0.47f
+        for (z in floatArrayOf(-half + 1.75f, half - 1.75f)) {
+            val x = -half + 1.75f
+            val x0 = x - halfSize
+            val x1 = x + halfSize
+            val z0 = z - halfSize
+            val z1 = z + halfSize
+            val y0 = 0.68f
+            val y1 = 0.98f
+            val leaf = floatArrayOf(0.11f, 0.26f, 0.07f)
+            fun v(px: Float, py: Float, pz: Float, nx: Float, ny: Float, nz: Float, u: Float, w: Float) =
+                EnvVertex(px, py, pz, nx, ny, nz, leaf[0], leaf[1], leaf[2], u, w)
+            builder.quad(v(x0, y0, z0, 0f, 0f, -1f, 0f, 0f), v(x1, y0, z0, 0f, 0f, -1f, 1f, 0f), v(x1, y1, z0, 0f, 0f, -1f, 1f, 1f), v(x0, y1, z0, 0f, 0f, -1f, 0f, 1f))
+            builder.quad(v(x0, y0, z1, 0f, 0f, 1f, 0f, 0f), v(x1, y0, z1, 0f, 0f, 1f, 1f, 0f), v(x1, y1, z1, 0f, 0f, 1f, 1f, 1f), v(x0, y1, z1, 0f, 0f, 1f, 0f, 1f))
+            builder.quad(v(x0, y0, z0, -1f, 0f, 0f, 0f, 0f), v(x0, y0, z1, -1f, 0f, 0f, 1f, 0f), v(x0, y1, z1, -1f, 0f, 0f, 1f, 1f), v(x0, y1, z0, -1f, 0f, 0f, 0f, 1f))
+            builder.quad(v(x1, y0, z0, 1f, 0f, 0f, 0f, 0f), v(x1, y0, z1, 1f, 0f, 0f, 1f, 0f), v(x1, y1, z1, 1f, 0f, 0f, 1f, 1f), v(x1, y1, z0, 1f, 0f, 0f, 0f, 1f))
+            builder.quad(v(x0, y1, z0, 0f, 1f, 0f, 0f, 0f), v(x1, y1, z0, 0f, 1f, 0f, 1f, 0f), v(x1, y1, z1, 0f, 1f, 0f, 1f, 1f), v(x0, y1, z1, 0f, 1f, 0f, 0f, 1f))
+        }
+        return builder.part("Hedges", EnvironmentSurface.LIT, roughness = 0.92f)
+    }
+
+    /** A textured stone box without a floor: sides and top, every face laid out in metres. */
+    private fun terraceStoneBox(
+        builder: MeshBuilder,
+        x0: Float,
+        z0: Float,
+        x1: Float,
+        z1: Float,
+        y0: Float,
+        y1: Float
+    ) {
+        val plaster = 1.6f
+        fun v(px: Float, py: Float, pz: Float, nx: Float, ny: Float, nz: Float, u: Float, w: Float) =
+            EnvVertex(px, py, pz, nx, ny, nz, 1f, 1f, 1f, u, w)
+        val width = (x1 - x0) / plaster
+        val depth = (z1 - z0) / plaster
+        val low = y0 / plaster
+        val high = y1 / plaster
+        builder.quad(v(x0, y0, z0, 0f, 0f, -1f, 0f, low), v(x1, y0, z0, 0f, 0f, -1f, width, low), v(x1, y1, z0, 0f, 0f, -1f, width, high), v(x0, y1, z0, 0f, 0f, -1f, 0f, high))
+        builder.quad(v(x0, y0, z1, 0f, 0f, 1f, 0f, low), v(x1, y0, z1, 0f, 0f, 1f, width, low), v(x1, y1, z1, 0f, 0f, 1f, width, high), v(x0, y1, z1, 0f, 0f, 1f, 0f, high))
+        builder.quad(v(x0, y0, z0, -1f, 0f, 0f, 0f, low), v(x0, y0, z1, -1f, 0f, 0f, depth, low), v(x0, y1, z1, -1f, 0f, 0f, depth, high), v(x0, y1, z0, -1f, 0f, 0f, 0f, high))
+        builder.quad(v(x1, y0, z0, 1f, 0f, 0f, 0f, low), v(x1, y0, z1, 1f, 0f, 0f, depth, low), v(x1, y1, z1, 1f, 0f, 0f, depth, high), v(x1, y1, z0, 1f, 0f, 0f, 0f, high))
+        builder.quad(v(x0, y1, z0, 0f, 1f, 0f, x0 / plaster, z0 / plaster), v(x1, y1, z0, 0f, 1f, 0f, x1 / plaster, z0 / plaster), v(x1, y1, z1, 0f, 1f, 0f, x1 / plaster, z1 / plaster), v(x0, y1, z1, 0f, 1f, 0f, x0 / plaster, z1 / plaster))
     }
 
     /**
@@ -545,8 +653,8 @@ object EnvironmentGeometry {
      * (inside the deck) and the figure.
      */
     private fun terraceHills(environment: CharacterEnvironment, innerRadius: Float, outerRadius: Float): EnvironmentPart {
-        val segments = 96
-        val rings = 12
+        val segments = 64
+        val rings = 8
         val builder = MeshBuilder()
         for (ring in 0 until rings) {
             val r0 = innerRadius + (outerRadius - innerRadius) * ring / rings
@@ -747,10 +855,14 @@ object EnvironmentGeometry {
 
     private fun terrainHeight(x: Float, z: Float): Float {
         val radius = sqrt(x * x + z * z)
-        val shore = smoothstep(7.4f, 10f, radius)
-        val t = ((radius - 7.4f) / (34f - 7.4f)).coerceIn(0f, 1f)
-        val rolling = (fractalNoise(x * 0.035f, z * 0.035f) - 0.5f) * (1.5f + 4.5f * t)
-        return -0.35f * (1f - shore) + shore * (t * t * 4.2f + rolling)
+        // The skirt tucks under the deck's outer edge and falls away, then rolls into low haze-covered
+        // hills: orbiting or tilting past the parapet always lands on ground, never on empty sky.
+        val shore = smoothstep(9.9f, 12.5f, radius)
+        val t = ((radius - 9.9f) / (82f - 9.9f)).coerceIn(0f, 1f)
+        val rolling = (fractalNoise(x * 0.035f, z * 0.035f) - 0.5f) * (1.0f + 2.6f * t)
+        // Low, haze-softened hills: a skyline under the parapet rather than a blue wall across it.
+        val ridge = smoothstep(0.30f, 1f, t) * (0.8f + 4.2f * fractalNoise(x * 0.018f + 3f, z * 0.018f - 2f))
+        return -0.55f * (1f - shore) + shore * (t * t * 2.2f + rolling + ridge)
     }
 
     /**
@@ -964,7 +1076,12 @@ private class MeshBuilder {
         colors.add(255.toByte())
     }
 
-    fun part(name: String, surface: EnvironmentSurface, roughness: Float): EnvironmentPart = EnvironmentPart(
+    fun part(
+        name: String,
+        surface: EnvironmentSurface,
+        roughness: Float,
+        textureSet: EnvironmentTextureSet? = null
+    ): EnvironmentPart = EnvironmentPart(
         name = name,
         surface = surface,
         roughness = roughness,
@@ -973,7 +1090,8 @@ private class MeshBuilder {
         normals = normals.toArray(),
         uv0 = uvs.toArray(),
         colors = colors.toArray(),
-        indices = indices.toArray()
+        indices = indices.toArray(),
+        textureSet = textureSet
     )
 
     private fun byte(value: Float): Byte = (value.coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()

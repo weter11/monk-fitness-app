@@ -142,10 +142,18 @@ data class UserCamera3D(
         val targetZ = canonical.targetZ +
             rightZ * panRight * visibleHeight + upZ * panUp * visibleHeight
 
+        val eyeX = targetX + dirX * distance
+        // `dir` points from the aim point towards the eye. Tilting down must never push the eye
+        // through the deck plane: the generated floor is single-sided, so a view from underneath
+        // would look straight through it into the sky box. A small clearance keeps the orbit above
+        // the ground at every tilt.
+        val eyeY = maxOf(targetY + dirY * distance, MIN_EYE_HEIGHT_METRES)
+        val eyeZ = targetZ + dirZ * distance
+
         return CameraView3D(
-            eyeX = targetX - dirX * distance,
-            eyeY = targetY - dirY * distance,
-            eyeZ = targetZ - dirZ * distance,
+            eyeX = eyeX,
+            eyeY = eyeY,
+            eyeZ = eyeZ,
             targetX = targetX,
             targetY = targetY,
             targetZ = targetZ,
@@ -172,8 +180,11 @@ data class UserCamera3D(
         /** Pan is bounded to one viewport height in each direction at the aim plane. */
         const val MAX_PAN_FRACTION = 1f
 
-        /** A full-height drag turns about 160 degrees. */
-        const val ORBIT_RADIANS_PER_HEIGHT = 2.8f
+        /** Lowest the orbit may place the eye, so a downward tilt never dips under the floor. */
+        const val MIN_EYE_HEIGHT_METRES = 0.15f
+
+        /** A full-height drag turns about 320 degrees. */
+        const val ORBIT_RADIANS_PER_HEIGHT = 5.6f
 
         val IDENTITY = UserCamera3D()
 

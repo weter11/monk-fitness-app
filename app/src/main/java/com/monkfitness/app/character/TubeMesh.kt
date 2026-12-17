@@ -165,7 +165,7 @@ internal class TubeMesh(
         if (destroyed || !prepared || failure != null) return
         if (on == visible) return
         visible = on
-        primitive?.let { renderableManager.setLayerMask(entity, LAYER_BIT, if (on) LAYER_BIT else 0) }
+        primitive?.let { renderableManager.setLayerMask(renderableManager.getInstance(entity), LAYER_BIT, if (on) LAYER_BIT else 0) }
     }
 
     /**
@@ -261,7 +261,7 @@ internal class TubeMesh(
         // A scene entity without a transform reads an unset component on every frame.
         engine.transformManager.create(entity)
         if (attached) scene.addEntity(entity)
-        renderableManager.setLayerMask(entity, LAYER_BIT, if (visible) LAYER_BIT else 0)
+        renderableManager.setLayerMask(renderableManager.getInstance(entity), LAYER_BIT, if (visible) LAYER_BIT else 0)
 
         return Primitive(vertexBuffer, indexBuffer, streamsByAttribute, streams, count, indexCount)
     }
