@@ -1,6 +1,8 @@
 package com.monkfitness.app.character
 
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -11,7 +13,7 @@ import org.junit.Test
 class ShaolinTerracePanoramaTest {
 
     @Test
-    fun everyFaceIsCrispAndTheHorizonIsSmoothAllTheWayRound() {
+    fun everyFaceIsCrispAndTheMountainHorizonWrapsAllTheWayRound() {
         val panorama = ShaolinTerracePanorama.forId(ShaolinTerracePanorama.ID)
         assertNotNull(panorama)
         panorama!!
@@ -20,30 +22,76 @@ class ShaolinTerracePanoramaTest {
         for (face in panorama.faces) {
             assertEquals(panorama.size * panorama.size * 4, face.size)
         }
-        // A ring just above the horizon: with a clean sky gradient the colour barely changes with
-        // azimuth. Painted pillars/roof bands used to show up as large swings around this ring.
-        val ring = (0 until 36).map { step ->
+        // Close to the horizon every compass direction must be mountain, never open sky: the
+        // foothills wrap all the way round and stay cool/slate rather than blue.
+        var bandSpread = 0f
+        var bandMin = Float.MAX_VALUE
+        var bandMax = -Float.MAX_VALUE
+        for (step in 0 until 36) {
             val angle = step / 36.0 * Math.PI * 2
-            val luminance = luminance(panorama, cos = kotlin.math.cos(angle).toFloat(), sin = kotlin.math.sin(angle).toFloat(), elevation = 0.12f)
-            luminance
+            val dx = cos(angle).toFloat()
+            val dz = sin(angle).toFloat()
+            val foothills = rgb(panorama, dx, 0.02f, dz)
+            assertTrue(
+                "open blue sky shows through the ranges at azimuth $step: ${foothills.toList()}",
+                foothills[2] - foothills[0] < 60
+            )
+            val ridge = lum(rgb(panorama, dx, 0.06f, dz))
+            bandSpread = maxOf(bandSpread, abs(ridge - lum(rgb(panorama, dx, 0.10f, dz))))
+            bandMin = minOf(bandMin, ridge)
+            bandMax = maxOf(bandMax, ridge)
         }
-        val spread = ring.max() - ring.min()
-        // Luminance is on the 0..255 byte scale; a clean sky with only the sun glow varying around
-        // the ring stays within a couple of levels.
-        assertTrue("horizon ring swings by $spread around the compass", spread < 6f)
+        // Layered peaks and mist make the ridge band vary strongly around the compass.
+        assertTrue("the horizon band is flat at $bandMin..$bandMax", bandMax - bandMin > 18f)
+        assertTrue("the ridges do not vary vertically (spread $bandSpread)", bandSpread > 8f)
     }
 
     @Test
-    fun theSkyIsWarmAtTheHorizonAndBlueAtTheZenith() {
+    fun theSkyAboveThePeaksIsBrightAlpineHazeAndClearBlue() {
         val panorama = ShaolinTerracePanorama.build(size = 256)
-        val horizon = rgb(panorama, 0f, 0.02f, 1f)
+        // Above the highest summit (~16 degrees) and opposite the sun.
+        val abovePeaks = rgb(panorama, -0.53f, 0.34f, 0.78f)
         val zenith = rgb(panorama, 0f, 1f, 0f)
         val below = rgb(panorama, 0f, -0.9f, 0f)
 
-        assertTrue("horizon should be warm: $horizon", horizon[0] > horizon[2] + 20)
-        assertTrue("horizon should be bright: $horizon", horizon[0] > 180)
-        assertTrue("zenith should be blue: $zenith", zenith[2] > zenith[0] + 40)
-        assertTrue("below the horizon should be muted haze, not black: $below", below[0] in 80..200 && below[2] in 80..200)
+        assertTrue("the sky above the peaks is not bright alpine haze: ${abovePeaks.toList()}", lum(abovePeaks) > 150f)
+        assertTrue("the sky near the horizon is muddy instead of cool: ${abovePeaks.toList()}", abovePeaks[2] > abovePeaks[0] + 40)
+        assertTrue("the sky near the horizon is browner than it is bright: ${abovePeaks.toList()}", abovePeaks[1] > abovePeaks[0])
+        assertTrue("zenith should be clear blue: ${zenith.toList()}", zenith[2] > zenith[0] + 40)
+        assertTrue(
+            "the sky did not deepen from horizon (${lum(abovePeaks)}) to zenith (${lum(zenith)})",
+            lum(zenith) < lum(abovePeaks)
+        )
+        // No dark smeared band anywhere on the vertical climb from the peaks to the zenith.
+        var previous = lum(abovePeaks)
+        for (elevation in listOf(0.40f, 0.50f, 0.62f, 0.78f, 0.92f)) {
+            val horizontal = sqrt(1f - elevation * elevation)
+            val sample = rgb(panorama, -0.53f * horizontal, elevation, 0.78f * horizontal)
+            val l = lum(sample)
+            assertTrue("dark band on the climb at elevation $elevation: ${sample.toList()}", l > 90f)
+            assertTrue("the sky is not blue at elevation $elevation: ${sample.toList()}", sample[2] > sample[0] + 30)
+            previous = l
+        }
+        assertTrue("below the horizon should be muted haze, not black: ${below.toList()}", below[0] in 80..200 && below[2] in 80..200)
+    }
+
+    @Test
+    fun faceSeamsAreInvisible() {
+        val panorama = ShaolinTerracePanorama.build(size = 256)
+        // Pairs of directions either side of the four vertical cube edges, in the mountain band.
+        val seams = listOf(
+            Triple(1f, 0.10f, 1f) to Triple(1f, 0.10f, 0.995f),
+            Triple(-1f, 0.10f, 1f) to Triple(-1f, 0.10f, 0.995f),
+            Triple(1f, 0.10f, -1f) to Triple(1f, 0.10f, -0.995f),
+            Triple(-1f, 0.10f, -1f) to Triple(-1f, 0.10f, -0.995f),
+            Triple(0.995f, 0.10f, 1f) to Triple(1f, 0.10f, 1f)
+        )
+        for ((a, b) in seams) {
+            val ca = rgb(panorama, a.first, a.second, a.third)
+            val cb = rgb(panorama, b.first, b.second, b.third)
+            val delta = maxOf(abs(ca[0] - cb[0]), abs(ca[1] - cb[1]), abs(ca[2] - cb[2]))
+            assertTrue("cube seam jumps by $delta levels: ${ca.toList()} vs ${cb.toList()}", delta <= 28)
+        }
     }
 
     @Test
@@ -59,12 +107,6 @@ class ShaolinTerracePanoramaTest {
         assertNull(ShaolinTerracePanorama.forId("studio"))
         assertNull(ShaolinTerracePanorama.forId("loft"))
         assertNull(ShaolinTerracePanorama.forId("himalayas"))
-    }
-
-    private fun luminance(panorama: ShaolinTerracePanorama, cos: Float, sin: Float, elevation: Float): Float {
-        val horizontal = sqrt(1f - elevation * elevation)
-        val rgb = rgb(panorama, cos * horizontal, elevation, sin * horizontal)
-        return lum(rgb)
     }
 
     private fun lum(rgb: IntArray): Float = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2]

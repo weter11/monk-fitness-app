@@ -267,13 +267,58 @@ class EnvironmentGeometryTest {
         }
         assertTrue("the ground skirt stops at ${outer} m and leaves a void", outer > 60f)
         assertTrue("the ground skirt starts at ${inner} m, leaving a gap under the deck edge", inner < 10.6f)
-        assertTrue("the skirt should still rise into a visible skyline", highest > 4f)
+        // The skyline lives in the panorama now: the hill skirt must stay under the 1.27 m parapet
+        // cap from deck height, otherwise its untextured far slopes read as a ribbon across the sky.
+        assertTrue("the skirt rises to ${highest} m and pokes over the parapet", highest < 1.15f)
         assertTrue("the terrace costs ${mesh.triangleCount} triangles", mesh.triangleCount < 5_000)
         // The parapet stays below head height and outside the deck's inner clear area.
         for (part in mesh.parts) {
-            if (part.name == "Deck" || part.name == "Hills" || part.name == "Hedges") continue
+            if (part.name == "Deck" || part.name == "Hills") continue
             assertTrue("${part.name} rises to ${part.maxY} m", part.maxY < 1.4f)
         }
+    }
+
+    /** The planter planting is layered foliage growing from recessed soil, not a flat green box. */
+    @Test
+    fun theTerracePlantersHoldSoilAndLayeredBushes() {
+        val mesh = built.getValue(CharacterEnvironment.OUTDOOR_TERRACE)
+        val planters = mesh.parts.first { it.name == "Planters" }
+        val soil = mesh.parts.first { it.name == "Soil" }
+        assertTrue("the flat green hedge block is still in the scene", mesh.parts.none { it.name == "Hedges" })
+        assertEquals(EnvironmentTextureSet.TERRACE_STONE, planters.textureSet)
+
+        // Soil is a dark bed: recessed slightly under the 0.68 m stone rim and inside its footprint.
+        assertTrue("the soil bed sits at ${soil.maxY} m, not recessed below the rim", soil.maxY in 0.64f..0.676f)
+        assertTrue("the soil bed is not inside the planter rim", soil.maxX < -7.5f && soil.minX > -9.0f)
+        assertTrue("the soil bed is not recessed inside the planter footprint", soil.maxX - soil.minX in 1.10f..1.20f)
+        var soilAlbedo = 0.0
+        var index = 0
+        while (index < soil.colors.size) {
+            soilAlbedo += (soil.colors[index].toInt() and 0xFF) + (soil.colors[index + 1].toInt() and 0xFF) +
+                (soil.colors[index + 2].toInt() and 0xFF)
+            index += 4
+        }
+        soilAlbedo /= (soil.colors.size / 4) * 3 * 255.0
+        assertTrue("the soil bed is not dark: average albedo $soilAlbedo", soilAlbedo < 0.22)
+
+        // Bushes carry the foliage PBR set and enough faceted geometry to read as clumps.
+        val bushes = mesh.parts.first { it.name == "Bushes" }
+        assertEquals(EnvironmentTextureSet.TERRACE_FOLIAGE, bushes.textureSet)
+        assertTrue("the bushes are matte: roughness ${bushes.roughness}", bushes.roughness in 0.78f..0.92f)
+        assertTrue("the bushes only have ${bushes.triangleCount} triangles; they are still blocks", bushes.triangleCount > 600)
+        assertTrue("the bushes span ${bushes.maxY - bushes.minY} m vertically", bushes.maxY > 0.85f)
+
+        // Shaded interior core and sunlit outer tips: vertex colour must vary, with dark and bright greens.
+        var minGreen = 1f
+        var maxGreen = 0f
+        index = 0
+        while (index < bushes.colors.size) {
+            val green = (bushes.colors[index + 1].toInt() and 0xFF) / 255f
+            minGreen = minOf(minGreen, green)
+            maxGreen = maxOf(maxGreen, green)
+            index += 4
+        }
+        assertTrue("bush greens do not vary: ${minGreen}..$maxGreen", minGreen < 0.35f && maxGreen > 0.75f)
     }
 
     @Test

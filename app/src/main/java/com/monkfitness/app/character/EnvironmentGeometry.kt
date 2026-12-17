@@ -1,5 +1,6 @@
 package com.monkfitness.app.character
 
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
@@ -16,7 +17,9 @@ enum class EnvironmentTextureSet {
     /** Warm laid stone tiles, four by four per repeat, with recessed mortar and bevelled edges. */
     TERRACE_TILE,
     /** Warm lime-plaster blocks for the terrace parapet and planters. */
-    TERRACE_STONE
+    TERRACE_STONE,
+    /** Dense procedural leaf clumps for the terrace planter bushes. */
+    TERRACE_FOLIAGE
 }
 
 /**
@@ -468,11 +471,12 @@ object EnvironmentGeometry {
 
     private fun terrace(environment: CharacterEnvironment): EnvironmentMesh {
         val half = 10f
-        val parts = ArrayList<EnvironmentPart>(5)
+        val parts = ArrayList<EnvironmentPart>(6)
         parts += terraceDeck(half)
         parts += terraceParapet(half)
         parts += terracePlanters(half)
-        parts += terraceHedges(half)
+        parts += terraceSoil(half)
+        parts += terraceBushes(half)
         parts += terraceHills(environment, innerRadius = half - 0.1f, outerRadius = 82f)
         return EnvironmentMesh(environment, parts)
     }
@@ -585,14 +589,19 @@ object EnvironmentGeometry {
         )
     }
 
+    /**
+     * Corner stone planters built as a hollow rim instead of a solid block, so the soil bed can sit
+     * recessed a few centimetres inside the stone and the bushes grow out of it.
+     */
     private fun terracePlanters(half: Float): EnvironmentPart {
         val builder = MeshBuilder()
-        val halfSize = 0.55f
-        val capHalf = 0.62f
+        val halfSize = 0.72f
+        val capHalf = 0.80f
+        val rimInner = 0.58f
         for (z in floatArrayOf(-half + 1.75f, half - 1.75f)) {
             val x = -half + 1.75f
             terraceStoneBox(builder, x - halfSize, z - halfSize, x + halfSize, z + halfSize, 0f, 0.56f)
-            terraceStoneBox(builder, x - capHalf, z - capHalf, x + capHalf, z + capHalf, 0.56f, 0.68f)
+            stoneRim(builder, x, z, rimInner, capHalf, 0.56f, 0.68f)
         }
         return builder.part(
             "Planters", EnvironmentSurface.LIT, roughness = 0.85f,
@@ -600,27 +609,210 @@ object EnvironmentGeometry {
         )
     }
 
-    private fun terraceHedges(half: Float): EnvironmentPart {
+    /** Four outer faces, a stone rim top and four inward-facing walls around the planter opening. */
+    private fun stoneRim(
+        builder: MeshBuilder,
+        cx: Float,
+        cz: Float,
+        inner: Float,
+        outer: Float,
+        y0: Float,
+        y1: Float
+    ) {
+        val plaster = 1.6f
+        fun v(px: Float, py: Float, pz: Float, nx: Float, ny: Float, nz: Float, u: Float, w: Float) =
+            EnvVertex(px, py, pz, nx, ny, nz, 1f, 1f, 1f, u, w)
+        val x0 = cx - outer; val x1 = cx + outer
+        val z0 = cz - outer; val z1 = cz + outer
+        val ix0 = cx - inner; val ix1 = cx + inner
+        val iz0 = cz - inner; val iz1 = cz + inner
+        val w = (x1 - x0) / plaster
+        val d = (z1 - z0) / plaster
+        val low = y0 / plaster
+        val high = y1 / plaster
+        val rimInZ = (cz - inner) / plaster
+        val rimOutZ = (cz + inner) / plaster
+        builder.quad(v(x0, y0, z0, 0f, 0f, -1f, 0f, low), v(x1, y0, z0, 0f, 0f, -1f, w, low), v(x1, y1, z0, 0f, 0f, -1f, w, high), v(x0, y1, z0, 0f, 0f, -1f, 0f, high))
+        builder.quad(v(x0, y0, z1, 0f, 0f, 1f, 0f, low), v(x1, y0, z1, 0f, 0f, 1f, w, low), v(x1, y1, z1, 0f, 0f, 1f, w, high), v(x0, y1, z1, 0f, 0f, 1f, 0f, high))
+        builder.quad(v(x0, y0, z0, -1f, 0f, 0f, 0f, low), v(x0, y0, z1, -1f, 0f, 0f, d, low), v(x0, y1, z1, -1f, 0f, 0f, d, high), v(x0, y1, z0, -1f, 0f, 0f, 0f, high))
+        builder.quad(v(x1, y0, z0, 1f, 0f, 0f, 0f, low), v(x1, y0, z1, 1f, 0f, 0f, d, low), v(x1, y1, z1, 1f, 0f, 0f, d, high), v(x1, y1, z0, 1f, 0f, 0f, 0f, high))
+        // Rim top: four strips around the recessed opening.
+        builder.quad(v(x0, y1, z0, 0f, 1f, 0f, x0 / plaster, z0 / plaster), v(x1, y1, z0, 0f, 1f, 0f, x1 / plaster, z0 / plaster), v(x1, y1, iz0, 0f, 1f, 0f, x1 / plaster, iz0 / plaster), v(x0, y1, iz0, 0f, 1f, 0f, x0 / plaster, iz0 / plaster))
+        builder.quad(v(x0, y1, iz1, 0f, 1f, 0f, x0 / plaster, iz1 / plaster), v(x1, y1, iz1, 0f, 1f, 0f, x1 / plaster, iz1 / plaster), v(x1, y1, z1, 0f, 1f, 0f, x1 / plaster, z1 / plaster), v(x0, y1, z1, 0f, 1f, 0f, x0 / plaster, z1 / plaster))
+        builder.quad(v(x0, y1, iz0, 0f, 1f, 0f, x0 / plaster, iz0 / plaster), v(ix0, y1, iz0, 0f, 1f, 0f, ix0 / plaster, iz0 / plaster), v(ix0, y1, iz1, 0f, 1f, 0f, ix0 / plaster, iz1 / plaster), v(x0, y1, iz1, 0f, 1f, 0f, x0 / plaster, iz1 / plaster))
+        builder.quad(v(ix1, y1, iz0, 0f, 1f, 0f, ix1 / plaster, iz0 / plaster), v(x1, y1, iz0, 0f, 1f, 0f, x1 / plaster, iz0 / plaster), v(x1, y1, iz1, 0f, 1f, 0f, x1 / plaster, iz1 / plaster), v(ix1, y1, iz1, 0f, 1f, 0f, ix1 / plaster, iz1 / plaster))
+        // Inner walls face the soil bed.
+        builder.quad(v(ix0, y0, iz0, 0f, 0f, 1f, rimOutZ, low), v(ix1, y0, iz0, 0f, 0f, 1f, rimOutZ, low), v(ix1, y1, iz0, 0f, 0f, 1f, rimOutZ, high), v(ix0, y1, iz0, 0f, 0f, 1f, rimOutZ, high))
+        builder.quad(v(ix0, y0, iz1, 0f, 0f, -1f, rimInZ, low), v(ix1, y0, iz1, 0f, 0f, -1f, rimInZ, low), v(ix1, y1, iz1, 0f, 0f, -1f, rimInZ, high), v(ix0, y1, iz1, 0f, 0f, -1f, rimInZ, high))
+        builder.quad(v(ix0, y0, iz0, 1f, 0f, 0f, rimInZ, low), v(ix0, y0, iz1, 1f, 0f, 0f, rimOutZ, low), v(ix0, y1, iz1, 1f, 0f, 0f, rimOutZ, high), v(ix0, y1, iz0, 1f, 0f, 0f, rimInZ, high))
+        builder.quad(v(ix1, y0, iz0, -1f, 0f, 0f, rimInZ, low), v(ix1, y0, iz1, -1f, 0f, 0f, rimOutZ, low), v(ix1, y1, iz1, -1f, 0f, 0f, rimOutZ, high), v(ix1, y1, iz0, -1f, 0f, 0f, rimInZ, high))
+    }
+
+    /** Dark soil bed recessed inside each planter rim, just below the stone top. */
+    private fun terraceSoil(half: Float): EnvironmentPart {
         val builder = MeshBuilder()
-        val halfSize = 0.47f
+        val inner = 0.58f
+        val soilTop = 0.666f
+        val cells = 2
         for (z in floatArrayOf(-half + 1.75f, half - 1.75f)) {
             val x = -half + 1.75f
-            val x0 = x - halfSize
-            val x1 = x + halfSize
-            val z0 = z - halfSize
-            val z1 = z + halfSize
-            val y0 = 0.68f
-            val y1 = 0.98f
-            val leaf = floatArrayOf(0.11f, 0.26f, 0.07f)
-            fun v(px: Float, py: Float, pz: Float, nx: Float, ny: Float, nz: Float, u: Float, w: Float) =
-                EnvVertex(px, py, pz, nx, ny, nz, leaf[0], leaf[1], leaf[2], u, w)
-            builder.quad(v(x0, y0, z0, 0f, 0f, -1f, 0f, 0f), v(x1, y0, z0, 0f, 0f, -1f, 1f, 0f), v(x1, y1, z0, 0f, 0f, -1f, 1f, 1f), v(x0, y1, z0, 0f, 0f, -1f, 0f, 1f))
-            builder.quad(v(x0, y0, z1, 0f, 0f, 1f, 0f, 0f), v(x1, y0, z1, 0f, 0f, 1f, 1f, 0f), v(x1, y1, z1, 0f, 0f, 1f, 1f, 1f), v(x0, y1, z1, 0f, 0f, 1f, 0f, 1f))
-            builder.quad(v(x0, y0, z0, -1f, 0f, 0f, 0f, 0f), v(x0, y0, z1, -1f, 0f, 0f, 1f, 0f), v(x0, y1, z1, -1f, 0f, 0f, 1f, 1f), v(x0, y1, z0, -1f, 0f, 0f, 0f, 1f))
-            builder.quad(v(x1, y0, z0, 1f, 0f, 0f, 0f, 0f), v(x1, y0, z1, 1f, 0f, 0f, 1f, 0f), v(x1, y1, z1, 1f, 0f, 0f, 1f, 1f), v(x1, y1, z0, 1f, 0f, 0f, 0f, 1f))
-            builder.quad(v(x0, y1, z0, 0f, 1f, 0f, 0f, 0f), v(x1, y1, z0, 0f, 1f, 0f, 1f, 0f), v(x1, y1, z1, 0f, 1f, 0f, 1f, 1f), v(x0, y1, z1, 0f, 1f, 0f, 0f, 1f))
+            for (ix in 0 until cells) {
+                val x0 = x - inner + 2 * inner * ix / cells
+                val x1 = x - inner + 2 * inner * (ix + 1) / cells
+                for (iz in 0 until cells) {
+                    val z0 = z - inner + 2 * inner * iz / cells
+                    val z1 = z - inner + 2 * inner * (iz + 1) / cells
+                    fun soil(px: Float, pz: Float): EnvVertex {
+                        val n = fractalNoise(px * 9f + 4f, pz * 9f - 7f)
+                        return EnvVertex(
+                            px, soilTop, pz, 0f, 1f, 0f,
+                            0.105f + n * 0.045f, 0.070f + n * 0.030f, 0.040f + n * 0.018f,
+                            px * 1.4f, pz * 1.4f
+                        )
+                    }
+                    builder.quad(soil(x0, z0), soil(x1, z0), soil(x1, z1), soil(x0, z1))
+                }
+            }
         }
-        return builder.part("Hedges", EnvironmentSurface.LIT, roughness = 0.92f)
+        return builder.part("Soil", EnvironmentSurface.LIT, roughness = 0.95f)
+    }
+
+    /**
+     * Bushy planter planting: overlapping faceted ellipsoid leaf-clumps instead of a flat green
+     * block, shaded dark at the interior and olive/sage at the sunlit tips. The deterministic
+     * cluster layout keeps the mesh lightweight and identical on every build.
+     */
+    private fun terraceBushes(half: Float): EnvironmentPart {
+        val builder = MeshBuilder()
+        val baseY = 0.60f
+        val clusters = 7
+        for (z in floatArrayOf(-half + 1.75f, half - 1.75f)) {
+            val x = -half + 1.75f
+            for (index in 0 until clusters) {
+                val seed = index * 1.618f + z * 0.37f
+                val angle = index * TAU / (clusters - 1) + 0.4f
+                // Clusters stay inside the 0.58 m soil opening and are spaced so dark soil shows
+                // between the clumps and in a ring inside the stone rim.
+                val ring = if (index == 0) 0f else 0.235f + 0.020f * pseudoNoise(seed, 3f)
+                val ox = cos(angle) * ring
+                val oz = sin(angle) * ring
+                val rx = if (index == 0) 0.19f else 0.100f + 0.030f * pseudoNoise(seed, 7f)
+                val rz = if (index == 0) 0.18f else 0.095f + 0.030f * pseudoNoise(seed, 11f)
+                val ry = if (index == 0) 0.30f else 0.20f + 0.12f * pseudoNoise(seed, 13f)
+                bushMound(builder, x + ox, baseY, z + oz, rx, ry, rz, seed)
+            }
+        }
+        // Matte foliage: the 0.78-0.92 roughness lives in the map, scaled by this factor.
+        return builder.part(
+            "Bushes", EnvironmentSurface.LIT, roughness = 0.90f,
+            textureSet = EnvironmentTextureSet.TERRACE_FOLIAGE
+        )
+    }
+
+    /**
+     * One faceted leaf mound: a flattened, slightly irregular ellipsoid sunk into the soil. Each
+     * triangle is flat-shaded from its own face normal so the clump reads as sculpted foliage.
+     */
+    private fun bushMound(
+        builder: MeshBuilder,
+        cx: Float,
+        baseY: Float,
+        cz: Float,
+        rx: Float,
+        ry: Float,
+        rz: Float,
+        seed: Float
+    ) {
+        val rings = 4
+        val segments = 8
+        val centerY = baseY + ry * 0.62f
+        val topY = baseY + ry * 1.62f
+        val sunLength = sqrt(SUN_TERRACE_X * SUN_TERRACE_X + SUN_TERRACE_Y * SUN_TERRACE_Y + SUN_TERRACE_Z * SUN_TERRACE_Z)
+        val sx = SUN_TERRACE_X / sunLength
+        val sy = SUN_TERRACE_Y / sunLength
+        val sz = SUN_TERRACE_Z / sunLength
+        // Ring vertices: polar angle from +Y down, with deterministic radial wobble.
+        val grid = Array(rings + 1) { r ->
+            Array(segments) { s ->
+                val phi = if (r == 0) {
+                    0.16f
+                } else if (r == rings) {
+                    PI.toFloat() - 0.34f
+                } else {
+                    0.16f + (PI.toFloat() - 0.50f) * r / rings
+                }
+                val theta = TAU * s / segments + 0.35f * r
+                val wobble = 0.86f + 0.28f * pseudoNoise(seed + r * 3.1f, s * 1.7f)
+                val sinPhi = sin(phi)
+                val px = cx + cos(theta) * sinPhi * rx * wobble
+                val py = centerY + cos(phi) * ry * wobble
+                val pz = cz + sin(theta) * sinPhi * rz * wobble
+                floatArrayOf(px, py, pz)
+            }
+        }
+        val top = floatArrayOf(cx + 0.02f * rx, topY, cz - 0.02f * rz)
+        val bottom = floatArrayOf(cx - 0.02f * rx, baseY - 0.04f, cz + 0.02f * rz)
+
+        fun emitTri(a: FloatArray, b: FloatArray, c: FloatArray) {
+            val abx = b[0] - a[0]; val aby = b[1] - a[1]; val abz = b[2] - a[2]
+            val acx = c[0] - a[0]; val acy = c[1] - a[1]; val acz = c[2] - a[2]
+            var nx = aby * acz - abz * acy
+            var ny = abz * acx - abx * acz
+            var nz = abx * acy - aby * acx
+            val len = sqrt(nx * nx + ny * ny + nz * nz)
+            if (len < 1e-6f) return
+            nx /= len; ny /= len; nz /= len
+            // Face normals on a closed blob point outward; the winding of a generated triangle is
+            // fixed by MeshBuilder, so orient the shading normal away from the mound centre.
+            val mx = (a[0] + b[0] + c[0]) / 3f - cx
+            val my = (a[1] + b[1] + c[1]) / 3f - centerY
+            val mz = (a[2] + b[2] + c[2]) / 3f - cz
+            if (nx * mx + ny * my + nz * mz < 0f) { nx = -nx; ny = -ny; nz = -nz }
+            fun vertex(p: FloatArray): EnvVertex {
+                val h01 = ((p[1] - baseY) / (ry * 1.62f)).coerceIn(0f, 1f)
+                val lit = (nx * sx + ny * sy + nz * sz).coerceIn(0f, 1f)
+                val tone = fractalNoise(p[0] * 5.3f + seed, p[2] * 5.1f - p[1] * 3.7f)
+                val interior = smoothstep(0f, 0.55f, h01)
+                var r = lerp(0.16f, 0.42f, interior)
+                var g = lerp(0.22f, 0.50f, interior)
+                var b = lerp(0.14f, 0.30f, interior)
+                val tip = smoothstep(0.30f, 0.90f, lit) * smoothstep(0.40f, 0.98f, h01)
+                r = lerp(r, 0.93f, tip)
+                g = lerp(g, 0.95f, tip)
+                b = lerp(b, 0.74f, tip)
+                val shade = (0.82f + 0.18f * lit) * (0.90f + 0.20f * tone)
+                return EnvVertex(
+                    p[0], p[1], p[2], nx, ny, nz,
+                    (r * shade).coerceIn(0f, 1f), (g * shade).coerceIn(0f, 1f), (b * shade).coerceIn(0f, 1f),
+                    (p[0] + p[2] * 0.65f) * 1.7f, (p[1] * 1.4f + p[0] * 0.45f)
+                )
+            }
+            builder.triangle(vertex(a), vertex(b), vertex(c))
+        }
+
+        for (s in 0 until segments) {
+            val s1 = (s + 1) % segments
+            emitTri(top, grid[0][s], grid[0][s1])
+            for (r in 0 until rings) {
+                val q0 = grid[r][s]
+                val q1 = grid[r][s1]
+                val q2 = grid[r + 1][s1]
+                val q3 = grid[r + 1][s]
+                if ((s + r) % 2 == 0) {
+                    emitTri(q0, q1, q2)
+                    emitTri(q0, q2, q3)
+                } else {
+                    emitTri(q0, q1, q3)
+                    emitTri(q1, q2, q3)
+                }
+            }
+            emitTri(bottom, grid[rings][s1], grid[rings][s])
+        }
+    }
+
+    private fun pseudoNoise(a: Float, b: Float): Float {
+        val v = sin(a * 12.9898f + b * 78.233f) * 43758.5453f
+        return v - floor(v)
     }
 
     /** A textured stone box without a floor: sides and top, every face laid out in metres. */
@@ -859,10 +1051,11 @@ object EnvironmentGeometry {
         // hills: orbiting or tilting past the parapet always lands on ground, never on empty sky.
         val shore = smoothstep(9.9f, 12.5f, radius)
         val t = ((radius - 9.9f) / (82f - 9.9f)).coerceIn(0f, 1f)
-        val rolling = (fractalNoise(x * 0.035f, z * 0.035f) - 0.5f) * (1.0f + 2.6f * t)
-        // Low, haze-softened hills: a skyline under the parapet rather than a blue wall across it.
-        val ridge = smoothstep(0.30f, 1f, t) * (0.8f + 4.2f * fractalNoise(x * 0.018f + 3f, z * 0.018f - 2f))
-        return -0.55f * (1f - shore) + shore * (t * t * 2.2f + rolling + ridge)
+        val rolling = (fractalNoise(x * 0.035f, z * 0.035f) - 0.5f) * (0.22f + 0.58f * t)
+        // Low, haze-softened hills: the skyline lives in the panorama now, so the skirt stays well
+        // below the parapet cap and never draws a silhouette ribbon across the sky.
+        val ridge = smoothstep(0.30f, 1f, t) * (0.08f + 0.32f * fractalNoise(x * 0.018f + 3f, z * 0.018f - 2f))
+        return -0.55f * (1f - shore) + shore * (t * t * 0.30f + rolling + ridge)
     }
 
     /**
@@ -924,6 +1117,12 @@ object EnvironmentGeometry {
 
     /** The radius the terrain's haze reaches the sky's horizon colour at. */
     private const val OUTER_HAZE = 34f
+
+    // Opposite the terrace key light's travel direction (-0.38, -0.74, 0.56): leaves face this way
+    // from the sun, matching the panorama ridges and the deck shadows.
+    private const val SUN_TERRACE_X = 0.38f
+    private const val SUN_TERRACE_Y = 0.74f
+    private const val SUN_TERRACE_Z = -0.56f
 
     /** Grid lines from [min] to [max] at [step], with every cut inserted so a region can end exactly. */
     private fun axisLines(min: Float, max: Float, step: Float, cuts: FloatArray): FloatArray {
