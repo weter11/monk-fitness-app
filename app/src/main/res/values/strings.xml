@@ -1272,6 +1272,7 @@
 
     <string name="character_debug_preset_monk">monk</string>
     <string name="character_debug_preset_female">female</string>
+    <string name="character_camera_recenter">Recenter camera</string>
     <string name="character_fullscreen_enter">Fullscreen</string>
     <string name="character_fullscreen_exit">Exit fullscreen</string>
     <string name="character_hud_hide">Hide controls</string>

@@ -63,7 +63,7 @@ enum class CharacterEnvironment(
             horizonRed = 0.60f, horizonGreen = 0.61f, horizonBlue = 0.63f,
             zenithRed = 0.50f, zenithGreen = 0.51f, zenithBlue = 0.53f,
             groundRed = 0.30f, groundGreen = 0.30f, groundBlue = 0.31f,
-            lux = 42_000f
+            lux = 28_000f
         ),
         exposure = EnvironmentExposure(aperture = 13f, shutterSpeed = 1f / 160f, sensitivity = 100f)
     ),
@@ -86,14 +86,18 @@ enum class CharacterEnvironment(
     /** An outdoor deck: low warm sun, blue sky bounce, and a rim that separates the body from hills. */
     OUTDOOR_TERRACE(
         "terrace",
-        key = EnvironmentLight(1.00f, 0.88f, 0.74f, 122_000f, -0.42f, -0.52f, 0.74f),
-        fill = EnvironmentLight(0.72f, 0.82f, 1.00f, 42_000f, -0.30f, -0.34f, -0.89f),
-        rim = EnvironmentLight(1.00f, 0.92f, 0.82f, 48_000f, 0.78f, -0.18f, -0.32f),
+        key = EnvironmentLight(1.00f, 0.87f, 0.72f, 128_000f, -0.38f, -0.74f, 0.56f),
+        // Filament evaluates one directional light (the dominant one) unless the engine is created
+        // with enableMultipleDirectionalLights, which Android's Engine.create does not expose. The
+        // key is the only directional light the stage creates for the terrace; the cool fill is the
+        // sky IBL. These two remain as part of the lighting model and its invariants.
+        fill = EnvironmentLight(0.72f, 0.82f, 1.00f, 7_000f, -0.30f, -0.34f, -0.89f),
+        rim = EnvironmentLight(1.00f, 0.92f, 0.82f, 9_000f, 0.78f, -0.18f, -0.32f),
         sky = EnvironmentSky(
             horizonRed = 0.58f, horizonGreen = 0.66f, horizonBlue = 0.77f,
             zenithRed = 0.32f, zenithGreen = 0.47f, zenithBlue = 0.75f,
             groundRed = 0.26f, groundGreen = 0.28f, groundBlue = 0.22f,
-            lux = 46_000f
+            lux = 30_000f
         ),
         exposure = EnvironmentExposure(aperture = 16f, shutterSpeed = 1f / 200f, sensitivity = 100f),
         floorPart = "Deck",

@@ -94,7 +94,14 @@ class ExerciseCameraFramer3D(
          * touch the border at peak posture. It is also an aim offset, so a larger value shows more of
          * the skybox behind the figure; the bottom margin in the same units absorbs the shift.
          */
-        val headroomMetres: Float = 0.12f
+        val headroomMetres: Float = 0.12f,
+        /**
+         * Bottom fraction of the viewport covered by the control strip. The fit keeps the figure in
+         * the usable band above it, so a deep squat's feet stay visible instead of sinking behind
+         * the panel. The stage submits the strip's measured height; `0` keeps the legacy full-frame
+         * fit, which is what headless framing tests measure.
+         */
+        val bottomInsetFraction: Float = 0f
     )
 
     /** The sweep's own pipeline, built per measurement; the renderer's is never touched. */
@@ -171,6 +178,16 @@ class ExerciseCameraFramer3D(
         val tanV = tan(Math.toRadians(settings.fovVerticalDegrees / 2.0)).toFloat()
         val tanH = tanV * safeAspect
 
+        // Vertical headroom above the envelope's own top. The side preset gets more: shot in pure
+        // profile the figure foreshortens by nothing, so its projected height is the full envelope
+        // and the crown sits closer to the top border than in the 3/4 default view at the same
+        // distance.
+        val headroom = settings.headroomMetres +
+            if (camera == CameraPreset.SIDE) SIDE_HEADROOM_EXTRA_METRES else 0f
+        val bottomInset = settings.bottomInsetFraction.coerceIn(0f, MAX_BOTTOM_INSET_FRACTION)
+        val bandCenter = bottomInset
+        val usableHalf = 1f - bottomInset
+
         // A point in front of the aim point is nearer the camera than one at its depth, so the fit is
         // solved per point: what it needs is the depth its lateral offset subtends at the aim plane,
         // minus its own offset toward the camera. With no depth extent this is the flat
@@ -181,30 +198,36 @@ class ExerciseCameraFramer3D(
             val x = samples[i]
             val y = samples[i + 1]
             val z = samples[i + 2]
-            val a = abs(x * right.x + y * right.y + z * right.z - midR) + pad
-            val b = abs(x * up.x + y * up.y + z * up.z - midU) + pad
+            val lateral = abs(x * right.x + y * right.y + z * right.z - midR) + pad
+            val vertical = x * up.x + y * up.y + z * up.z - midU
             val c = x * towards.x + y * towards.y + z * towards.z - midD - pad
-            needed = max(needed, max(a / tanH - c, b / tanV - c))
+            needed = max(needed, max(lateral / tanH - c, (abs(vertical) + pad) / tanV - c))
             i += 3
         }
-
         // Vertical headroom above the envelope's own top. This is the only place the margin is
         // asymmetric: the bottom keeps its measured clearance, and the camera simply moves back far
         // enough that the crown never meets the card's top border at peak posture.
-        // The side preset gets more: shot in pure profile the figure foreshortens by nothing, so its
-        // projected height is the full envelope and the crown sits closer to the top border than in
-        // the 3/4 default view at the same distance.
-        val headroom = settings.headroomMetres +
-            if (camera == CameraPreset.SIDE) SIDE_HEADROOM_EXTRA_METRES else 0f
         if (headroom > 0f) {
             needed = max(needed, (maxU + headroom - midU) / tanV)
         }
 
-        val distance = max(needed * settings.paddingFactor, settings.minimumDistanceMetres)
-        // The headroom is also an aim offset: pulling back alone barely moves the top when the
-        // horizontal fit is the limiting axis, while lifting the aim point moves the figure down in
-        // the frame. The bottom margin is measured in the same units, so it absorbs the shift.
-        val targetU = minU + (maxU - minU) * settings.verticalTargetFraction + headroom
+        var distance = max(needed * settings.paddingFactor, settings.minimumDistanceMetres)
+        var targetU = minU + (maxU - minU) * settings.verticalTargetFraction + headroom
+        if (bottomInset > 0f) {
+            // The control strip hides the bottom fifth-to-third of the card, so the usable frame is
+            // the band above it: centred at NDC y = bottomInset and `1 - bottomInset` tall on either
+            // side of that centre. Pull back only if the padded envelope is taller than that band,
+            // then aim its centre at the band's centre. Flat exercises that already fit the band
+            // keep the canonical distance and only shift up; tall ones pull back by what they need.
+            val envelopeCenter = midU + headroom * 0.5f
+            val envelopeSpan = maxU + headroom - minU
+            val spanAtDistance = envelopeSpan / (distance * tanV)
+            val usableSpan = 2f * usableHalf
+            if (spanAtDistance > usableSpan) {
+                distance *= spanAtDistance / usableSpan
+            }
+            targetU = envelopeCenter - bandCenter * distance * tanV
+        }
         val targetX = right.x * midR + up.x * targetU + towards.x * midD
         val targetY = right.y * midR + up.y * targetU + towards.y * midD
         val targetZ = right.z * midR + up.z * targetU + towards.z * midD
@@ -295,5 +318,8 @@ class ExerciseCameraFramer3D(
          * builder.
          */
         const val WARM_UP_FRAMES = 11
+
+        /** The most of the viewport a bottom sheet may reserve; larger would crush the figure. */
+        const val MAX_BOTTOM_INSET_FRACTION = 0.45f
     }
 }

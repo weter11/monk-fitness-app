@@ -330,7 +330,7 @@ internal class MuscleLayerStage(
                 break
             }
         }
-        renderableManager.setLayerMask(layer.entities[0], LAYER_BIT, if (shown) LAYER_BIT else 0)
+        renderableManager.setLayerMask(renderableManager.getInstance(layer.entities[0]), LAYER_BIT, if (shown) LAYER_BIT else 0)
     }
 
     /** Drains the render thread, then releases each partition's buffers, instance and skin. */

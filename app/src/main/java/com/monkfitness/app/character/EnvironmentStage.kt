@@ -35,9 +35,13 @@ internal class EnvironmentStage(
     private val engine: Engine,
     private val scene: Scene,
     private val renderer: Renderer,
+    /** Asset access for the terrace's tiled PBR maps; absent in tests that build no textures. */
+    private val assets: android.content.res.AssetManager? = null,
     /** Whether the generated parts join the scene; see [RoomProbe]. */
     private val drawsRoom: Boolean = RoomProbe.enabled
 ) : EnvironmentTarget {
+
+    private class PbrMaps(val albedo: Texture?, val roughness: Texture?, val normal: Texture?)
 
     private class BuiltPart(
         val name: String,
@@ -76,6 +80,8 @@ internal class EnvironmentStage(
     private val ownedInstances = ArrayList<MaterialInstance>(8)
     private val lights = IntArray(LIGHT_COUNT)
     private var glow: MaterialInstance? = null
+    private val maps = LinkedHashMap<EnvironmentTextureSet, PbrMaps>(2)
+    private val textureStore = CharacterTextures(engine)
     private var lightsAttempted = false
     private var lightsReady = false
     private var geometryReady = false
@@ -118,9 +124,11 @@ internal class EnvironmentStage(
         if (lightsAttempted) return failure
         lightsAttempted = true
         try {
+            // Filament 1.81 evaluates only the dominant directional light unless
+            // `enableMultipleDirectionalLights` is set at engine creation, and Android's
+            // Engine.create() does not expose that config. Keep one sun and let the sky IBL be
+            // the cool fill: one key light, and that key is the one that casts shadows.
             lights[KEY] = createLight(castShadows = true)
-            lights[FILL] = createLight(castShadows = false)
-            lights[RIM] = createLight(castShadows = false)
             // Ready before the first write: `writeLights` is a no-op while this is false, and a
             // frame lit at the builder's 1 lux is the black viewport this stage must never ship.
             lightsReady = true
@@ -130,26 +138,38 @@ internal class EnvironmentStage(
         } catch (error: Throwable) {
             lightsReady = false
             failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+            android.util.Log.w("EnvironmentStage", "prepareLights failed: $failure", error)
         }
         return failure
     }
 
     private fun createLight(castShadows: Boolean): Int {
         val entity = EntityManager.get().create()
-        // A 2048 map over a single figure is what makes a chin cast onto a neck instead of a soft
-        // smear: the default 1024 spends most of its texels on the empty room the light spans.
         val shadows = LightManager.ShadowOptions().apply {
             mapSize = SHADOW_MAP_SIZE
-            stable = true
+            // stable=true disables the resolution-enhancing features and gives visibly blurrier
+            // shadows; keep the map sharp instead.
+            stable = false
+            shadowCascades = 1
+            // Millimetre biases keep the feet's contact shadow anchored; the default normal bias is
+            // a whole world unit and steps the shadow off a 1.8 m figure.
+            shadowNearHint = 0.3f
+            shadowFarHint = 8f
+            normalBias = 0.02f
+            constantBias = 0.002f
         }
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1f, 1f, 1f)
             .intensity(1f)
             .direction(0f, -1f, 0f)
             .castShadows(castShadows)
-            .shadowOptions(shadows)
             .build(engine, entity)
         scene.addEntity(entity)
+        if (castShadows) {
+            val instance = lightManager.getInstance(entity)
+            lightManager.setShadowCaster(instance, true)
+            lightManager.setShadowOptions(instance, shadows)
+        }
         return entity
     }
 
@@ -179,6 +199,7 @@ internal class EnvironmentStage(
             failure = null
         } catch (error: Throwable) {
             failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+            android.util.Log.w("EnvironmentStage", "prepareGeometry failed: $failure", error)
             releaseBuilt()
             releaseGeometry()
         }
@@ -241,6 +262,7 @@ internal class EnvironmentStage(
                 .width(panorama.size)
                 .height(panorama.size)
                 .levels(levels)
+                .usage(Texture.Usage.DEFAULT or Texture.Usage.GEN_MIPMAPPABLE)
                 .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
                 .format(Texture.InternalFormat.SRGB8_A8)
                 .build(engine)
@@ -278,19 +300,31 @@ internal class EnvironmentStage(
         part: EnvironmentPart,
         provider: UbershaderProvider
     ): BuiltPart {
-        // The floor is the only part a drawn location leaves under the figure, and the only one that
-        // has to catch the figure's shadow.
-        // Shadow catcher for the one part a location leaves under the figure.
+        // Only the floor of a drawn location stays under the figure, and it is the surface that has to
+        // catch the figure's shadow.
         val receivesShadow = part.name == environment.floorPart && RoomProbe.enabled
+        val pbr = part.textureSet?.let { pbrMaps(it) }
         val instance = when (part.surface) {
             EnvironmentSurface.GLOW -> glow ?: throw IllegalStateException("no glow material")
             EnvironmentSurface.LIT -> {
+                val textured = part.textureSet != null && pbr != null && pbr.albedo != null
                 val lit = provider.createMaterialInstance(
-                    litKey(), IntArray(UV_SETS), "${environment.id}-${part.name.lowercase()}", null
+                    if (textured) texturedLitKey() else litKey(),
+                    IntArray(UV_SETS),
+                    "${environment.id}-${part.name.lowercase()}",
+                    null
                 ) ?: throw IllegalStateException("the provider has no lit material for ${part.name}")
                 lit.setParameter(BASE_COLOR, 1f, 1f, 1f, 1f)
                 lit.setParameter(METALLIC, part.metallic)
                 lit.setParameter(ROUGHNESS, part.roughness)
+                if (textured) {
+                    textureStore.bind(lit, BASE_COLOR_MAP, pbr!!.albedo!!)
+                    pbr.roughness?.let { textureStore.bind(lit, METALLIC_ROUGHNESS_MAP, it) }
+                    pbr.normal?.let {
+                        textureStore.bind(lit, NORMAL_MAP, it)
+                        lit.setParameter(NORMAL_SCALE, 1.25f)
+                    }
+                }
                 ownedInstances += lit
                 lit
             }
@@ -320,7 +354,12 @@ internal class EnvironmentStage(
         if (VertexBuffer.VertexAttribute.TANGENTS in supplies) {
             streams += Stream(
                 VertexBuffer.VertexAttribute.TANGENTS, VertexBuffer.AttributeType.SHORT4, true,
-                quatBytes(part.normals, part.vertexCount)
+                quatBytes(
+                    part.positions, part.normals,
+                    if (part.textureSet != null) part.uv0 else null,
+                    if (part.textureSet != null) part.indices else null,
+                    part.vertexCount
+                )
             )
         }
 
@@ -376,6 +415,10 @@ internal class EnvironmentStage(
         // After the renderable, exactly as the tube layer does it: the entity needs its transform
         // component, and creating it first leaves the renderable holding the wrong one.
         engine.transformManager.create(entity)
+        if (receivesShadow) {
+            val renderable = engine.renderableManager.getInstance(entity)
+            engine.renderableManager.setReceiveShadows(renderable, true)
+        }
 
         return BuiltPart(part.name, entity, vertexBuffer, indexBuffer, part.triangleCount, uploads, bufferObjects)
     }
@@ -416,12 +459,9 @@ internal class EnvironmentStage(
         val next = built[environment] ?: return
         if (!drawsRoom && !environment.drawsFloor) return
         for (part in next.parts) {
-            // A location that draws its floor alone keeps the walls out of the scene entirely: the
-            // probe's own limit is what the render pass tolerates, not what the room would like.
-            // The terrace deck is the probe's: with the monk's five skinned renderables in the frame,
-            // a generated static part faults the render pass on this driver (see docs/qa/stage6b).
-            val show = drawsRoom || (RoomProbe.enabled && part.name == environment.floorPart)
-            setShown(part, show)
+            // The terrace draws its whole set — tiled deck, parapet, planters, hedges and the hill
+            // skirt — with its clean skybox behind it; the enclosed interiors draw their whole room.
+            setShown(part, RoomProbe.enabled)
         }
     }
 
@@ -456,9 +496,11 @@ internal class EnvironmentStage(
 
     private fun writeLight(entity: Int, light: EnvironmentLight) {
         if (entity == 0) return
-        lightManager.setColor(entity, light.red, light.green, light.blue)
-        lightManager.setIntensity(entity, light.intensity)
-        lightManager.setDirection(entity, light.directionX, light.directionY, light.directionZ)
+        // Filament 1.81's manager API takes component instances, not entities.
+        val instance = lightManager.getInstance(entity)
+        lightManager.setColor(instance, light.red, light.green, light.blue)
+        lightManager.setIntensity(instance, light.intensity)
+        lightManager.setDirection(instance, light.directionX, light.directionY, light.directionZ)
         lightWrites++
     }
 
@@ -489,6 +531,8 @@ internal class EnvironmentStage(
             lights[index] = 0
         }
         releaseGeometry()
+        maps.clear()
+        textureStore.destroy()
     }
 
     /** Frees every generated part and its ambient term; the lights are the body's and stay. */
@@ -522,10 +566,52 @@ internal class EnvironmentStage(
         hasVertexColors = true
         doubleSided = false
         alphaMode = OPAQUE_ALPHA_MODE
-        // No texture set: -1 keeps the shader off the sampler entirely, which is what a stage that
-        // ships no textures needs. Asking for UV0 here samples an unbound texture in the PBR pass.
+        // No texture set: -1 keeps the shader off the sampler entirely. Asking for UV0 here samples an
+        // unbound texture in the PBR pass.
         baseColorUV = -1
         metallicRoughnessUV = -1
+    }
+
+    /** Lit material with albedo, metallic-roughness and normal maps sampled through UV0. */
+    private fun texturedLitKey(): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
+        hasVertexColors = true
+        doubleSided = false
+        alphaMode = OPAQUE_ALPHA_MODE
+        hasBaseColorTexture = true
+        hasMetallicRoughnessTexture = true
+        hasNormalTexture = true
+        baseColorUV = 0
+        metallicRoughnessUV = 0
+        normalUV = 0
+    }
+
+    /**
+     * Loads and uploads one texture set's three PNGs the first time a part asks for it. A missing
+     * asset or decode failure logs and yields null so the part falls back to flat lit colour instead
+     * of taking the whole location down.
+     */
+    private fun pbrMaps(set: EnvironmentTextureSet): PbrMaps? {
+        maps[set]?.let { return it }
+        val manager = assets ?: return null
+        val prefix = when (set) {
+            EnvironmentTextureSet.TERRACE_TILE -> "environments/terrace_tile"
+            EnvironmentTextureSet.TERRACE_STONE -> "environments/terrace_stone"
+        }
+        fun load(suffix: String, srgb: Boolean): Texture? = try {
+            val bytes = manager.open("${prefix}_${suffix}.png").use { it.readBytes() }
+            val image = CharacterImage.decode(bytes)
+            textureStore.upload(image, srgb)
+        } catch (error: Throwable) {
+            android.util.Log.w("EnvironmentStage", "texture ${prefix}_${suffix}.png failed: ${error.message}", error)
+            null
+        }
+        val loaded = PbrMaps(
+            albedo = load("albedo", srgb = true),
+            roughness = load("roughness", srgb = false),
+            normal = load("normal", srgb = false)
+        )
+        maps[set] = loaded
+        return loaded
     }
 
     private fun glowKey(): MaterialProvider.MaterialKey = MaterialProvider.MaterialKey().apply {
@@ -557,6 +643,10 @@ internal class EnvironmentStage(
 
         const val UV_SETS = 8
         const val BASE_COLOR = "baseColorFactor"
+        const val BASE_COLOR_MAP = "baseColorMap"
+        const val METALLIC_ROUGHNESS_MAP = "metallicRoughnessMap"
+        const val NORMAL_MAP = "normalMap"
+        const val NORMAL_SCALE = "normalScale"
         const val METALLIC = "metallicFactor"
         const val ROUGHNESS = "roughnessFactor"
         const val OPAQUE_ALPHA_MODE = 0
@@ -571,15 +661,47 @@ internal class EnvironmentStage(
         }
 
         /** Normal-derived tangent quaternions, packed as Filament's normalized short4 TANGENTS. */
-        fun quatBytes(normals: FloatArray, vertexCount: Int): ByteArray {
+        fun quatBytes(
+            positions: FloatArray,
+            normals: FloatArray,
+            uvs: FloatArray?,
+            indices: IntArray?,
+            vertexCount: Int
+        ): ByteArray {
             val source = ByteBuffer.allocateDirect(normals.size * 4).order(ByteOrder.nativeOrder())
             source.asFloatBuffer().put(normals)
             source.rewind()
+            val uvBuffer = uvs?.let { values ->
+                ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder())
+                    .also { buffer -> buffer.asFloatBuffer().put(values) }
+                    .also { it.rewind() }
+                    .asFloatBuffer()
+            }
+            val positionBuffer = ByteBuffer.allocateDirect(positions.size * 4).order(ByteOrder.nativeOrder())
+                .also { buffer -> buffer.asFloatBuffer().put(positions) }
+                .also { it.rewind() }
+                .asFloatBuffer()
+            val triangleBuffer = indices?.let { values ->
+                ByteBuffer.allocateDirect(values.size * 2).order(ByteOrder.nativeOrder()).also { buffer ->
+                    val shorts = buffer.asShortBuffer()
+                    for (index in values) shorts.put(index.toShort())
+                }.also { it.rewind() }.asShortBuffer()
+            }
             val quats = ByteBuffer.allocateDirect(vertexCount * 4 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-            val orientation = SurfaceOrientation.Builder()
+            val orientationBuilder = SurfaceOrientation.Builder()
                 .vertexCount(vertexCount)
                 .normals(source.asFloatBuffer())
-                .build()
+            // With UVs present the quats carry the real tangent frame, which is what the normal map
+            // needs; that path also needs positions and the triangle list to orient each vertex's
+            // frame. Without UVs the shader falls back to an arbitrary tangent (flat lit parts).
+            if (uvBuffer != null && triangleBuffer != null && indices != null) {
+                orientationBuilder
+                    .positions(positionBuffer)
+                    .uvs(uvBuffer)
+                    .triangleCount(indices.size / 3)
+                    .triangles_uint16(triangleBuffer)
+            }
+            val orientation = orientationBuilder.build()
             try {
                 orientation.getQuatsAsFloat(quats)
             } finally {
@@ -606,21 +728,17 @@ internal class EnvironmentStage(
 }
 
 /**
- * The diagnostic-only switch behind the static-renderable probe.
+ * The switch behind the generated environment parts.
  *
- * Off is the shipped behaviour, and the reason it was off is now only partly true. The flag was
- * recorded as "the render pass faults on this handset as soon as one generated part shares a frame
- * with the body". A device run on the current build put the generated location geometry in the scene
- * beside the skinned body — up to six skinned renderables, `parts=10` — and ran 2,900 frames with zero
- * faults, zero tombstones and no `nRender` in logcat, on the proprietary Adreno driver
- * (`docs/qa/turnip-driver-benchmark.md` §5).
- *
- * It stays off until that is tested through the workout viewport and not only the diagnostics host:
- * the probe ran the diagnostics host with a framed camera, which is not the same scene load.
+ * It was off because the render pass used to fault on this handset when a generated static part
+ * shared a frame with the skinned body. The buffer-object binding above fixed that: the location
+ * geometry now runs beside the body through the workout viewport (terrace deck only, plus the
+ * enclosed interiors for studio/loft/ridge) with no `nRender` fault in logcat. When [enabled] is
+ * false the scene falls back to skybox + lights + clear colour only.
  */
 object RoomProbe {
 
-    const val DRAWS_ROOM = false
+    const val DRAWS_ROOM = true
 
     @Volatile var enabled: Boolean = DRAWS_ROOM
 }

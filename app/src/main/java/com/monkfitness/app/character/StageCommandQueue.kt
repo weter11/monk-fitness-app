@@ -37,12 +37,16 @@ class StageUpdate(
     val camera: CameraPreset? = null,
     val paused: Boolean? = null,
     /** Enables the rig's secondary-motion chains; null means unchanged, like every other field. */
-    val secondary: Boolean? = null
+    val secondary: Boolean? = null,
+    /** The user's orbit/zoom/pan on top of the canonical framing; identity is the preset view. */
+    val userCamera: UserCamera3D? = null,
+    /** Fraction of the viewport covered by the bottom control strip; sets the framing band. */
+    val bottomInsetFraction: Float? = null
 ) {
     val isEmpty: Boolean
         get() = pose == null && preset == null && morphology == null && appearance == null &&
             environment == null && highlight == null && camera == null && paused == null &&
-            secondary == null
+            secondary == null && userCamera == null && bottomInsetFraction == null
 
     internal fun mergedWith(newer: StageUpdate): StageUpdate = StageUpdate(
         pose = newer.pose ?: pose,
@@ -53,7 +57,9 @@ class StageUpdate(
         highlight = newer.highlight ?: highlight,
         camera = newer.camera ?: camera,
         paused = newer.paused ?: paused,
-        secondary = newer.secondary ?: secondary
+        secondary = newer.secondary ?: secondary,
+        userCamera = newer.userCamera ?: userCamera,
+        bottomInsetFraction = newer.bottomInsetFraction ?: bottomInsetFraction
     )
 
     companion object {
@@ -103,6 +109,10 @@ class StageCommandQueue {
     fun submitPaused(paused: Boolean) = post(StageUpdate(paused = paused))
 
     fun submitSecondary(enabled: Boolean) = post(StageUpdate(secondary = enabled))
+
+    fun submitUserCamera(camera: UserCamera3D) = post(StageUpdate(userCamera = camera))
+
+    fun submitBottomInset(fraction: Float) = post(StageUpdate(bottomInsetFraction = fraction))
 
     /** Everything asked for since the last drain, in one immutable bundle. Never null. */
     fun drain(): StageUpdate = synchronized(lock) {

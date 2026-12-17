@@ -56,7 +56,7 @@ class CharacterSession(
     private val capabilities: GraphicsCapabilities,
     initialPreset: CharacterPreset = CharacterPreset.DEFAULT,
     initialPose: StagePose,
-    private val definition: SkeletonDefinition = initialPreset.bindDefinition
+    private var definition: SkeletonDefinition = initialPreset.bindDefinition
 ) {
 
     private val renderer: Renderer = engine.createRenderer()
@@ -71,6 +71,8 @@ class CharacterSession(
     private val choreographer = Choreographer.getInstance()
     private var pipeline = SkeletonPipeline(definition)
     private var framer = ExerciseCameraFramer3D(definition)
+    private var framerSettings = ExerciseCameraFramer3D.Settings()
+    private var currentInsetFraction: Float? = null
 
     /** Everything the UI thread has asked for since the last frame; never read outside [render]. */
     private val commands = StageCommandQueue()
@@ -159,6 +161,9 @@ class CharacterSession(
     private var isSurfaceReady = false
     /** The framing the camera was last placed with; a tap rebuilds its ray from it, never a new frame. */
     private var framedView: CameraView3D? = null
+    /** The preset's own view, before the user's orbit/zoom/pan is laid over it. */
+    private var canonicalView: CameraView3D? = null
+    private var userCamera: UserCamera3D = UserCamera3D.IDENTITY
     private var viewportWidth = 0
     private var viewportHeight = 0
     private val frameTimesNanos = LongArray(FRAME_SAMPLE_COUNT)
@@ -280,6 +285,12 @@ class CharacterSession(
 
     fun submitCamera(camera: CameraPreset) = commands.submitCamera(camera)
 
+    /** The user's drag/pinch layer over the preset framing; identity returns to the preset view. */
+    fun submitUserCamera(camera: UserCamera3D) = commands.submitUserCamera(camera)
+
+    /** The measured share of the viewport hidden by the control strip, so the fit clears it. */
+    fun submitBottomInset(fraction: Float) = commands.submitBottomInset(fraction)
+
     fun submitPaused(paused: Boolean) = commands.submitPaused(paused)
 
     /** Turns the rig's secondary-motion chains on or off; a shipped body declares none. */
@@ -342,8 +353,9 @@ class CharacterSession(
         // posed at the old one's angles (the 41° garment shear). The frame producer holds the
         // pipeline instance it was built with, so it is re-derived with the new one or the paused
         // stand keeps finalising through the outgoing body's definition.
+        definition = next.bindDefinition
         pipeline = SkeletonPipeline(next.bindDefinition)
-        framer = ExerciseCameraFramer3D(next.bindDefinition)
+        framer = ExerciseCameraFramer3D(definition, framerSettings)
         frameProducer = CharacterFrameProducer(pipeline, pose.builder.metadata, pose.source, next.bindDefinition)
         frameProducerBind = next.bindDefinition
         heldPose = null
@@ -396,6 +408,26 @@ class CharacterSession(
         update.camera?.let { next ->
             if (next != cameraPreset) {
                 cameraPreset = next
+                // A preset is a canonical view, so the user's own orbit/zoom/pan is dropped with it.
+                userCamera = UserCamera3D.IDENTITY
+                reframe()
+            }
+        }
+        update.userCamera?.let { next ->
+            if (next != userCamera) {
+                userCamera = next
+                applyUserCamera()
+            }
+        }
+        update.bottomInsetFraction?.let { next ->
+            // Same 0.45 cap as ExerciseCameraFramer3D.Settings.bottomInsetFraction accepts.
+            val clamped = next.coerceIn(0f, 0.45f)
+            if (currentInsetFraction == null ||
+                kotlin.math.abs(clamped - currentInsetFraction!!) > 0.005f
+            ) {
+                currentInsetFraction = clamped
+                framerSettings = framerSettings.copy(bottomInsetFraction = clamped)
+                framer = ExerciseCameraFramer3D(definition, framerSettings)
                 reframe()
             }
         }
@@ -518,7 +550,7 @@ class CharacterSession(
     private fun configureScene() {
         // The location owns the key/fill/rim lights and the ambient term: even before any asset
         // exists, the body's PBR pass needs all four, so they are built with the scene.
-        val stage = EnvironmentStage(engine, scene, renderer)
+        val stage = EnvironmentStage(engine, scene, renderer, context.assets)
         environmentStage = stage
         environmentError = stage.prepareLights()
 
@@ -528,8 +560,8 @@ class CharacterSession(
         // if the figure were floating.
         view.setShadowingEnabled(true)
         view.setSoftShadowOptions(View.SoftShadowOptions().apply {
-            penumbraScale = 2.0f
-            penumbraRatioScale = 1.6f
+            penumbraScale = 1.0f
+            penumbraRatioScale = 1.0f
         })
         view.setAntiAliasing(View.AntiAliasing.FXAA)
         // A view with no scene draws nothing at all: the surface keeps its default black and even
@@ -569,16 +601,14 @@ class CharacterSession(
         // the figure the customizer is showing. Playing frames the exercise as before.
         val builder = if (paused && heldStanding) frameProducer.standingBuilder else pose.builder
         val framing = framer.frame(builder, pose.alternating, width, height, cameraPreset)
-        framedView = framing
+        canonicalView = framing
         viewportWidth = width
         viewportHeight = height
-        camera.setLensProjection(
+        // setProjection takes degrees; setLensProjection would read the 45 as a 45 mm focal length
+        // and narrow the lens (a ~37 degree vertical FOV on the card), which cut heads off. The
+        // framer and its invariant tests are all written against the vertical FOV, so use it.
+        camera.setProjection(
             framing.fovVerticalDegrees.toDouble(), width.toDouble() / height.toDouble(), 0.05, 100.0
-        )
-        camera.lookAt(
-            framing.eyeX.toDouble(), framing.eyeY.toDouble(), framing.eyeZ.toDouble(),
-            framing.targetX.toDouble(), framing.targetY.toDouble(), framing.targetZ.toDouble(),
-            framing.upX.toDouble(), framing.upY.toDouble(), framing.upZ.toDouble()
         )
         // The backdrop is authored in a dropped frame, so the direction the lens actually points is
         // the one number that decides where its rail lands: log it beside the framing it belongs to.
@@ -586,8 +616,27 @@ class CharacterSession(
         val lookY = (framing.targetY - framing.eyeY).toDouble()
         val lookZ = (framing.targetZ - framing.eyeZ).toDouble()
         val pitch = Math.toDegrees(kotlin.math.atan2(lookY, kotlin.math.hypot(lookX, lookZ)))
+        val distance = kotlin.math.sqrt(lookX * lookX + lookY * lookY + lookZ * lookZ)
         Log.i(TAG, "framing pitch=${"%.1f".format(pitch)} fov=${framing.fovVerticalDegrees} " +
-            "surface=${width}x$height")
+            "surface=${width}x$height dist=${"%.2f".format(distance)} " +
+            "targetY=${"%.2f".format(framing.targetY)}")
+        applyUserCamera()
+    }
+
+    /**
+     * Places the eye on top of the cached canonical framing. Called on every gesture event at most
+     * once: it reads no skeleton, uploads nothing, and touches only the camera and the framed view
+     * the pick ray is built from.
+     */
+    private fun applyUserCamera() {
+        val canonical = canonicalView ?: return
+        val framing = userCamera.applyTo(canonical)
+        framedView = framing
+        camera.lookAt(
+            framing.eyeX.toDouble(), framing.eyeY.toDouble(), framing.eyeZ.toDouble(),
+            framing.targetX.toDouble(), framing.targetY.toDouble(), framing.targetZ.toDouble(),
+            framing.upX.toDouble(), framing.upY.toDouble(), framing.upZ.toDouble()
+        )
     }
 
     fun attach(textureView: TextureView) {
@@ -953,6 +1002,14 @@ class CharacterSession(
         var assetLoader: AssetLoader? = null
         var asset: FilamentAsset? = null
         var skinnedRenderables: IntArray = IntArray(0)
+
+        /**
+         * The asset's own ground quad renderables. Every drawn environment supplies its own floor, so
+         * the stale white GLB quad is taken out of the scene in [attach]; it would otherwise sit at
+         * the same height as the deck, hide its tiles and swallow the contact shadow. The asset file
+         * is untouched — only the live entities are held off the scene.
+         */
+        var groundRenderables: IntArray = IntArray(0)
         var morphTargetsByRenderable: Map<Int, Int> = emptyMap()
         var boneMatrices = FloatArray(0)
         var boneBuffer: FloatBuffer = ByteBuffer.allocateDirect(16)
@@ -1067,13 +1124,16 @@ class CharacterSession(
                 val skinnedNames = rig.skinnedNodes.map { rig.nodes[it].name }.toSet()
                 skinnedRenderables = loaded.renderableEntities
                     .filter { loaded.getName(it) in skinnedNames }.toIntArray()
+                groundRenderables = loaded.renderableEntities
+                    .filter { loaded.getName(it) == GROUND_MESH_NAME }.toIntArray()
                 if (skinnedRenderables.isEmpty()) return "$assetPath has no skinned renderable"
                 // The figure is what casts onto the ground floor; the room's own parts never cast.
                 // It also receives, which is what puts the chin's shade on the neck and the arms'
                 // shade on the torso: without self-receipt a directional key flattens the body.
                 for (entity in skinnedRenderables) {
-                    engine.renderableManager.setCastShadows(entity, true)
-                    engine.renderableManager.setReceiveShadows(entity, true)
+                    val renderable = engine.renderableManager.getInstance(entity)
+                    engine.renderableManager.setCastShadows(renderable, true)
+                    engine.renderableManager.setReceiveShadows(renderable, true)
                 }
 
                 morphTargetsByRenderable = skinnedRenderables.associateWith { entity ->
@@ -1136,6 +1196,7 @@ class CharacterSession(
             }
             inScene = false
             asset = null
+            groundRenderables = IntArray(0)
             assetLoader?.destroy()
             assetLoader = null
             // Everything that addressed the freed objects goes with them.
@@ -1171,6 +1232,8 @@ class CharacterSession(
         fun attach() {
             if (inScene) return
             asset?.let { scene.addEntities(it.entities) }
+            // The environment draws the floor the figure stands on.
+            if (groundRenderables.isNotEmpty()) scene.removeEntities(groundRenderables)
             appearanceStage?.attach()
             tubeMesh?.attach()
             muscleStage?.attach()
@@ -1535,6 +1598,9 @@ class CharacterSession(
     private companion object {
         /** The tag a device run greps for: one line per completed rig swap. */
         const val TAG = "CharacterSession"
+
+        /** The humanoid GLBs' built-in ground quad node, superseded by the environment's floor. */
+        const val GROUND_MESH_NAME = "Ground"
 
         /**
          * Which contraction channel a section key rides, `channel * sides + side`, or `-1` for a group

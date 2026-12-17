@@ -205,6 +205,7 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
     var session by remember { mutableStateOf<CharacterSession?>(null) }
     var status by remember { mutableStateOf("starting") }
     var overlay by remember { mutableStateOf(true) }
+    var panel by remember { mutableStateOf(true) }
     // A command is applied once; a session that is rebuilt later must not replay the last toggle.
     var appliedCommand by remember { mutableStateOf(-1) }
 
@@ -233,11 +234,12 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             "morph" -> parseMorphology(instruction.instance) != null
             "layer" -> muscleLayer(instruction.instance) != null
             "environment" -> CharacterEnvironment.of(instruction.instance.orEmpty()) != null
+            "camera" -> CameraPreset.entries.any { it.id == instruction.instance }
             "sequence" -> true
             "presetSequence" -> true
             "room" -> true
             "muscles" -> true
-            "meshes", "tubes", "pause", "resume", "step", "overlay" -> true
+            "meshes", "tubes", "pause", "resume", "step", "overlay", "panel" -> true
             // Secondary motion is a session write, and `off` turns it back off for an A/B.
             "springs" -> true
             else -> false
@@ -254,6 +256,8 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             // The room is a queue write, not a rebuild: this is the verb a device run switches it with.
             "environment" -> CharacterEnvironment.of(instruction.instance.orEmpty())
                 ?.let { target.submitEnvironment(it) }
+            "camera" -> CameraPreset.entries.firstOrNull { it.id == instruction.instance }
+                ?.let { target.submitCamera(it) }
             // Each partition has its own toggle, so a run can prove one skin draws without the other.
             "layer" -> muscleLayer(instruction.instance)
                 ?.let { target.layers.toggleLayer(CharacterLayerId.of(it)) }
@@ -275,6 +279,7 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
                 !instruction.instance.equals("off", ignoreCase = true)
             )
             "overlay" -> overlay = !overlay
+            "panel" -> panel = !panel
             // A paused session keeps its last frame on screen, so two screenshots can be taken of the
             // same pose and a material change is not confused with the pose moving. [step] runs a
             // fixed 120 ms window, so both screenshots of a pair advance the pose by the same span.
@@ -295,15 +300,16 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
             backendRequest = request,
             preset = preset,
             morphology = morphology,
-            debugLayers = overlay,
+            debugLayers = overlay && panel,
             // The diagnostics host's own panel is the superset of the strip, so the two trade places:
             // hiding the readout leaves the controls on screen rather than nothing at all.
-            controls = !overlay,
+            controls = !overlay && panel,
             highlightFor = { instances -> ExerciseMuscleMap.planFor(exercise.animationId, instances) },
             onSession = { session = it },
             onUnavailable = { reason -> status = "unavailable: $reason" }
         )
 
+        if (panel) {
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -372,6 +378,7 @@ private fun DiagnosticsScreen(request: BackendRequest, command: State<DebugComma
                     Text("Rebuild engine", fontSize = 12.sp)
                 }
             }
+        }
         }
     }
 }

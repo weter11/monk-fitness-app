@@ -241,26 +241,38 @@ class EnvironmentGeometryTest {
         )
     }
 
-    /** A sky dome is only a horizon if it encloses every other part; a hole would show the clear colour. */
+    /** The terrace is real geometry all the way to the horizon: deck, parapet and a skirt of hills. */
     @Test
-    fun theSkyDomeEnclosesTheTerrace() {
+    fun theTerraceBuildsItsDeckParapetAndGroundSkirt() {
         val mesh = built.getValue(CharacterEnvironment.OUTDOOR_TERRACE)
-        val sky = mesh.parts.first { it.name == "Sky" }
+        assertTrue("the terrace still carries a painted sky dome", mesh.parts.none { it.name == "Sky" })
+        val deck = mesh.parts.first { it.name == "Deck" }
+        assertEquals(EnvironmentTextureSet.TERRACE_TILE, deck.textureSet)
+        val parapet = mesh.parts.first { it.name == "Parapet" }
+        assertEquals(EnvironmentTextureSet.TERRACE_STONE, parapet.textureSet)
+        val hills = mesh.parts.first { it.name == "Hills" }
+        var outer = 0f
+        var inner = Float.MAX_VALUE
+        var highest = -Float.MAX_VALUE
         var index = 0
-        var lowest = Float.MAX_VALUE
-        while (index < sky.positions.size) {
-            val x = sky.positions[index]
-            val y = sky.positions[index + 1]
-            val z = sky.positions[index + 2]
-            val radius = sqrt(x * x + y * y + z * z)
-            assertTrue("the sky is only $radius m out, inside the far hills", radius > 40f)
-            lowest = minOf(lowest, y)
+        while (index < hills.positions.size) {
+            val x = hills.positions[index]
+            val y = hills.positions[index + 1]
+            val z = hills.positions[index + 2]
+            val radius = sqrt(x * x + z * z)
+            outer = maxOf(outer, radius)
+            inner = minOf(inner, radius)
+            highest = maxOf(highest, y)
             index += 3
         }
-        assertTrue("the dome stops above the horizon", lowest < -20f)
+        assertTrue("the ground skirt stops at ${outer} m and leaves a void", outer > 60f)
+        assertTrue("the ground skirt starts at ${inner} m, leaving a gap under the deck edge", inner < 10.6f)
+        assertTrue("the skirt should still rise into a visible skyline", highest > 4f)
+        assertTrue("the terrace costs ${mesh.triangleCount} triangles", mesh.triangleCount < 5_000)
+        // The parapet stays below head height and outside the deck's inner clear area.
         for (part in mesh.parts) {
-            if (part.name == "Sky") continue
-            assertTrue("${part.name} pokes through the sky", part.maxX < 40f && part.maxZ < 40f)
+            if (part.name == "Deck" || part.name == "Hills" || part.name == "Hedges") continue
+            assertTrue("${part.name} rises to ${part.maxY} m", part.maxY < 1.4f)
         }
     }
 
