@@ -301,8 +301,10 @@ internal class EnvironmentStage(
         provider: UbershaderProvider
     ): BuiltPart {
         // Only the floor of a drawn location stays under the figure, and it is the surface that has to
-        // catch the figure's shadow.
-        val receivesShadow = part.name == environment.floorPart && RoomProbe.enabled
+        // catch the figure's shadow. Planter bushes both receive and cast so they sit in the sun.
+        val bushes = part.name == "Bushes"
+        val receivesShadow = (part.name == environment.floorPart && RoomProbe.enabled) || bushes
+        val castsShadow = bushes
         val pbr = part.textureSet?.let { pbrMaps(it) }
         val instance = when (part.surface) {
             EnvironmentSurface.GLOW -> glow ?: throw IllegalStateException("no glow material")
@@ -405,7 +407,7 @@ internal class EnvironmentStage(
             // entity's transform every frame, and in a scene that also holds the skinned body that read
             // faults inside the render pass.
             .culling(false)
-            .castShadows(false)
+            .castShadows(castsShadow)
             // A drawn floor is the shadow catcher: it is the only part in the scene that a grounded
             // figure has to land on, and a room that receives nothing hides the contact.
             .receiveShadows(receivesShadow)
@@ -415,9 +417,10 @@ internal class EnvironmentStage(
         // After the renderable, exactly as the tube layer does it: the entity needs its transform
         // component, and creating it first leaves the renderable holding the wrong one.
         engine.transformManager.create(entity)
-        if (receivesShadow) {
+        if (receivesShadow || castsShadow) {
             val renderable = engine.renderableManager.getInstance(entity)
-            engine.renderableManager.setReceiveShadows(renderable, true)
+            if (receivesShadow) engine.renderableManager.setReceiveShadows(renderable, true)
+            if (castsShadow) engine.renderableManager.setCastShadows(renderable, true)
         }
 
         return BuiltPart(part.name, entity, vertexBuffer, indexBuffer, part.triangleCount, uploads, bufferObjects)
@@ -596,6 +599,7 @@ internal class EnvironmentStage(
         val prefix = when (set) {
             EnvironmentTextureSet.TERRACE_TILE -> "environments/terrace_tile"
             EnvironmentTextureSet.TERRACE_STONE -> "environments/terrace_stone"
+            EnvironmentTextureSet.TERRACE_FOLIAGE -> "environments/terrace_foliage"
         }
         fun load(suffix: String, srgb: Boolean): Texture? = try {
             val bytes = manager.open("${prefix}_${suffix}.png").use { it.readBytes() }

@@ -164,8 +164,61 @@ def plaster():
     write_normal(OUT / "terrace_stone_normal.png", height, 6.0)
 
 
+def foliage():
+    """Dense evergreen leaf clumps for the planter bushes (512 px, periodic, matte).
+
+    The albedo is a mid-green leaf pattern that the mesh's per-vertex colour modulates from dark
+    interior core to sunlit olive/sage tips. Roughness is stored as 0.86-1.0 and the bush material
+    scales it by 0.90, landing the effective roughness in the 0.78-0.90 matte range.
+    """
+    n = 512
+    ys = (np.arange(n) + 0.5) / n
+    xs = (np.arange(n) + 0.5) / n
+    rng = np.random.default_rng(884210)
+
+    clumps = periodic_noise(
+        ys, xs,
+        [(3, 2, 0.34, 0.4), (5, 7, 0.27, 1.2), (9, 4, 0.20, 2.3), (13, 11, 0.12, 0.7), (17, 19, 0.07, 1.9)],
+    )
+    leaves = periodic_noise(
+        ys, xs,
+        [(23, 19, 0.30, 0.5), (31, 29, 0.25, 1.4), (41, 37, 0.20, 2.7), (53, 47, 0.15, 0.9), (67, 59, 0.10, 2.0)],
+    )
+    speck = rng.normal(0.0, 0.045, size=(n, n))
+    t = np.clip(0.52 + 0.95 * clumps + 0.62 * leaves + speck, 0.0, 1.0)
+
+    dark_gap = np.array([0.085, 0.135, 0.055])
+    mid_leaf = np.array([0.255, 0.345, 0.145])
+    sun_tip = np.array([0.470, 0.545, 0.245])
+    low = t[..., None]
+    albedo = dark_gap * (1.0 - low) ** 1.4 + mid_leaf * (1.0 - (1.0 - low) ** 1.4)
+    tip = np.clip((t - 0.62) / 0.38, 0.0, 1.0)[..., None]
+    albedo = albedo * (1.0 - 0.75 * tip) + sun_tip * (0.75 * tip)
+
+    height = 0.50 + 0.34 * clumps + 0.26 * leaves + speck * 0.35
+    rough = np.clip(0.86 + 0.14 * (0.5 + 0.5 * leaves) + rng.normal(0.0, 0.015, size=(n, n)), 0.86, 1.0)
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    rgba = np.zeros((n, n, 4), dtype=np.uint8)
+    rgba[..., :3] = np.clip(srgb(albedo) * 255.0, 0, 255).astype(np.uint8)
+    rgba[..., 3] = 255
+    write_png(OUT / "terrace_foliage_albedo.png", rgba)
+
+    rough_rgba = np.zeros((n, n, 4), dtype=np.uint8)
+    rough_rgba[..., 1] = np.clip(rough * 255.0, 0, 255).astype(np.uint8)
+    rough_rgba[..., 3] = 255
+    write_png(OUT / "terrace_foliage_roughness.png", rough_rgba)
+
+    normal = normal_from_height(height, 8.0)
+    normal_rgba = np.zeros((n, n, 4), dtype=np.uint8)
+    normal_rgba[..., :3] = np.clip(normal * 255.0, 0, 255).astype(np.uint8)
+    normal_rgba[..., 3] = 255
+    write_png(OUT / "terrace_foliage_normal.png", normal_rgba)
+
+
 if __name__ == "__main__":
     tiles()
     plaster()
+    foliage()
     for path in sorted(OUT.glob("terrace_*.png")):
         print(path.name, path.stat().st_size)
