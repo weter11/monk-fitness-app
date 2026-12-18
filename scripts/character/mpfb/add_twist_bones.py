@@ -10,7 +10,9 @@ the cloth bones and Ground keep their relative order (and Ground stays last).
   * The twist nodes are zero-offset children of LeftArm / LeftForeArm and
     RightArm / RightForeArm, with the same inverse bind as their parent.
   * Body skinning receives a linear twist gradient: forearm 0% at the elbow to
-    70% at the wrist, upper arm 35% at the deltoid to 0% at the elbow.
+    95% at the wrist, upper arm 95% at the deltoid tapering to 0% at the elbow.
+    The primary arm/forearm bones carry the complementary axial twist in the
+    retargeter so the authored rotation reaches 100% at the hand/shoulder.
   * Garment weights take the twist fraction field from the body via
     barycentric projection on the closest body triangle, then move the same
     fraction of the dominant arm weight onto the matching twist bone.
@@ -59,8 +61,8 @@ PRIMARY_FOR_TWIST = {
     "RightForeArmTwist": "RightForeArm",
 }
 # Fraction of the remaining arm-bone weight moved to the twist bone.
-UPPER_DELTOID_FACTOR = 0.35
-FOREARM_WRIST_FACTOR = 0.70
+UPPER_DELTOID_FACTOR = 0.95
+FOREARM_WRIST_FACTOR = 1.0
 
 BODIES = [
     ("humanoid_athletic.glb", "appearance_athletic.glb"),
@@ -208,6 +210,13 @@ def body_arm_factors(doc: dict, blob: bytearray, names: list[str], node_pos: dic
     indices = {name: i for i, name in enumerate(names)}
     dense = arrays["dense"].copy()
     dense = fold_visual_fingers(doc, dense, names)
+    # Re-runs start from the un-twisted primary weights: collapse any existing
+    # helper influence back into its parent bone before writing a fresh field.
+    for twist_name in TWIST_NAMES:
+        if twist_name in indices and PRIMARY_FOR_TWIST[twist_name] in indices:
+            ti = indices[twist_name]; pi = indices[PRIMARY_FOR_TWIST[twist_name]]
+            dense[:, pi] += dense[:, ti]
+            dense[:, ti] = 0.0
     factors = np.zeros((n, len(TWIST_NAMES)), dtype=np.float64)
     original_dominant = np.argmax(arrays["dense"], axis=1)
     modified = 0
@@ -268,21 +277,22 @@ def body_arm_factors(doc: dict, blob: bytearray, names: list[str], node_pos: dic
             # A 4-influence vertex cannot take a 5th bone without dropping another real
             # influence; leave those alone so adding twist never changes the existing blend.
             fourth = np.sort(dense[candidates], axis=1)[:, -4]
-            # Keep the destination vertex's dominant bone on the arm after the transfer: the
-            # remaining primary share must still beat the torso blend at the deltoid seam.
+            # Keep the destination vertex's primary bone dominant over its torso blend after the
+            # transfer, so increasing helper weights can never pull a torso/back vertex off the
+            # body (the SquatBackDeformationTest 0/0 bleed invariant).
             primary = dense[candidates, pi]
-            max_factor = UPPER_DELTOID_FACTOR if primary_name == arm else FOREARM_WRIST_FACTOR
-            torso_limit = primary * (1.0 - max_factor) if primary_name == arm else np.minimum(0.25, primary * (1.0 - max_factor))
-            # Only vertices genuinely on the limb cylinder, never torso/back.
             valid = (
                 (along >= -0.01 * length) & (along <= 1.01 * length) &
-                (radial < 0.10) & (primary >= 0.50) & (torso_mass < torso_limit) &
+                (radial < 0.10) & (primary >= 0.50) & (torso_mass < primary) &
                 (fourth < 0.005)
             )
-            for v, tt, ok in zip(candidates, t, valid):
+            for row, (v, tt, ok) in enumerate(zip(candidates, t, valid)):
                 if not ok:
                     continue
                 f = float(np.clip(factor_fn(float(tt)), 0.0, 0.95))
+                w_primary = float(dense[v, pi])
+                tm = float(torso_mass[row])
+                f = min(f, max(0.0, (w_primary - max(tm, 0.01)) / max(w_primary, 1e-9)))
                 if f <= 1e-5:
                     continue
                 w_primary = float(dense[v, pi])
@@ -333,6 +343,11 @@ def apply_appearance_factors(
         arrays = dgf.read_prim_arrays(appearance_doc, appearance_blob, prim, names)
         dense = arrays["dense"].copy()
         dense = fold_visual_fingers(appearance_doc, dense, names)
+        for twist_name in TWIST_NAMES:
+            if twist_name in indices and PRIMARY_FOR_TWIST[twist_name] in indices:
+                ti = indices[twist_name]; pi = indices[PRIMARY_FOR_TWIST[twist_name]]
+                dense[:, pi] += dense[:, ti]
+                dense[:, ti] = 0.0
         dominant = np.argmax(dense, axis=1)
         arm_verts = np.flatnonzero(
             np.array([names[d] in arm_bones for d in dominant], dtype=bool)
@@ -390,7 +405,10 @@ def process_pair(body_path: Path, appearance_path: Path, apply: bool) -> None:
     old_app_names = joint_names(app_doc)
     if old_body_names != old_app_names:
         raise RuntimeError(f"body/appearance palettes differ:\n{old_body_names}\n{old_app_names}")
-    old_body_transforms = json_copy_nodes(body_doc)
+    old_body_transforms = {
+        n.get("name"): n for n in copy.deepcopy(body_doc["nodes"])
+        if n.get("name") not in TWIST_NAMES
+    }
     old_ibm = ibm_array(body_doc, bytes(body_blob))
     old_ibm_app = ibm_array(app_doc, bytes(app_blob))
 
@@ -409,13 +427,23 @@ def process_pair(body_path: Path, appearance_path: Path, apply: bool) -> None:
     )
 
     # Verify the existing skeleton geometry and inverse binds did not move.
-    assert json_copy_nodes(body_doc, skip_new=True) == old_body_transforms, "node transforms changed"
+    new_body_transforms = {
+        n.get("name"): n for n in body_doc["nodes"]
+        if n.get("name") not in TWIST_NAMES
+    }
+    assert new_body_transforms == old_body_transforms, "node transforms changed"
     new_ibm = ibm_array(body_doc, bytes(body_blob))
     assert np.array_equal(new_ibm[:BASE_PREFIX], old_ibm[:BASE_PREFIX]), "prefix IBMs changed"
-    assert np.array_equal(new_ibm[BASE_PREFIX + 4:], old_ibm[BASE_PREFIX:]), "suffix IBMs changed"
+    if len(old_ibm) == BASE_PREFIX:
+        assert np.array_equal(new_ibm[BASE_PREFIX + 4:], old_ibm[BASE_PREFIX:]), "suffix IBMs changed"
+    else:
+        assert np.array_equal(new_ibm, old_ibm), "existing suffix IBMs changed"
     app_new_ibm = ibm_array(app_doc, bytes(app_blob))
     assert np.array_equal(app_new_ibm[:BASE_PREFIX], old_ibm_app[:BASE_PREFIX]), "appearance prefix IBM changed"
-    assert np.array_equal(app_new_ibm[BASE_PREFIX + 4:], old_ibm_app[BASE_PREFIX:]), "appearance suffix IBM changed"
+    if len(old_ibm_app) == BASE_PREFIX:
+        assert np.array_equal(app_new_ibm[BASE_PREFIX + 4:], old_ibm_app[BASE_PREFIX:]), "appearance suffix IBM changed"
+    else:
+        assert np.array_equal(app_new_ibm, old_ibm_app), "appearance existing suffix IBM changed"
     # Twist rows copy the parent exactly: 0.0 mm bind offset.
     names = body_names
     for twist, parent in TWIST_PARENT.items():

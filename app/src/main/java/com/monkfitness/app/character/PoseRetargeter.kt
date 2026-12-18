@@ -75,6 +75,7 @@ class PoseRetargeter(
     private val twistAngles = FloatArray(twistSpecs.size)
     private val forearmPrimaryTwist = FloatArray(2)
     private val handLocalTwist = FloatArray(2)
+    private val upperArmPrimaryTwist = FloatArray(2)
     private val clavicleLocal = Array(SIDES.size) { Quat.IDENTITY }
     private val shoulderAimTargets = Array(SIDES.size) { FloatArray(3) }
     private val hasShoulderAimTarget = BooleanArray(SIDES.size)
@@ -236,6 +237,7 @@ class PoseRetargeter(
         twistAngles.fill(0f)
         forearmPrimaryTwist.fill(0f)
         handLocalTwist.fill(0f)
+        upperArmPrimaryTwist.fill(0f)
         hasShoulderAimTarget.fill(false)
         for (i in clavicleLocal.indices) clavicleLocal[i] = Quat.IDENTITY
         // The calibration bind stance keeps its zero residual: scapulohumeral coupling is for posed
@@ -346,6 +348,17 @@ class PoseRetargeter(
                 handLocalTwist[side] = pronation * (TwistBoneDefinition.WRIST_TWIST_SHARE - TwistBoneDefinition.FOREARM_PROXIMAL_SHARE)
                 twistAngles[i] = handLocalTwist[side]
             } else {
+                val side = when (spec.axisJoint) {
+                    Joint.SHOULDER_A -> 0
+                    Joint.SHOULDER_P -> 1
+                    else -> -1
+                }
+                if (side >= 0) {
+                    // Split the shoulder's authored axial twist between the upper-arm bone
+                    // (primary share, inherited by the whole chain) and its twist helper
+                    // (local share), so neither bone pair differs by more than ~35 degrees.
+                    upperArmPrimaryTwist[side] = wrapped * (1f - spec.share)
+                }
                 twistAngles[i] = wrapped * spec.share
             }
         }
@@ -471,6 +484,17 @@ class PoseRetargeter(
                 val axis = bindDirections.getValue(joint!!)
                 world = (world * Quat.fromAxisAngle(
                     axis[0], axis[1], axis[2], forearmPrimaryTwist[forearmSide]
+                )).normalized()
+            }
+            val upperSide = when (joint) {
+                Joint.SHOULDER_A -> 0
+                Joint.SHOULDER_P -> 1
+                else -> -1
+            }
+            if (upperSide >= 0 && upperArmPrimaryTwist[upperSide] != 0f) {
+                val axis = bindDirections.getValue(joint!!)
+                world = (world * Quat.fromAxisAngle(
+                    axis[0], axis[1], axis[2], upperArmPrimaryTwist[upperSide]
                 )).normalized()
             }
             val handSide = when (joint) {

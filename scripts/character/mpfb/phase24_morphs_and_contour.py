@@ -22,6 +22,14 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 ASSETS = ROOT / "app/src/main/assets/characters"
 
+ELBOW_COEFFS = {
+    # anisotropic radial / signed AP correction calibrated for 90-110 deg LBS
+    # (cxx, czz, cxzl, cbzx, unit, cal, cab); strict arm-chain mask, 0 torso leak.
+    "humanoid_athletic": (-0.4407, -0.3553, -0.8107, 0.6281, 0.0199, 0.0104, 0.0004),
+    "humanoid_female_athletic": (-0.6616, -0.5711, -0.7444, 0.6154, 0.0264, 0.0054, 0.0066),
+    "humanoid_monk": (-0.3477, -0.0991, -0.8081, 0.6993, 0.0123, 0.0043, 0.0038),
+}
+
 NEW_TARGETS = [
     "arm_lowered",
     "joint_elbow_flex",
@@ -71,7 +79,17 @@ def read_glb(path: Path):
     return json.loads(chunks[0][1].decode("utf-8")), chunks[1][1]
 
 
+def block_slice(blob: bytes, a: int, b: int) -> bytes:
+    return blob[a:b]
+
+
 def write_glb(path: Path, doc: dict, blob: bytes):
+    accessor_views = {a.get("bufferView") for a in doc.get("accessors", []) if "bufferView" in a}
+    for image in doc.get("images", []):
+        bv = doc["bufferViews"][image["bufferView"]]
+        off = bv.get("byteOffset", 0)
+        if image["bufferView"] in accessor_views and block_slice(blob, off, off + 8) != b"\x89PNG\r\n\x1a\n":
+            raise SystemExit("image bufferView aliases an accessor and is not a PNG")
     jb = json.dumps(doc, separators=(",", ":")).encode("utf-8")
     jb += b" " * ((4 - len(jb) % 4) % 4)
     bb = blob + b"\x00" * ((4 - len(blob) % 4) % 4)
@@ -454,35 +472,50 @@ def build_body_deltas(pos, nrm, dens, joint_names, preset):
     deltas[0, :, 0] = -sign * 0.0045 * m
     deltas[0, :, 2] = 0.0025 * m * np.sign(z) * smoothstep(0.02, 0.09, np.abs(z))
 
-    # ---- joint_elbow_flex: radial compensation around elbow, only where blends both bones
-    axes = body_arm_axes(preset)
-    for side in ("Left", "Right"):
-        shoulder, elbow, wrist, d = axes[side]
-        sel = (arm > 0.02) & (fore > 0.02) if False else np.ones(n, bool)
-        rel = pos - elbow
-        s = rel @ d
-        radial = rel - s[:, None] * d[None, :]
-        r = np.linalg.norm(radial, axis=1)
-        ok = (np.abs(s) < 0.085) & (r > 0.005) & (r < 0.11)
-        # blend uses this side's bones
-        if side == "Left":
-            wa = dens[:, ni["LeftArm"]] + (dens[:, ni["LeftUpperArmTwist"]] if "LeftUpperArmTwist" in ni else 0)
-            wb = dens[:, ni["LeftForeArm"]] + (dens[:, ni["LeftForeArmTwist"]] if "LeftForeArmTwist" in ni else 0) + dens[:, ni["LeftHand"]]
-        else:
-            wa = dens[:, ni["RightArm"]] + (dens[:, ni["RightUpperArmTwist"]] if "RightUpperArmTwist" in ni else 0)
-            wb = dens[:, ni["RightForeArm"]] + (dens[:, ni["RightForeArmTwist"]] if "RightForeArmTwist" in ni else 0) + dens[:, ni["RightHand"]]
-        cross = 4.0 * wa * wb
-        mask = ok & (cross > 0.01)
-        env = np.exp(-(s / 0.052) ** 2)
-        # K_MAX 1.36 matches the 130-degree LBS loss; the runtime weight picks 90..130.
-        # Expand only the bending-plane (forward) radial component: the elbow hinge axis leaves the
-        # lateral width untouched, so compensating it as well would balloon the joint sideways.
-        fwd = np.array([0.0, 0.0, 1.0])
-        bend = fwd - (fwd @ d) * d
-        bend = bend / (np.linalg.norm(bend) + 1e-12)
-        rb = radial @ bend
-        scale = 1.36 * np.clip(cross, 0, 1) * env
-        deltas[1] += np.where(mask[:, None], (bend[None, :] * (rb * scale)[:, None]), 0.0)
+    # ---- joint_elbow_flex: strict arm-chain mask + symmetric radial / signed AP volume correction
+    coeff = ELBOW_COEFFS[preset]
+    cxx, czz, cxzl, cbzx, cu, cal, cab = coeff
+    p_el = PRESETS[preset]
+    a_rad = math.radians(p_el["mesh_arm_abduction"])
+    dir_l = (np.array([math.sin(a_rad), -math.cos(a_rad), 0.0]) if a_rad > 1e-6
+             else np.array([0.0, -1.0, 0.0]))
+    elbow_l = np.array([p_el["shoulder_x"], SHOULDER_Y, 0.0]) + dir_l * p_el["upper"]
+    fwd = np.array([0.0, 0.0, 1.0])
+    bend = fwd - (fwd @ dir_l) * dir_l
+    bend = bend / np.linalg.norm(bend)
+    lat = np.cross(dir_l, bend)
+    lat = lat / np.linalg.norm(lat)
+    for sign, side in ((1, "Left"), (-1, "Right")):
+        mpos = pos.copy()
+        if sign < 0:
+            mpos[:, 0] *= -1.0
+        rel = mpos - elbow_l
+        sv = rel @ dir_l
+        radial = rel - np.outer(sv, dir_l)
+        rlen = np.linalg.norm(radial, axis=1)
+        def wcol(suffix):
+            nm = side + suffix
+            return dens[:, ni[nm]] if nm in ni else np.zeros(n)
+        wa = wcol("Arm") + wcol("UpperArmTwist")
+        wb = wcol("ForeArm") + wcol("ForeArmTwist") + wcol("Hand")
+        chain = [ni[side + "Arm"], ni[side + "ForeArm"], ni[side + "Hand"]] if (
+            side + "Arm" in ni and side + "ForeArm" in ni and side + "Hand" in ni) else []
+        chain += [ni[nm] for nm in ni if nm.startswith(side) and any(
+            k in nm for k in ("Thumb", "Index", "Middle", "Ring", "Pinky"))
+            or nm in (side + "UpperArmTwist", side + "ForeArmTwist")]
+        arm_total = dens[:, chain].sum(axis=1)
+        mask = arm_total > 0.99
+        env = np.exp(-(sv / 0.052) ** 2)
+        base = np.where(mask, env, 0.0)
+        cx = radial @ lat
+        cz = radial @ bend
+        unit = radial / np.maximum(rlen, 1e-9)[:, None]
+        local = (lat[None, :] * ((cxx * cx + cxzl * cz + cal) * base)[:, None]
+                 + bend[None, :] * ((czz * cz + cbzx * cx + cab) * base)[:, None]
+                 + unit * (cu * base)[:, None])
+        if sign < 0:
+            local[:, 0] *= -1.0
+        deltas[1] += local
 
     # ---- joint_knee_hip_flex: knee radial compensation + hip-crease radial compensation
     for side, sgn in (("Left", 1.0), ("Right", -1.0)):
@@ -787,6 +820,44 @@ def fit_female_bra_to_torso(glb: Glb, prim: dict, grid: "NearestGrid",
 
 # ---------------------------------------------------------------- morph target append
 
+def closest_barycentric(pnt, vpos, faces, inc, grid):
+    """Closest point on the body surface around the nearest vertex; returns
+    (triangle index, 3 barycentric weights). Exact 1:1 delta transfer."""
+    bv = grid.query(pnt)
+    best_d = 1e30; best = None
+    for fi in inc[bv]:
+        a, b, c = vpos[faces[fi, 0]], vpos[faces[fi, 1]], vpos[faces[fi, 2]]
+        ab = b - a; ac = c - a; ap = pnt - a
+        d1 = ab @ ap; d2 = ac @ ap
+        bp = pnt - b; d3 = ab @ bp; d4 = ac @ bp
+        cp = pnt - c; d5 = ab @ cp; d6 = ac @ cp
+        va = d3 * d6 - d5 * d4; vb = d5 * d2 - d1 * d6; vc = d1 * d4 - d3 * d2
+        den = va + vb + vc
+        if abs(den) < 1e-20:
+            continue
+        v = vb / den; w = vc / den; u = 1.0 - v - w
+        if u >= 0 and v >= 0 and w >= 0:
+            q = a + v * ab + w * ac
+            d = ((q - pnt) ** 2).sum()
+            if d < best_d:
+                best_d = d; best = (fi, np.array([u, v, w]))
+        else:
+            for (p0, p1, w0, w1) in ((a, b, 1.0, 0.0), (b, c, 0.0, 1.0), (c, a, 0.0, 0.0)):
+                edge = p1 - p0
+                t = float(np.clip(((pnt - p0) @ edge) / max(edge @ edge, 1e-20), 0.0, 1.0))
+                q = p0 + t * edge
+                d = ((q - pnt) ** 2).sum()
+                if d < best_d:
+                    bary = np.array([0.0, 0.0, 0.0])
+                    if w0 == 1.0 and w1 == 0.0: bary[0] = 1 - t; bary[1] = t
+                    elif w0 == 0.0 and w1 == 1.0: bary[1] = 1 - t; bary[2] = t
+                    else: bary[2] = 1 - t; bary[0] = t
+                    best_d = d; best = (fi, bary)
+    if best is None:
+        return None, np.array([1.0, 0.0, 0.0])
+    return best
+
+
 def ensure_new_targets(glb: Glb, mesh: dict, primitive: dict, delta: np.ndarray):
     names = mesh.setdefault("extras", {}).setdefault("targetNames", [])
     if not names:
@@ -796,16 +867,13 @@ def ensure_new_targets(glb: Glb, mesh: dict, primitive: dict, delta: np.ndarray)
         for name in NEW_TARGETS:
             names.append(name)
     targets = primitive.setdefault("targets", [])
-    existing = len(targets)
-    for k in range(6):
-        if existing + k < len(targets) + 0 and False:
-            pass
-    # append a target accessor for each new target (indices existing..existing+5)
-    if len(targets) < 5 + len(NEW_TARGETS):
-        # fill any missing with zeros to the full count first
-        while len(targets) < 5 + len(NEW_TARGETS):
-            k = len(targets) - 5
-            d = delta[k] if 0 <= k < 6 else np.zeros((len(delta[0]), 3))
+    # replace existing new-target data in place (re-runs keep fresh deltas)
+    for k in range(len(NEW_TARGETS)):
+        ti = 5 + k
+        d = delta[k] if k < len(delta) else np.zeros((len(delta[0]), 3))
+        if ti < len(targets):
+            targets[ti]["POSITION"] = glb.replace_vec(targets[ti]["POSITION"], d, 5126)
+        else:
             payload = np.ascontiguousarray(d.astype(np.float32)).tobytes()
             view = glb.add_view(payload)
             acc = glb.add_accessor(view, 5126, len(d), "VEC3", minmax=d)
@@ -869,6 +937,11 @@ def main():
         # 3. appearance
         app = Glb(app_path)
         grid = NearestGrid(pos, cell=0.03)
+        body_face_arr = body.read_accessor(bprim["indices"]).astype(int).reshape(-1, 3)
+        body_inc = [[] for _ in range(len(pos))]
+        for fi, tri in enumerate(body_face_arr):
+            for vi in tri:
+                body_inc[int(vi)].append(fi)
         body_weight_grid = dense_weights(joints2, weights2, len(jn))
         # garment targets are evaluated against the UPDATED body weights/deltas
         for mesh in app.doc["meshes"]:
@@ -899,16 +972,26 @@ def main():
                         skin_names(app.doc), preset
                     )
                     gpos = app.read_accessor(aat["POSITION"])
-                # transfer body morph deltas to the garment vertex
+                # exact surface/barycentric 1:1 morph-delta transfer (no overshoot)
                 gdelta = np.zeros((6, len(gpos), 3))
-                # voice: garment vertices are far fewer; nearest body vertex is exact enough
+                tri_hit = np.zeros(len(gpos), dtype=int)
+                bary_hit = np.zeros((len(gpos), 3))
                 for i, pnt in enumerate(gpos):
-                    b = grid.query(pnt)
-                    gdelta[:, i, :] = deltas[:, b, :]
-                # Muscle/joint targets press outward slightly harder on cloth than skin so a
-                # vertex whose nearest body vertex has a different skirt blend never lets skin
-                # through; arm_lowered keeps 1:1 so straps stay seated on the clavicle.
-                gdelta[1:, :, :] *= 1.35
+                    fi, bary = closest_barycentric(pnt, pos, body_face_arr, body_inc, grid)
+                    tri_hit[i] = fi if fi is not None else 0
+                    bary_hit[i] = bary
+                    tri = body_face_arr[fi] if fi is not None else body_face_arr[0]
+                    gdelta[:, i, :] = bary @ deltas[:, tri, :]
+                if mn == "Apparel_CompressionSet":
+                    # smooth outward base clearance for glutes/lower back/waist/hips
+                    shorts = gpos[:, 1] < 1.10
+                    if shorts.any():
+                        bn = nrm[body_face_arr[tri_hit]] * bary_hit[:, :, None]
+                        bn = bn.sum(axis=1)
+                        bn /= np.maximum(np.linalg.norm(bn, axis=1, keepdims=True), 1e-12)
+                        gpos = gpos.copy()
+                        gpos[shorts] += bn[shorts] * 0.0022
+                        aat["POSITION"] = app.replace_vec(aat["POSITION"], gpos)
                 ensure_new_targets(app, mesh, prim, gdelta)
         for mat in app.doc.get('materials', []):
             if mat.get('name') == 'Apparel':

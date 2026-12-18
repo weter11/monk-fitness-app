@@ -764,7 +764,25 @@ def encode_component(arr: np.ndarray, component_type: int, normalized: bool) -> 
     return np.rint(arr).astype(dtype)
 
 
+def assert_image_views_disjoint(doc: dict, bin_bytes: bytes | bytearray | None = None) -> None:
+    """An image whose buffer no longer holds a PNG must not alias an accessor
+    view (the d6a53c87 compaction pointed the iris image at the IBM view)."""
+    accessor_views = {a.get("bufferView") for a in doc.get("accessors", []) if "bufferView" in a}
+    for image in doc.get("images", []):
+        view = image.get("bufferView")
+        if view is None:
+            continue
+        png_ok = False
+        if bin_bytes is not None:
+            bv = doc["bufferViews"][view]
+            off = bv.get("byteOffset", 0)
+            png_ok = bytes(bin_bytes[off:off + 8]) == b"\x89PNG\r\n\x1a\n"
+        if view in accessor_views and not png_ok:
+            raise SystemExit(f"image bufferView {view} is shared with an accessor and is not a PNG")
+
+
 def write_glb(path: Path, doc: dict, bin_bytes: bytearray) -> None:
+    assert_image_views_disjoint(doc, bin_bytes)
     while len(bin_bytes) % 4:
         bin_bytes.append(0)
     doc["buffers"][0]["byteLength"] = len(bin_bytes)

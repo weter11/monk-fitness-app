@@ -22,6 +22,9 @@ object PsdMorphs {
     /** Maximum radial compensation baked into the elbow and knee targets (130° LBS loss). */
     private const val JOINT_K_MAX = 1.36f
     private const val JOINT_MAX_FLEX_DEGREES = 130f
+    /** Elbow target is authored for the 100-degree plateau; 1/cos(50°) - 1. */
+    private const val ELBOW_K_MAX = 0.5563f
+    private const val ELBOW_MAX_FLEX_DEGREES = 100f
     private const val LOWERED_START_DEGREES = 25f
     private const val LOWERED_FULL_DEGREES = 12f
 
@@ -98,7 +101,7 @@ object PsdMorphs {
             hipFlexDeg = maxOf(hipFlexDeg, hip)
         }
 
-        val elbowAct = jointCompensation(elbowFlexDeg)
+        val elbowAct = jointCompensation(elbowFlexDeg, ELBOW_K_MAX, ELBOW_MAX_FLEX_DEGREES)
         val kneeAct = jointCompensation(kneeFlexDeg)
         // Hip crease is deliberately shallower than the knee target; it shares the same weight so
         // the authored amplitude is normalised to a 110° hip fold.
@@ -143,11 +146,15 @@ object PsdMorphs {
      * radial delta is authored at [JOINT_K_MAX], so the weight is the fraction of that maximum
      * needed to restore rest thickness at the current flexion angle.
      */
-    private fun jointCompensation(flexDegrees: Float): Float {
+    private fun jointCompensation(
+        flexDegrees: Float,
+        kMax: Float = JOINT_K_MAX,
+        maxFlexDegrees: Float = JOINT_MAX_FLEX_DEGREES
+    ): Float {
         if (flexDegrees <= 1f) return 0f
-        val clamped = min(flexDegrees, JOINT_MAX_FLEX_DEGREES)
+        val clamped = min(flexDegrees, maxFlexDegrees)
         val needed = 1f / cos((clamped * 0.5f) * (PI.toFloat() / 180f)) - 1f
-        return (needed / JOINT_K_MAX).coerceIn(0f, 1f)
+        return (needed / kMax).coerceIn(0f, 1f)
     }
 
     private fun direction(a: com.monkfitness.app.animation.Vector3, b: com.monkfitness.app.animation.Vector3):

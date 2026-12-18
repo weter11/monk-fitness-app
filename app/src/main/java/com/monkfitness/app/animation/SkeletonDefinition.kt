@@ -123,23 +123,23 @@ data class TwistBoneSpec(
  * the behaviour without re-declaring the numbers.
  */
 object TwistBoneDefinition {
-    const val SHOULDER_TWIST_SHARE = 0.35f
+    const val SHOULDER_TWIST_SHARE = 0.38f
 
     /** Share of wrist axial twist carried at the wrist by the forearm/twist chain (world twist). */
-    const val WRIST_TWIST_SHARE = 0.70f
+    const val WRIST_TWIST_SHARE = 1.0f
 
     /**
      * Wrist twist carried proximally by the forearm bone itself, before the twist helper adds the
      * rest: the helper and the forearm differ by [WRIST_TWIST_SHARE] - this, keeping the worst
-     * LBS cross-section blend under 5% at 90 degrees while total wrist twist still reaches 70%.
+     * LBS cross-section blend under 5% at 90 degrees while total wrist twist reaches 100%.
      */
-    const val FOREARM_PROXIMAL_SHARE = 0.35f
+    const val FOREARM_PROXIMAL_SHARE = 0.62f
 
     /** Forearm twist weight runs from 0% at the elbow to this fraction at the wrist. */
-    const val FOREARM_WRIST_WEIGHT = 0.70f
+    const val FOREARM_WRIST_WEIGHT = 1.0f
 
     /** Upper-arm twist weight peaks at this fraction near the deltoid and is zero at the elbow. */
-    const val UPPER_ARM_DELTOID_WEIGHT = 0.35f
+    const val UPPER_ARM_DELTOID_WEIGHT = 0.95f
 
     /** Scapulohumeral rhythm starts once humeral elevation passes this many degrees. */
     const val SCAPULOHUMERAL_START_DEGREES = 30f

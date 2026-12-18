@@ -8,6 +8,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.Inflater
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -666,6 +667,79 @@ class AppearanceAssetTest {
         buffer.int
         return ByteBuffer.wrap(raw, buffer.position(), binLength).slice().order(ByteOrder.LITTLE_ENDIAN)
     }
+    @Test
+    fun athleticEyeTextureIsValidPng() {
+        for (preset in listOf(CharacterPreset.MALE_ATHLETIC, CharacterPreset.FEMALE_ATHLETIC)) {
+            val root = document(preset.appearanceAssetPath)
+            val image = root.getJSONArray("images").getJSONObject(0)
+            assertEquals("$preset eye mime", "image/png", image.getString("mimeType"))
+            val view = root.getJSONArray("bufferViews").getJSONObject(image.getInt("bufferView"))
+            val offset = view.optInt("byteOffset", 0)
+            val length = view.getInt("byteLength")
+            assertTrue("$preset eye PNG only $length bytes", length > 10_000)
+            val png = ByteArray(length)
+            val dup = binary(preset.appearanceAssetPath).duplicate()
+            dup.position(offset)
+            dup.get(png)
+            val magic = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            assertTrue("$preset eye buffer lacks PNG signature", png.copyOfRange(0, 8).contentEquals(magic))
+            fun be32(at: Int): Int = ((png[at].toInt() and 0xFF) shl 24) or
+                ((png[at + 1].toInt() and 0xFF) shl 16) or
+                ((png[at + 2].toInt() and 0xFF) shl 8) or (png[at + 3].toInt() and 0xFF)
+            assertEquals("$preset eye width", 512, be32(16))
+            assertEquals("$preset eye height", 512, be32(20))
+            assertEquals("$preset eye bit depth", 8, png[24].toInt() and 0xFF)
+            val channels = if ((png[25].toInt() and 0xFF) == 6) 4 else 3
+            val idat = java.io.ByteArrayOutputStream()
+            var at = 8
+            while (at + 12 <= png.size) {
+                val len = be32(at)
+                val type = String(png, at + 4, 4, Charsets.US_ASCII)
+                if (type == "IDAT") idat.write(png, at + 8, len)
+                at += 12 + len
+                if (type == "IEND") break
+            }
+            val inflater = Inflater()
+            inflater.setInput(idat.toByteArray())
+            val expected = 512 * (1 + 512 * channels)
+            val raw = ByteArray(expected)
+            var got = 0
+            while (got < expected && !inflater.finished()) {
+                val n = inflater.inflate(raw, got, expected - got)
+                if (n == 0) break
+                got += n
+            }
+            assertEquals("$preset eye PNG inflate bytes", expected, got)
+        }
+    }
+
+    @Test
+    fun shortCropHairClearsSkull() {
+        val meshName = HairStyle.SHORT_CROP.meshName ?: return
+        for (preset in CharacterPreset.entries) {
+            val part = appearance(preset).part(meshName) ?: continue
+            val skull = surface(preset)
+            var inside = 0
+            for (vertex in 0 until part.vertexCount) {
+                val point = floatArrayOf(
+                    part.positions[vertex * 3],
+                    part.positions[vertex * 3 + 1],
+                    part.positions[vertex * 3 + 2]
+                )
+                if (skull.contains(point)) inside++
+            }
+            assertEquals("${preset.id} Hair_ShortCrop has $inside vertices inside the skull", 0, inside)
+            val root = document(preset.appearanceAssetPath)
+            val mesh = (0 until root.getJSONArray("meshes").length())
+                .map { root.getJSONArray("meshes").getJSONObject(it) }
+                .firstOrNull { it.optString("name") == meshName }!!
+            val material = root.getJSONArray("materials").getJSONObject(
+                mesh.getJSONArray("primitives").getJSONObject(0).getInt("material")
+            )
+            assertTrue("${preset.id} Hair_ShortCrop material must be doubleSided", material.optBoolean("doubleSided", false))
+        }
+    }
+
 }
 
 /**
@@ -811,4 +885,5 @@ private class SkinSurface(private val vertices: List<FloatArray>, private val tr
             a[2] + abz * v + acz * w
         )
     }
+
 }
