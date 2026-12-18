@@ -247,6 +247,10 @@ def build(npz_path, out_path, gender="male"):
         "buffers": [{"byteLength": len(buf.data)}],
     }
 
+    # Dedicated image views must never alias an accessor view (PR-1 eye regression).
+    _acc_views = {a.get("bufferView") for a in gltf.get("accessors", []) if "bufferView" in a}
+    for _image in gltf.get("images", []):
+        assert _image["bufferView"] not in _acc_views, "image bufferView aliases an accessor"
     gltf_bytes = json.dumps(gltf, separators=(",", ":")).encode()
     while len(gltf_bytes) % 4:
         gltf_bytes += b" "

@@ -16,6 +16,7 @@ import com.monkfitness.app.poses.StandingPreviewPose
 import com.monkfitness.app.poses.AirSquatPose
 import com.monkfitness.app.poses.StandardPullUpPose
 import com.monkfitness.app.poses.StandardPushUpPose
+import com.monkfitness.app.poses.DeepSquatHoldPose
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -1756,6 +1757,285 @@ class PresetRigTest {
                 println("PEAK-POKE-DIAG $preset $poseName pokes=$pokes worst=${"%.2f".format(worst * 1000)}mm")
                 assertTrue("$preset $poseName peak muscular morphs poke garment: $pokes pokes worst ${"%.2f".format(worst * 1000)}mm",
                     pokes == 0)
+            }
+        }
+    }
+
+    /**
+     * Arm NORMALs must be the welded arm geometry's own. Only arm/forearm/hand/finger vertices
+     * (arm_chain > 0.5) are measured: an arm rescale that moves POSITION without recomputing
+     * NORMAL leaves the forearm shaded as the old shape, and a stale normal fails here.
+     */
+    @Test
+    fun armNormalsMatchWeldedGeometry() {
+        for (preset in listOf(CharacterPreset.MALE_ATHLETIC, CharacterPreset.FEMALE_ATHLETIC)) {
+            val rig = rig(preset.bodyAssetPath)
+            val names = rig.jointNodes.map { rig.nodes[it].name }
+            val armJoints = names.indices.filter { i ->
+                val n = names[i]
+                n.startsWith("LeftArm") || n.startsWith("RightArm") ||
+                    n.startsWith("LeftForeArm") || n.startsWith("RightForeArm") ||
+                    n.startsWith("LeftHand") || n.startsWith("RightHand") ||
+                    listOf("Thumb", "Index", "Middle", "Ring", "Pinky").any { it in n }
+            }.toSet()
+            val body = readSkinnedPrim(preset.bodyAssetPath, "HumanoidBody")
+            val verts = body.positions.size / 3
+            val arm = BooleanArray(verts)
+            for (v in 0 until verts) {
+                var w = 0f
+                for (k in 0 until 4) if (body.joints[v * 4 + k].toInt() in armJoints) w += body.weights[v * 4 + k]
+                arm[v] = w > 0.5f
+            }
+            data class WeldKey(val x: Long, val y: Long, val z: Long)
+            fun keyOf(v: Int) = WeldKey(
+                Math.round(body.positions[v * 3] * 1e5),
+                Math.round(body.positions[v * 3 + 1] * 1e5),
+                Math.round(body.positions[v * 3 + 2] * 1e5)
+            )
+            val acc = HashMap<WeldKey, DoubleArray>()
+            for (f in body.faces.indices step 3) {
+                val va = body.faces[f]; val vb = body.faces[f + 1]; val vc = body.faces[f + 2]
+                val ux = (body.positions[vb * 3] - body.positions[va * 3]).toDouble()
+                val uy = (body.positions[vb * 3 + 1] - body.positions[va * 3 + 1]).toDouble()
+                val uz = (body.positions[vb * 3 + 2] - body.positions[va * 3 + 2]).toDouble()
+                val vx = (body.positions[vc * 3] - body.positions[va * 3]).toDouble()
+                val vy = (body.positions[vc * 3 + 1] - body.positions[va * 3 + 1]).toDouble()
+                val vz = (body.positions[vc * 3 + 2] - body.positions[va * 3 + 2]).toDouble()
+                val nx = uy * vz - uz * vy
+                val ny = uz * vx - ux * vz
+                val nz = ux * vy - uy * vx
+                for (vi in intArrayOf(va, vb, vc)) {
+                    val sum = acc.getOrPut(keyOf(vi)) { DoubleArray(3) }
+                    sum[0] += nx; sum[1] += ny; sum[2] += nz
+                }
+            }
+            var with = 0
+            var against = 0
+            for (v in 0 until verts) {
+                if (!arm[v]) continue
+                val sum = acc.getValue(keyOf(v))
+                val len = sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2])
+                if (len <= 1e-12) continue
+                val dot = sum[0] / len * body.normals[v * 3] + sum[1] / len * body.normals[v * 3 + 1] +
+                    sum[2] / len * body.normals[v * 3 + 2]
+                if (dot >= 0.0) with++ else against++
+            }
+            val sign = if (against > with) -1.0 else 1.0
+            val angles = ArrayList<Double>()
+            var sumDeg = 0.0
+            var inverted = 0
+            for (v in 0 until verts) {
+                if (!arm[v]) continue
+                val sum = acc.getValue(keyOf(v))
+                val len = sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2])
+                if (len <= 1e-12) continue
+                val dot = sign * (sum[0] / len * body.normals[v * 3] + sum[1] / len * body.normals[v * 3 + 1] +
+                    sum[2] / len * body.normals[v * 3 + 2])
+                val deg = Math.toDegrees(acos(dot.coerceIn(-1.0, 1.0)))
+                angles.add(deg)
+                sumDeg += deg
+                if (deg > 90.0) inverted++
+            }
+            angles.sort()
+            val mean = sumDeg / angles.size
+            val p95 = angles[(angles.size * 95 / 100).coerceAtMost(angles.size - 1)]
+            println("ARM-NORMALS $preset armVerts=${angles.size} mean=${"%.2f".format(mean)} " +
+                "p95=${"%.2f".format(p95)} inverted=$inverted")
+            assertTrue("$preset arm normal mean ${"%.2f".format(mean)} deg >= 2.0 deg", mean < 2.0)
+            assertTrue("$preset arm normal p95 ${"%.2f".format(p95)} deg >= 15.0 deg", p95 < 15.0)
+            assertEquals("$preset inverted arm normals", 0, inverted)
+        }
+    }
+
+    /**
+     * The shorts copy the body's own morph deltas 1:1 (no 1.35x nearest-vertex overshoot) and
+     * keep skin out through the deep-squat hold on the glutes and lower back.
+     */
+    @Test
+    fun shortsHave1To1MorphParityAndClearGlutesInDeepSquat() {
+        val compressionBones = setOf(
+            "Hips", "Spine", "Chest", "Neck", "LeftShoulder", "RightShoulder",
+            "LeftScapula", "RightScapula", "LeftUpLeg", "RightUpLeg",
+            "LeftLeg", "RightLeg", "LeftFoot", "RightFoot"
+        )
+        for (preset in listOf(CharacterPreset.MALE_ATHLETIC, CharacterPreset.FEMALE_ATHLETIC)) {
+            val rig = rig(preset.bodyAssetPath)
+            val def = preset.bindDefinition
+            val units = X1Bind.unitsPerMetre(def)
+            val bodyNames = rig.jointNodes.map { rig.nodes[it].name }
+            val body = readSkinnedPrim(preset.bodyAssetPath, "HumanoidBody")
+            val shorts = readSkinnedPrim(preset.appearanceAssetPath, "Apparel_CompressionSet")
+
+            // 1:1 parity: no shared target may push the shorts further than the body does.
+            for (name in listOf("joint_knee_hip_flex", "muscle_quads_calves_glutes", "muscle_abs_core")) {
+                val bSlot = morphSlot(body, name)
+                val gSlot = morphSlot(shorts, name)
+                assertTrue("$preset body missing $name", bSlot >= 0)
+                assertTrue("$preset shorts missing $name", gSlot >= 0)
+                val bd = body.targets[bSlot]
+                val gd = shorts.targets[gSlot]
+                var bMax = 0f
+                for (v in 0 until body.positions.size / 3) {
+                    val m = sqrt(bd[v * 3] * bd[v * 3] + bd[v * 3 + 1] * bd[v * 3 + 1] + bd[v * 3 + 2] * bd[v * 3 + 2])
+                    if (m > bMax) bMax = m
+                }
+                var gMax = 0f
+                for (v in 0 until shorts.positions.size / 3) {
+                    if (shorts.positions[v * 3 + 1] >= 1.10f) continue
+                    val m = sqrt(gd[v * 3] * gd[v * 3] + gd[v * 3 + 1] * gd[v * 3 + 1] + gd[v * 3 + 2] * gd[v * 3 + 2])
+                    if (m > gMax) gMax = m
+                }
+                var bGlute = 0f
+                for (v in 0 until body.positions.size / 3) {
+                    val y = body.positions[v * 3 + 1]; val z = body.positions[v * 3 + 2]
+                    if (y < 0.84f || y > 1.06f || z >= 0f) continue
+                    val m = sqrt(bd[v * 3] * bd[v * 3] + bd[v * 3 + 1] * bd[v * 3 + 1] + bd[v * 3 + 2] * bd[v * 3 + 2])
+                    if (m > bGlute) bGlute = m
+                }
+                var gGlute = 0f
+                for (v in 0 until shorts.positions.size / 3) {
+                    val y = shorts.positions[v * 3 + 1]; val z = shorts.positions[v * 3 + 2]
+                    if (y < 0.84f || y > 1.06f || z >= 0f) continue
+                    val m = sqrt(gd[v * 3] * gd[v * 3] + gd[v * 3 + 1] * gd[v * 3 + 1] + gd[v * 3 + 2] * gd[v * 3 + 2])
+                    if (m > gGlute) gGlute = m
+                }
+                val ratio = gMax / bMax.coerceAtLeast(1e-9f)
+                val gluteRatio = gGlute / bGlute.coerceAtLeast(1e-9f)
+                println("SHORTS-PARITY $preset $name bodyMax=${"%.2f".format(bMax * 1000)} " +
+                    "shortsMax=${"%.2f".format(gMax * 1000)} ratio=${"%.2f".format(ratio)} " +
+                    "gluteRatio=${"%.2f".format(gluteRatio)}")
+                assertTrue("$preset $name shorts overshoot body (ratio $ratio): 1.35x copy still shipping",
+                    ratio <= 1.05f)
+                if (bGlute > 1e-5f) assertTrue("$preset $name glute ratio $gluteRatio outside 0.9..1.05",
+                    gluteRatio in 0.9f..1.05f)
+            }
+
+            // Shorts rows only: the female top (y >= 1.10) is a separate panel.
+            val sv = shorts.positions.size / 3
+            val isShorts = BooleanArray(sv) { shorts.positions[it * 3 + 1] < 1.10f }
+            val sfList = ArrayList<Int>()
+            var fi = 0
+            while (fi < shorts.faces.size) {
+                if (isShorts[shorts.faces[fi]] && isShorts[shorts.faces[fi + 1]] && isShorts[shorts.faces[fi + 2]]) {
+                    sfList.add(shorts.faces[fi]); sfList.add(shorts.faces[fi + 1]); sfList.add(shorts.faces[fi + 2])
+                }
+                fi += 3
+            }
+            val shortsFaces = sfList.toIntArray()
+            val edgeUse = HashMap<Long, Int>()
+            fi = 0
+            while (fi < shortsFaces.size) {
+                for (e in 0 until 3) {
+                    val a = shortsFaces[fi + e]; val b = shortsFaces[fi + (e + 1) % 3]
+                    val key = (minOf(a, b).toLong() shl 32) or maxOf(a, b).toLong()
+                    edgeUse[key] = (edgeUse[key] ?: 0) + 1
+                }
+                fi += 3
+            }
+            val rim = ArrayList<FloatArray>()
+            for ((key, count) in edgeUse) if (count == 1) {
+                val a = (key shr 32).toInt(); val b = key.toInt()
+                rim.add(floatArrayOf(
+                    shorts.positions[a * 3], shorts.positions[a * 3 + 1], shorts.positions[a * 3 + 2],
+                    shorts.positions[b * 3], shorts.positions[b * 3 + 1], shorts.positions[b * 3 + 2]
+                ))
+            }
+            fun rimDistance(x: Float, y: Float, z: Float): Float {
+                var best = Float.MAX_VALUE
+                for (s in rim) {
+                    val ux = s[3] - s[0]; val uy = s[4] - s[1]; val uz = s[5] - s[2]
+                    val len2 = ux * ux + uy * uy + uz * uz
+                    val t = if (len2 <= 1e-12f) 0f else
+                        (((x - s[0]) * ux + (y - s[1]) * uy + (z - s[2]) * uz) / len2).coerceIn(0f, 1f)
+                    val dx = x - (s[0] + ux * t); val dy = y - (s[1] + uy * t); val dz = z - (s[2] + uz * t)
+                    val d = sqrt(dx * dx + dy * dy + dz * dz)
+                    if (d < best) best = d
+                }
+                return best
+            }
+            fun dominantJoint(v: Int): String {
+                var best = 0; var bestW = -1f
+                for (k in 0 until 4) {
+                    val w = body.weights[v * 4 + k]
+                    if (w > bestW) { bestW = w; best = body.joints[v * 4 + k].toInt() }
+                }
+                return bodyNames[best]
+            }
+            val bindGrid = TriGrid(shorts.positions, shortsFaces)
+            val covered = BooleanArray(body.positions.size / 3)
+            for (v in covered.indices) {
+                if (dominantJoint(v) !in compressionBones) continue
+                val bx = body.positions[v * 3]; val by = body.positions[v * 3 + 1]; val bz = body.positions[v * 3 + 2]
+                if (bindGrid.nearestDistance(bx, by, bz) > 0.012f) continue
+                val (ahead, _) = bindGrid.rayRange(
+                    bx, by, bz, body.normals[v * 3], body.normals[v * 3 + 1], body.normals[v * 3 + 2]
+                )
+                if (ahead <= 0f || ahead > 0.025f) continue
+                val cx = bx + body.normals[v * 3] * ahead
+                val cy = by + body.normals[v * 3 + 1] * ahead
+                val cz = bz + body.normals[v * 3 + 2] * ahead
+                covered[v] = rimDistance(cx, cy, cz) >= 0.006f
+            }
+
+            // Frames: bind (identity) and the deep-squat hold with the body's PSD morph weights.
+            val pipeline = SkeletonPipeline(def)
+            val builder = DeepSquatHoldPose()
+            val source = object : CharacterPoseSource {
+                override fun pose(): SkeletonPose = builder.build(
+                    PoseContext(progress = 1f, side = Side.RIGHT, definition = def)
+                )
+            }
+            val producer = CharacterFrameProducer(pipeline, builder.metadata, source, def)
+            repeat(2) { producer.next() }
+            val frame = producer.next()
+            val solver = BiomechanicsSolver(
+                rig, RomProfile.forPreset(preset), BodyCapsuleSet.forPreset(preset), floorY = 0f
+            )
+            val retargeter = PoseRetargeter(
+                rig, MonkJointResolver.resolve(rig), BoneMap.basis, def, biomechanics = solver,
+                meshArmAbductionDegrees = preset.meshArmAbductionDegrees
+            )
+            val deepPalette = retargeter.boneMatrices(frame, units)
+            val deepWeights = FloatArray(Morphology.TARGETS)
+            PsdMorphs.writeWeights(deepWeights, deepWeights.size, frame, builder.metadata, 1f)
+            val identity = FloatArray(rig.jointNodes.size * 16)
+            for (j in 0 until rig.jointNodes.size) {
+                identity[j * 16] = 1f; identity[j * 16 + 5] = 1f; identity[j * 16 + 10] = 1f; identity[j * 16 + 15] = 1f
+            }
+            val bodyRemap = IntArray(bodyNames.size) { it }
+            val appearanceRig = rig(preset.appearanceAssetPath)
+            val garmentNames = appearanceRig.jointNodes.map { appearanceRig.nodes[it].name }
+            val paletteIndexByName = bodyNames.withIndex().associate { (i, n) -> n to i }
+            val remap = IntArray(garmentNames.size) { paletteIndexByName.getValue(garmentNames[it]) }
+
+            val poses = listOf(
+                Triple("bind", identity, FloatArray(Morphology.TARGETS)),
+                Triple("deepSquat", deepPalette, deepWeights)
+            )
+            for ((poseName, palette, weights) in poses) {
+                val bodySk = skinAll(body, palette, bodyRemap, morphedPositions(body, weights))
+                val bodyNrm = skinNormals(body, palette, bodyRemap)
+                val shortsSk = skinAll(shorts, palette, remap, morphedPositions(shorts, weights))
+                val grid = TriGrid(shortsSk, shortsFaces)
+                var pokes = 0
+                var worst = 0f
+                for (v in 0 until body.positions.size / 3) {
+                    if (!covered[v]) continue
+                    val (ahead, behind) = grid.rayRange(
+                        bodySk[v * 3], bodySk[v * 3 + 1], bodySk[v * 3 + 2],
+                        bodyNrm[v * 3], bodyNrm[v * 3 + 1], bodyNrm[v * 3 + 2]
+                    )
+                    if (!(behind > -1.0e30f && behind < -0.0015f && ahead > 0.04f)) continue
+                    val cp = grid.nearestPoint(bodySk[v * 3], bodySk[v * 3 + 1], bodySk[v * 3 + 2]) ?: continue
+                    val ddx = cp[0] - bodySk[v * 3]; val ddy = cp[1] - bodySk[v * 3 + 1]; val ddz = cp[2] - bodySk[v * 3 + 2]
+                    if (ddx * ddx + ddy * ddy + ddz * ddz > 0.0004f) continue
+                    val depth = -(ddx * bodyNrm[v * 3] + ddy * bodyNrm[v * 3 + 1] + ddz * bodyNrm[v * 3 + 2])
+                    if (depth > 0.0015f) { pokes++; worst = maxOf(worst, depth) }
+                }
+                println("SHORTS-CLEAR $preset $poseName covered=${covered.count { it }} pokes=$pokes " +
+                    "worst=${"%.2f".format(worst * 1000)}mm")
+                assertEquals("$preset shorts $poseName skin poke-through: $pokes pokes worst " +
+                    "${"%.2f".format(worst * 1000)}mm", 0, pokes)
             }
         }
     }

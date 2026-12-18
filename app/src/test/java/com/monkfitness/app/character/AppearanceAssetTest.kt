@@ -644,6 +644,42 @@ class AppearanceAssetTest {
         }
     }
 
+    /**
+     * The eyes are drawn from a real 512x512 iris PNG held in a bufferView of its own; an image
+     * that aliases an accessor's bytes (or a truncated buffer) renders the sclera as noise.
+     */
+    @Test
+    fun athleticEyeTextureIsValidPng() {
+        val magic = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        for (preset in listOf(CharacterPreset.MALE_ATHLETIC, CharacterPreset.FEMALE_ATHLETIC)) {
+            val root = document(preset.appearanceAssetPath)
+            val images = root.getJSONArray("images")
+            assertTrue("$preset ships no eye image", images.length() > 0)
+            val image = images.getJSONObject(0)
+            assertEquals("$preset eye image mimeType", "image/png", image.getString("mimeType"))
+            val viewIndex = image.getInt("bufferView")
+            val view = root.getJSONArray("bufferViews").getJSONObject(viewIndex)
+            val start = view.optInt("byteOffset", 0)
+            val length = view.getInt("byteLength")
+            val bin = binary(preset.appearanceAssetPath)
+            val png = ByteArray(length) { bin.get(start + it) }
+            assertTrue("$preset eye image lacks PNG magic", png.copyOfRange(0, 8).contentEquals(magic))
+            assertTrue("$preset eye PNG is only ${png.size} B", png.size > 10 * 1024)
+            val decoded = javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(png))
+            assertTrue("$preset eye PNG did not decode", decoded != null)
+            assertEquals("$preset eye PNG width", 512, decoded.width)
+            assertEquals("$preset eye PNG height", 512, decoded.height)
+            val accessors = root.getJSONArray("accessors")
+            for (a in 0 until accessors.length()) {
+                val acc = accessors.getJSONObject(a)
+                assertFalse(
+                    "$preset eye bufferView $viewIndex is shared with accessor $a",
+                    acc.has("bufferView") && acc.getInt("bufferView") == viewIndex
+                )
+            }
+        }
+    }
+
     private fun document(path: String): JSONObject {
         val buffer = ByteBuffer.wrap(bytes(path)).order(ByteOrder.LITTLE_ENDIAN)
         buffer.position(12)
