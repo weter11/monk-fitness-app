@@ -1261,7 +1261,10 @@ class CharacterSession(
          */
         private fun prepareSkinSurface() {
             val entity = skinnedRenderables.firstOrNull() ?: return
-            val surface = SkinMaterialSurface(engine, renderableManager, materialProvider, entity)
+            val surface = SkinMaterialSurface(
+                engine, renderableManager, materialProvider, entity,
+                textured = !preset.ownLook
+            )
             skinSurface = SkinSurfaceSwitch(surface)
             skinMaterial = surface
             surface.prepare()

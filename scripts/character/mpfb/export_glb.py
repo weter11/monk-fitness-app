@@ -902,7 +902,7 @@ def smooth_weights(weights, faces, positions, iterations=4, blend=0.5, threshold
     return field[inverse]
 
 
-def build(npz_path, out_path, gender, check, bones=None):
+def build(npz_path, out_path, gender, check, bones=None, legacy_shaping=False):
     bones = BONES if bones is None else bones
     d = np.load(npz_path, allow_pickle=True)
     names = list(d["bone_names"])
@@ -914,16 +914,19 @@ def build(npz_path, out_path, gender, check, bones=None):
     targets = d["targets"].astype(np.float32)
     morph_names = [str(x) for x in d["morph_names"]]
 
-    # npz dumps made before the shoulder fix still carry the flat deltoid cap; round it here so the
-    # writer never emits square shoulder pads, whichever render pipeline produced the dump. Then slope
-    # the whole girdle: the ridge has to fall from the neck base to the acromion, not sit on a shelf.
-    if deltoid_peak_excess(positions) > 0.002:
-        positions = round_deltoid_peaks(positions).astype(np.float32)
-    positions = slope_shoulder_ridge(positions, faces).astype(np.float32)
+    # Legacy shaping is opt-in for the clean PR-2a export path: the raw MPFB2 surface keeps its own
+    # shoulder ridge and chest wall instead of having the deltoid cap rounded and the girdle sloped.
+    if legacy_shaping:
+        if deltoid_peak_excess(positions) > 0.002:
+            positions = round_deltoid_peaks(positions).astype(np.float32)
+        positions = slope_shoulder_ridge(positions, faces).astype(np.float32)
 
     # Seam copies are welded for shading and microless triangles dropped before anything is written,
     # so the index and normal streams agree with the surface the skin is drawn on.
     faces, normals = repair_surface(positions, normals, faces)
+    # Full-body smooth normals after every transform: torso, deltoids, arms, hands and fingers all
+    # share one welded normal field, so no seam copy or arm subset can draw a hard crease.
+    normals = smooth_vertex_normals(positions, faces, weld=True).astype(np.float32)
 
     assert names == [b[0] for b in bones], "bone order drifted from the contract"
     n_verts = len(positions)
@@ -1385,13 +1388,14 @@ def clear_posterior_arm_weight(src, out):
             "weight_moved": round(moved, 4)}
 
 
-def round_deltoids_glb(src, out):
+def round_deltoids_glb(src, out, legacy_shaping=False):
     """Shape a shipped body in place: shoulder slope and the lower-chest band.
 
     The re-export path from npz recomputes the whole skin field, which is how a rebuild can lose the
     smooth upper-back/arm split the lat-tear fix pinned. This path moves only POSITION/NORMAL in the
     shoulder and lower-chest bands: JOINTS_0, WEIGHTS_0, targets, materials and the node graph stay
-    byte-identical.
+    byte-identical. With legacy shaping off (the PR-2a clean path) all three passes are skipped and
+    only the full-body welded normal stream is refreshed.
     """
     document, binary = _read_glb(src)
     binary = bytearray(binary)
@@ -1400,9 +1404,11 @@ def round_deltoids_glb(src, out):
     positions = _accessor(document, binary, attributes["POSITION"]).astype(np.float64)
     faces = _accessor(document, binary, primitive["indices"]).reshape(-1, 3).astype(np.int64)
     before = deltoid_peak_excess(positions)
-    rounded = round_deltoid_peaks(positions)
-    rounded = slope_shoulder_ridge(rounded, faces)
-    rounded = smooth_chest_band(rounded, faces)
+    rounded = positions
+    if legacy_shaping:
+        rounded = round_deltoid_peaks(positions)
+        rounded = slope_shoulder_ridge(rounded, faces)
+        rounded = smooth_chest_band(rounded, faces)
     moved = np.linalg.norm(rounded - positions, axis=1)
     normals = smooth_vertex_normals(rounded, faces)
     _store(document, binary, attributes["POSITION"], rounded.astype(np.float32))
@@ -1425,6 +1431,10 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--arm-abduction", type=float, default=ARM_ABDUCTION_DEGREES,
                     help="bind-stance arm abduction in degrees; 0 reproduces the arms-down stance")
+    ap.add_argument("--legacy-shaping", action="store_true",
+                    help="re-enable round_deltoid_peaks / slope_shoulder_ridge / round-deltoids")
+    ap.add_argument("--clean-normals-recheck", action="store_true",
+                    help="accepted for symmetry with the clean export path; normals are always recomputed")
     ap.add_argument("--resmooth", default=None,
                     help="rewrite a shipped body GLB's skin weights in place instead of building from npz")
     ap.add_argument("--trunk-only", action="store_true",
@@ -1438,7 +1448,7 @@ def main():
                          "left untouched so the pinned upper-back/arm split survives")
     a = ap.parse_args()
     if a.round_deltoids:
-        report = round_deltoids_glb(a.round_deltoids, a.out)
+        report = round_deltoids_glb(a.round_deltoids, a.out, legacy_shaping=a.legacy_shaping)
         if a.report:
             with open(a.report, "w") as fh:
                 json.dump(report, fh, indent=1)
@@ -1459,7 +1469,8 @@ def main():
         raise SystemExit("--npz and --report are required unless --resmooth is given")
     report = build(a.npz, a.out, a.gender, a.check,
                    bones_for(a.arm_abduction, table_for(a.gender),
-                             shoulder=SHOULDER_METRES.get(a.gender)))
+                             shoulder=SHOULDER_METRES.get(a.gender)),
+                   legacy_shaping=a.legacy_shaping)
     with open(a.report, "w") as fh:
         json.dump(report, fh, indent=1)
     print("GLB " + json.dumps(report))
