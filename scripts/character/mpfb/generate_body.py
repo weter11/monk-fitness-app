@@ -768,6 +768,15 @@ def split_by_uv(mesh, co, faces, W, uv):
     return np.array(out_co), out_faces, np.array(out_w), np.array(out_uv)
 
 
+def preserve_chart_uv(obj, name="MHUV"):
+    """Keep the MakeHuman chart on a second UV layer before smart_project overwrites the active one."""
+    active = obj.data.uv_layers.active
+    layer = obj.data.uv_layers.new(name=name)
+    for loop_index in range(len(obj.data.loops)):
+        layer.data[loop_index].uv = active.data[loop_index].uv
+    obj.data.uv_layers.active = active
+
+
 def build_mesh(co, faces, W, arm_obj, uv_faces=None):
     mesh = bpy.data.meshes.new("HumanoidBody")
     mesh.from_pydata([tuple(v) for v in co], [], faces)
@@ -860,6 +869,8 @@ def subdivide_to_budget(obj, z_threshold):
     the triangles where a body is actually looked at — the face — and nowhere else."""
     import bmesh
     bpy.context.view_layer.objects.active = obj
+    obj.data.uv_layers.active = obj.data.uv_layers[0]
+    obj.data.uv_layers[0].active_render = True
     obj.select_set(True)
     bpy.ops.object.mode_set(mode="EDIT")
     bm = bmesh.from_edit_mesh(obj.data)
@@ -880,6 +891,8 @@ def unwrap_body(obj, island_margin=0.004, angle_limit=66.0):
     chart with a real margin, which is what a 2048 skin map needs.
     """
     bpy.context.view_layer.objects.active = obj
+    obj.data.uv_layers.active = obj.data.uv_layers[0]
+    obj.data.uv_layers[0].active_render = True
     obj.select_set(True)
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
@@ -906,14 +919,15 @@ def split_uv_seams(obj, tolerance=1e-5):
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     try:
-        layer = bm.loops.layers.uv.active
-        if layer is None:
+        layers = [l for l in (bm.loops.layers.uv.active, bm.loops.layers.uv.get("MHUV"))
+                  if l is not None]
+        if not layers:
             return len(bm.verts)
         seams = []
         uv_of = {}
         for face in bm.faces:
             for loop in face.loops:
-                uv_of[(face.index, loop.vert.index)] = loop[layer].uv.copy()
+                uv_of[(face.index, loop.vert.index)] = [loop[l].uv.copy() for l in layers]
         for edge in bm.edges:
             if len(edge.link_faces) != 2:
                 continue
@@ -921,7 +935,7 @@ def split_uv_seams(obj, tolerance=1e-5):
             for vert in edge.verts:
                 a = uv_of[(first.index, vert.index)]
                 b = uv_of[(second.index, vert.index)]
-                if (a - b).length > tolerance:
+                if any((x - y).length > tolerance for x, y in zip(a, b)):
                     seams.append(edge)
                     break
         if seams:
@@ -964,7 +978,9 @@ def reread(obj):
     co = co.reshape(n, 3) @ mw[:3, :3].T + mw[:3, 3]
     faces = [list(p.vertices) for p in obj.data.polygons]
     uv_layer = obj.data.uv_layers.active
+    mh_layer = obj.data.uv_layers.get("MHUV")
     uv = np.zeros((n, 2), dtype=np.float64)
+    mh_uv = np.zeros((n, 2), dtype=np.float64)
     seen = np.zeros(n, dtype=bool)
     if uv_layer is not None:
         for poly in obj.data.polygons:
@@ -972,9 +988,11 @@ def reread(obj):
                 vi = obj.data.loops[li].vertex_index
                 if not seen[vi]:
                     uv[vi] = uv_layer.data[li].uv
+                    if mh_layer is not None:
+                        mh_uv[vi] = mh_layer.data[li].uv
                     seen[vi] = True
     normals = np.array([v.normal for v in obj.data.vertices], dtype=np.float64)
-    return faces, co, uv, normals
+    return faces, co, uv, normals, mh_uv
 
 
 # --------------------------------------------------------------------------- verification
@@ -1030,6 +1048,8 @@ def main():
     ap.add_argument("--npz", default=None)
     ap.add_argument("--arm-abduction", type=float, default=ARM_ABDUCTION_DEGREES,
                     help="bind-stance arm abduction in degrees; 0 reproduces the arms-down stance")
+    ap.add_argument("--legacy-shaping", action="store_true",
+                    help="run the legacy lower-chest smoothing pass; the clean PR-2a export leaves it off")
     args = ap.parse_args(argv)
     global BONES
     BONES = bones_for(args.arm_abduction, MESH_BONES, shoulder=SHOULDER_METRES[args.gender])
@@ -1095,7 +1115,9 @@ def main():
     report["uncovered_vertices"] = uncovered
     constrained = {n for n in OUR_BONES if markers.get(marker_map(markers).get(n))}
     warped = warp_to_rig(posed, W, frames, constrained, ours_pos, report)
-    warped = smooth_lower_chest(warped, faces)
+    report["legacy_shaping"] = bool(args.legacy_shaping)
+    if args.legacy_shaping:
+        warped = smooth_lower_chest(warped, faces)
     # The deltoid is shaped at export (export_glb.round_deltoid_peaks) on the pristine warped
     # surface, not here: shaping before the npz dump baked the step into the mesh and the exporter
     # then measured its own flattening as "needs no fix".
@@ -1129,10 +1151,11 @@ def main():
     obj = build_mesh(warped, faces, W, arm_obj, uv_faces)
     report["pre_subdiv"] = surface_stats(warped, faces)
     report["subdivided_faces"] = subdivide_to_budget(obj, args.subdiv_z)
+    preserve_chart_uv(obj)
     report["uv_layers"] = unwrap_body(obj)
     report["uv_split_verts"] = split_uv_seams(obj)
 
-    faces, warped, uv, normals = reread(obj)
+    faces, warped, uv, normals, mh_uv = reread(obj)
     names, delta_fn = morph_source()
     # The unwrap split every chart boundary, so the seam copies shade only their own chart and draw
     # a crease along a surface that is continuous. They are welded for shading here, and microless
@@ -1156,6 +1179,7 @@ def main():
         positions=positions_gltf.astype(np.float32),
         normals=normals_gltf.astype(np.float32),
         uv=np.array(uv, dtype=np.float32),
+        mh_uv=np.array(mh_uv, dtype=np.float32),
         faces=faces_tri.astype(np.int64),
         weights=W_final.astype(np.float32),
         targets=np.array(targets, dtype=np.float32),
