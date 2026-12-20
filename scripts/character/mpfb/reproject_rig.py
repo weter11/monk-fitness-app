@@ -107,21 +107,31 @@ def welded(pos, indices):
 
 
 def welded_map(fresh_pos, fresh_idx, main_pos, main_idx):
-    """Bijection fresh welded vertex -> main welded vertex from matching triangles."""
+    """Bijection fresh welded vertex -> main welded vertex from matching triangles.
+
+    Triangles are matched by vertex set, not by corner order: `repair_surface` flips opposed-normal
+    triangles, so the rebuilt mesh and the reference can wind a few dozen faces the other way
+    round. Each welded vertex takes the reference vertex most of its triangle corners vote for,
+    and then every triangle must map onto the reference triangle with the same vertex set — a
+    topology that really differs still fails there.
+    """
     wa, ua = welded(fresh_pos, fresh_idx)
     wb, ub = welded(main_pos, main_idx)
     assert len(ua) == len(ub), (len(ua), len(ub))
     assert fresh_idx.shape == main_idx.shape, (fresh_idx.shape, main_idx.shape)
-    fa, fb = wa[fresh_idx[:, 0]], wb[main_idx[:, 0]]
+    fa = wa[fresh_idx]
+    fb = wb[main_idx]
+    pairs = np.stack([fa.ravel(), fb.ravel()], 1)
+    uniq, counts = np.unique(pairs, axis=0, return_counts=True)
+    order = np.lexsort((uniq[:, 1], -counts, uniq[:, 0]))
+    first = np.r_[True, uniq[order[1:], 0] != uniq[order[:-1], 0]]
     mapping = np.full(len(ua), -1, dtype=np.int64)
-    for k in range(3):
-        a = wa[fresh_idx[:, k]]
-        b = wb[main_idx[:, k]]
-        seen = mapping[a]
-        clash = (seen != -1) & (seen != b)
-        assert not clash.any(), f"triangle correspondence clash on axis {k}: {int(clash.sum())}"
-        mapping[a] = b
+    mapping[uniq[order[first], 0]] = uniq[order[first], 1]
     assert (mapping >= 0).all(), "some welded vertices never appear in a triangle"
+    assert len(np.unique(mapping)) == len(mapping), "welded correspondence is not one-to-one"
+    mismatched = (np.sort(mapping[fa], axis=1) != np.sort(fb, axis=1)).any(axis=1)
+    assert not mismatched.any(), (
+        f"triangle correspondence clash on {int(mismatched.sum())} triangle(s), first {int(np.where(mismatched)[0][0])}")
     return wa, wb, mapping
 
 
@@ -265,7 +275,7 @@ def compact_glb(doc, blob):
     return doc, new_blob
 
 
-def run(fresh_path, ref_path, out_path, gender=None, keep_ref_normals=False):
+def run(fresh_path, ref_path, out_path, gender=None, keep_ref_normals=False, keep_fresh_normals=False):
     fresh_doc, fresh_blob = read_glb(fresh_path)
     ref_doc, ref_blob = read_glb(ref_path)
     report = {"fresh": fresh_path, "ref": ref_path, "prims": []}
@@ -313,6 +323,8 @@ def run(fresh_path, ref_path, out_path, gender=None, keep_ref_normals=False):
         faces = read_accessor(fresh_doc, fresh_blob, fp["indices"]).reshape(-1, 3).astype(np.int64)
         if keep_ref_normals and "NORMAL" in rp["attributes"]:
             normals = read_accessor(ref_doc, ref_blob, rp["attributes"]["NORMAL"])[vmap]
+        elif keep_fresh_normals and "NORMAL" in fp["attributes"]:
+            normals = read_accessor(fresh_doc, fresh_blob, fp["attributes"]["NORMAL"])
         else:
             normals = eg.smooth_vertex_normals(pos, faces, weld=True).astype(np.float32)
         ref_normal_target = 34962
@@ -366,5 +378,8 @@ if __name__ == "__main__":
     ap.add_argument("--out", required=True)
     ap.add_argument("--gender", choices=["male", "female", "monk"], default=None)
     ap.add_argument("--keep-ref-normals", action="store_true")
+    ap.add_argument("--keep-fresh-normals", action="store_true",
+                    help="keep the fresh mesh's own normals (and its TANGENT); welded re-smoothing "
+                         "averages across the sole and collar seam copies and cancels those normals")
     a = ap.parse_args()
-    print(json.dumps(run(a.fresh, a.ref, a.out, a.gender, a.keep_ref_normals), indent=1))
+    print(json.dumps(run(a.fresh, a.ref, a.out, a.gender, a.keep_ref_normals, a.keep_fresh_normals), indent=1))

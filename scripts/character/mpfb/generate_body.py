@@ -444,9 +444,10 @@ def marker_map(markers):
     and LeftScapula sit at the same point, so pinning both would collapse the difference into a tear.
     """
     m = {
-        # Spine and Head are deliberately unconstrained: our Spine shares Hips' position, and our
-        # Head bone sits high in the skull, so pinning either would collapse the head or the waist.
-        "Hips": "pelvis", "Chest": "neck", "Neck": "head",  # Head inherits the neck: one marker each
+        # Spine and Chest are deliberately unconstrained: they inherit Hips' offset. The old map
+        # pinned Chest to the neck marker and Neck to the head marker, which dragged the neck and
+        # head down with the chest and left the shoulder crest a hump under a low crown.
+        "Hips": "pelvis", "Neck": "neck", "Head": "head",
         "LeftScapula": "l-clavicle", "LeftArm": "l-shoulder", "LeftForeArm": "l-elbow", "LeftHand": "l-hand",
         "LeftUpLeg": "l-upper-leg", "LeftLeg": "l-knee", "LeftFoot": "l-ankle",
         "RightScapula": "r-clavicle", "RightArm": "r-shoulder", "RightForeArm": "r-elbow", "RightHand": "r-hand",
@@ -864,9 +865,23 @@ def read_joint_markers(obj, co_world):
     return out
 
 
-def subdivide_to_budget(obj, z_threshold):
+# The head cut for `subdivide_to_budget`, as a height on the posed body (after pose_change, before
+# warp_to_rig). The shipped warped-z 1.545 cut was a fixed height in the warped frame, so lifting
+# the neck and head slid it down the face and subdivided thousands more quads — and the quad set
+# decides the vertex order the reference rig, its weights and the morph targets are transferred
+# onto. These are the exact quad sets the shipped meshes subdivided (1842 M / 1780 F / 1776 Monk).
+HEAD_CUT_Z = {"male": 1.63388, "female": 1.49840, "monk": 1.63282}
+
+
+def subdivide_to_budget(obj, z_threshold, cut_z=None):
     """Our validator wants 30k-40k triangles; the MPFB body is ~26.7k. One cut over the head buys
-    the triangles where a body is actually looked at — the face — and nowhere else."""
+    the triangles where a body is actually looked at — the face — and nowhere else.
+
+    `cut_z` is the height of each vertex to compare with `z_threshold`, in vertex order (the
+    caller passes the posed body, the frame `warp_to_rig` does not move). The cut picks which
+    quads subdivide, i.e. the vertex order the reference rig's weights and morph targets are
+    indexed by, so it must not slide when the warp lifts or drops the head.
+    """
     import bmesh
     bpy.context.view_layer.objects.active = obj
     obj.data.uv_layers.active = obj.data.uv_layers[0]
@@ -875,7 +890,10 @@ def subdivide_to_budget(obj, z_threshold):
     bpy.ops.object.mode_set(mode="EDIT")
     bm = bmesh.from_edit_mesh(obj.data)
     for f in bm.faces:
-        f.select = all((obj.matrix_world @ v.co).z > z_threshold for v in f.verts)
+        if cut_z is None:
+            f.select = all((obj.matrix_world @ v.co).z > z_threshold for v in f.verts)
+        else:
+            f.select = all(cut_z[v.index] > z_threshold for v in f.verts)
     bmesh.update_edit_mesh(obj.data)
     bpy.ops.mesh.subdivide(number_cuts=1, smoothness=0.0)
     bpy.ops.object.mode_set(mode="OBJECT")
@@ -1041,7 +1059,9 @@ def main():
     ap.add_argument("--gender", choices=["male", "female", "monk"], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", required=True)
-    ap.add_argument("--subdiv-z", type=float, default=1.545)
+    ap.add_argument("--subdiv-z", type=float, default=1.545,
+                    help="fallback head-cut height on the warped mesh; the default per-gender cut "
+                         "is measured on the posed body (HEAD_CUT_Z)")
     # The geometry dump is an intermediate: `export_glb.py` reads it and nothing ships it. It defaults
     # to a temporary directory so a run can never leave 600 kB of it inside the app's asset tree, where
     # the APK would package it.
@@ -1150,7 +1170,12 @@ def main():
     arm_obj = build_armature(ours_pos, report)
     obj = build_mesh(warped, faces, W, arm_obj, uv_faces)
     report["pre_subdiv"] = surface_stats(warped, faces)
-    report["subdivided_faces"] = subdivide_to_budget(obj, args.subdiv_z)
+    cut_z = HEAD_CUT_Z.get(args.gender)
+    report["subdivided_faces"] = subdivide_to_budget(
+        obj,
+        cut_z if cut_z is not None else args.subdiv_z,
+        posed[:, 2] if cut_z is not None else None,
+    )
     preserve_chart_uv(obj)
     report["uv_layers"] = unwrap_body(obj)
     report["uv_split_verts"] = split_uv_seams(obj)
