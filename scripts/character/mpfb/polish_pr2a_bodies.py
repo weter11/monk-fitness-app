@@ -139,11 +139,12 @@ def fix_inverted_normals(doc, blob, prim):
     ref = np.zeros_like(pos)
     for k in range(3):
         np.add.at(ref, idx[:, k], cross)
-    key = np.round(pos, 6)
-    uniq, inv = np.unique(key, axis=0, return_inverse=True)
-    group = np.zeros((len(uniq), 3))
-    np.add.at(group, inv, ref)
-    ref = group[inv]
+    # Coincident grouping, not a rounded lattice: seam copies sit up to a few microns apart and can
+    # straddle a lattice cell boundary, which left their normals unwelded.
+    node, sizes = seam_sync.welded_index(seam_sync.coincident_groups(pos), len(pos))
+    group = np.zeros((sizes.size, 3))
+    np.add.at(group, node, ref)
+    ref = group[node]
     ref /= np.maximum(np.linalg.norm(ref, axis=1, keepdims=True), 1e-12)
     stored = nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
     ang = np.degrees(np.arccos(np.clip((ref * stored).sum(1), -1, 1)))

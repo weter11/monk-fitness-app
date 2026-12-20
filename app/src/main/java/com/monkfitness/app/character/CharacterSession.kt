@@ -1124,8 +1124,22 @@ class CharacterSession(
                 val skinnedNames = rig.skinnedNodes.map { rig.nodes[it].name }.toSet()
                 skinnedRenderables = loaded.renderableEntities
                     .filter { loaded.getName(it) in skinnedNames }.toIntArray()
-                groundRenderables = loaded.renderableEntities
-                    .filter { loaded.getName(it) == GROUND_MESH_NAME }.toIntArray()
+                // M/F ship the floor as its own node named "Ground"; Monk packs the same floor as an
+                // extra primitive of the body mesh, where gltfio names it after the body entity and
+                // only the material still says "Ground". Clear that primitive's material instance so
+                // the render pass skips it instead of z-fighting the terrace.
+                val renderables = engine.renderableManager
+                groundRenderables = loaded.renderableEntities.filter { entity ->
+                    if (loaded.getName(entity) == GROUND_MESH_NAME) return@filter true
+                    val renderable = renderables.getInstance(entity)
+                    for (primitive in 0 until renderables.getPrimitiveCount(renderable)) {
+                        val material = renderables.getMaterialInstanceAt(renderable, primitive)
+                        if (material?.name == GROUND_MESH_NAME) {
+                            renderables.clearMaterialInstanceAt(renderable, primitive)
+                        }
+                    }
+                    false
+                }.toIntArray()
                 if (skinnedRenderables.isEmpty()) return "$assetPath has no skinned renderable"
                 // The figure is what casts onto the ground floor; the room's own parts never cast.
                 // It also receives, which is what puts the chin's shade on the neck and the arms'

@@ -439,10 +439,13 @@ def smooth_vertex_normals(positions, faces, weld=True):
     np.add.at(normals, np.asarray(faces).reshape(-1, 3)[:, 1], face_normals)
     np.add.at(normals, np.asarray(faces).reshape(-1, 3)[:, 2], face_normals)
     if weld:
-        _, inverse = np.unique(np.round(pos, 6), axis=0, return_inverse=True)
-        grouped = np.zeros((inverse.max() + 1, 3))
-        np.add.at(grouped, inverse, normals)
-        normals = grouped[inverse]
+        # Coincident grouping, not a rounded lattice: seam copies sit up to a few microns apart
+        # and can straddle a lattice cell boundary, which left their normals unwelded.
+        groups = coincident_groups(pos)
+        node, sizes = welded_index(groups, len(pos))
+        grouped = np.zeros((sizes.size, 3))
+        np.add.at(grouped, node, normals)
+        normals = grouped[node]
     length = np.linalg.norm(normals, axis=1, keepdims=True)
     return np.divide(normals, np.maximum(length, 1e-12))
 
