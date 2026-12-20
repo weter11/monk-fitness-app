@@ -36,6 +36,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import measure_garment as mg  # noqa: E402
 import dynamic_garment_fix as dgf  # noqa: E402
+import seam_sync  # noqa: E402
 
 ASSETS = HERE.parent.parent.parent / "app" / "src" / "main" / "assets" / "characters"
 
@@ -403,6 +404,13 @@ def process_pair(body_path: Path, appearance_path: Path, apply: bool) -> None:
 
     node_pos = dgf.node_world_positions(body_doc)
     body_arrays, body_factors, modified, original_dominant = body_arm_factors(body_doc, body_blob, body_names, node_pos, body_path.name)
+    # Final weight pass for the body after twist bones are inserted: make all UV seam copies
+    # of a welded vertex carry identical JOINTS_0/WEIGHTS_0 rows.
+    seam_stats = seam_sync.sync_primitive(
+        body_doc, body_blob, body_doc["meshes"][0]["primitives"][0], len(body_names),
+        sync_morphs=False)
+    print(f"  seam weight groups fixed: {seam_stats.get('groups_fixed', 0)}"
+          f" (max L1 {seam_stats.get('max_l1_before', 0.0):.6f})")
     changed_garment, arm_garment = apply_appearance_factors(
         app_doc, app_blob, body_doc, body_blob, body_arrays, body_factors,
         app_names, body_names, body_twist,

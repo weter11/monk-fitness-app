@@ -20,10 +20,11 @@ import struct
 import sys
 
 import numpy as np
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, os.path.join(REPO, "scripts", "character"))
+sys.path.insert(0, HERE)
+from seam_sync import coincident_groups, welded_index  # noqa: E402
 
 # (name, parent, offset from parent) — the frozen contract, identical to generate_humanoid_v2's table,
 # stated in the arms-down stance. `bones_for` re-expresses it at the preset's own abduction.
@@ -597,9 +598,9 @@ def _surface_adjacency(positions, faces, weld=1e-5):
     restores the continuous surface the geodesic split has to grow over. Returns the neighbour lists
     over the welded nodes plus the vertex->node map.
     """
-    quantised = np.round(positions / weld).astype(np.int64)
-    _, weld_id = np.unique(quantised, axis=0, return_inverse=True)
-    n_nodes = int(weld_id.max()) + 1
+    groups = coincident_groups(positions, tol=weld)
+    weld_id, counts = welded_index(groups, len(positions))
+    n_nodes = len(counts)
     edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
     edges = np.unique(np.sort(edges, axis=1), axis=0)
     edges = edges[edges[:, 0] != edges[:, 1]]
@@ -607,7 +608,6 @@ def _surface_adjacency(positions, faces, weld=1e-5):
     node_edges = node_edges[node_edges[:, 0] != node_edges[:, 1]]
     # Node positions are the mean of the welded copies, so edge lengths match the drawn surface.
     node_pos = np.zeros((n_nodes, 3), dtype=np.float64)
-    counts = np.bincount(weld_id, minlength=n_nodes)
     np.add.at(node_pos, weld_id, positions)
     node_pos /= np.maximum(counts[:, None], 1)
     lengths = np.linalg.norm(node_pos[node_edges[:, 0]] - node_pos[node_edges[:, 1]], axis=1)
@@ -688,6 +688,14 @@ def torso_arm_split(weights, faces, positions, normals, names, centres=None):
     inside_trunk = np.abs(x) < ARM_SPLIT_X_MAX
     in_y = (y >= low_y) & (y <= high_y)
     gate = posterior & inside_trunk & in_y & (arm_share < ARM_SPLIT_ARM_SHARE_MAX)
+    # A UV-split copy can differ only by its normal; if one copy enters the gate the cleanup must
+    # cover the whole coincident group, otherwise the seam splits.
+    groups = coincident_groups(positions)
+    if groups:
+        node, sizes = welded_index(groups, len(positions))
+        gate_node = np.zeros(len(sizes), dtype=bool)
+        np.logical_or.at(gate_node, node, gate)
+        gate = gate_node[node]
     if not gate.any():
         return weights
 

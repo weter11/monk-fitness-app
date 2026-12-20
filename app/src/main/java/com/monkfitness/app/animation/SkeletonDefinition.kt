@@ -80,7 +80,7 @@ interface SkeletonDefinition {
          * authored from this definition adducts 41° away from the mesh's rest pose.
          */
         val FEMALE: SkeletonDefinition = HumanSkeletonDefinition(
-            shoulderWidth = 38.775f,
+            shoulderWidth = 40.81579f,
             armAbductionDegrees = 41.1247f,
             // 68/56 units = 274.9/226.4 mm: a lowered arm puts the wrist at 0.934 m, at hip level.
             upperArmLength = 68f,

@@ -17,6 +17,7 @@ import numpy as np
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import export_glb as eg  # noqa: E402
+import seam_sync  # noqa: E402
 
 
 def read_glb(path):
@@ -78,7 +79,7 @@ def append_store_in_place(doc, blob, accessor_index, arr):
     blob[start:start + len(raw)] = raw
 
 
-def append_accessor(doc, blob, array, comp_type, type_, minmax=None):
+def append_accessor(doc, blob, array, comp_type, type_, minmax=None, target=None):
     dtype = DTYPE[comp_type]
     width = WIDTH[type_]
     arr = np.ascontiguousarray(array, dtype=dtype).reshape(-1, width)
@@ -86,8 +87,10 @@ def append_accessor(doc, blob, array, comp_type, type_, minmax=None):
         blob.append(0)
     offset = len(blob)
     blob.extend(arr.tobytes())
-    doc.setdefault("bufferViews", []).append(
-        {"buffer": 0, "byteOffset": offset, "byteLength": arr.nbytes})
+    view = {"buffer": 0, "byteOffset": offset, "byteLength": arr.nbytes}
+    if target is not None:
+        view["target"] = int(target)
+    doc.setdefault("bufferViews", []).append(view)
     acc = {"bufferView": len(doc["bufferViews"]) - 1, "componentType": comp_type,
            "count": int(len(arr)), "type": type_}
     if minmax is not None:
@@ -276,8 +279,10 @@ def run(fresh_path, ref_path, out_path, gender=None, keep_ref_normals=False):
             ref_arr = read_accessor(ref_doc, ref_blob, rp["attributes"][attr])
             new_arr = ref_arr[vmap]
             ref_acc = ref_doc["accessors"][rp["attributes"][attr]]
+            ref_view = ref_doc["bufferViews"][ref_acc["bufferView"]]
             fp["attributes"][attr] = append_accessor(
-                fresh_doc, fresh_blob, new_arr, ref_acc["componentType"], ref_acc["type"])
+                fresh_doc, fresh_blob, new_arr, ref_acc["componentType"], ref_acc["type"],
+                target=ref_view.get("target", 34962))
             if attr == "JOINTS_0":
                 joints_arr = new_arr.astype(np.int64)
             else:
@@ -295,10 +300,12 @@ def run(fresh_path, ref_path, out_path, gender=None, keep_ref_normals=False):
                 ref_arr = read_accessor(ref_doc, ref_blob, accessor)
                 new_arr = ref_arr[vmap]
                 acc_ref = ref_doc["accessors"][accessor]
+                ref_view = ref_doc["bufferViews"][acc_ref["bufferView"]]
                 entry[name] = append_accessor(
                     fresh_doc, fresh_blob, new_arr, acc_ref["componentType"], acc_ref["type"],
                     minmax=None if name != "POSITION" else (
-                        new_arr.min(0).tolist(), new_arr.max(0).tolist()))
+                        new_arr.min(0).tolist(), new_arr.max(0).tolist()),
+                    target=ref_view.get("target", 34962))
             new_targets.append(entry)
         fp["targets"] = new_targets
         # full-body smooth normals: one welded normal field over the whole surface
@@ -308,13 +315,23 @@ def run(fresh_path, ref_path, out_path, gender=None, keep_ref_normals=False):
             normals = read_accessor(ref_doc, ref_blob, rp["attributes"]["NORMAL"])[vmap]
         else:
             normals = eg.smooth_vertex_normals(pos, faces, weld=True).astype(np.float32)
+        ref_normal_target = 34962
+        if "NORMAL" in rp["attributes"]:
+            ref_normal_acc = ref_doc["accessors"][rp["attributes"]["NORMAL"]]
+            ref_normal_target = ref_doc["bufferViews"][ref_normal_acc["bufferView"]].get("target", 34962)
         fp["attributes"]["NORMAL"] = append_accessor(
             fresh_doc, fresh_blob, normals, 5126, "VEC3",
-            minmax=(normals.min(0).tolist(), normals.max(0).tolist()))
+            minmax=(normals.min(0).tolist(), normals.max(0).tolist()),
+            target=ref_normal_target)
         report["prims"].append({
             "prim": p_index, "verts": int(len(pos)), "tris": int(len(faces)),
             "targets": len(new_targets), "map_move_mm_mean": round(float(move.mean() * 1000), 1),
             "map_move_mm_max": round(float(move.max() * 1000), 1)})
+    # The copied reference weights/deltas can still differ across UV seam copies; synchronize
+    # the body primitive once before the rig is written so both sides of every seam agree.
+    body_prim = fresh_doc["meshes"][0]["primitives"][0]
+    report["seam_sync"] = seam_sync.sync_primitive(
+        fresh_doc, fresh_blob, body_prim, len(ref_doc["skins"][0]["joints"]))
     # rig parity: nodes, skins and scene nodes come from the reference; the inverse bind
     # matrices are copied as a fresh accessor because accessor indices are per-document.
     fresh_doc["nodes"] = ref_doc["nodes"]
@@ -324,9 +341,11 @@ def run(fresh_path, ref_path, out_path, gender=None, keep_ref_normals=False):
     for skin in fresh_doc["skins"]:
         if "inverseBindMatrices" in skin:
             ref_ibm = ref_doc["accessors"][skin["inverseBindMatrices"]]
+            ref_ibm_view = ref_doc["bufferViews"][ref_ibm["bufferView"]]
             ibm = read_accessor(ref_doc, ref_blob, skin["inverseBindMatrices"])
             skin["inverseBindMatrices"] = append_accessor(
-                fresh_doc, fresh_blob, ibm, ref_ibm["componentType"], ref_ibm["type"])
+                fresh_doc, fresh_blob, ibm, ref_ibm["componentType"], ref_ibm["type"],
+                target=ref_ibm_view.get("target"))
     if "extras" in ref_doc["meshes"][0]:
         fresh_doc["meshes"][0]["extras"] = ref_doc["meshes"][0]["extras"]
     if "weights" in ref_doc["meshes"][0]:

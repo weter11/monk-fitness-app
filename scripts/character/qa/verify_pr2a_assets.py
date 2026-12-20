@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """PR-2a asset verification: embedded skin PBR maps, buffer integrity, normals and rig parity."""
 import json
+import os
 import struct
 import sys
 
 import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mpfb"))
+import seam_sync  # noqa: E402
 
 DTYPE = {5126: np.float32, 5123: np.uint16, 5125: np.uint32, 5121: np.uint8}
 WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
@@ -123,6 +127,65 @@ def check_glb(path, expect_pbr, expect_joints=56):
             deltas.append(float(np.abs(stored[g] - stored[g[0]]).max()))
     seam_max = max(deltas) if deltas else 0.0
 
+    # Strict PR-2a stage-0 seam gates: every coincident UV copy must carry identical weights and
+    # identical morph POSITION deltas.  Bind normal differences > 1 deg are reported as a warning.
+    seam_groups = seam_sync.coincident_groups(pos, tol=1e-5)
+    j_arr = acc(doc, blob, prim["attributes"]["JOINTS_0"]).astype(np.int64)
+    w_arr = acc(doc, blob, prim["attributes"]["WEIGHTS_0"]).astype(np.float64)
+    dense = seam_sync.dense_weights(j_arr, w_arr, joints)
+    weight_pairs = []
+    max_l1 = 0.0
+    for g in seam_groups:
+        for ai in range(len(g)):
+            for bi in range(ai + 1, len(g)):
+                a_i, b_i = g[ai], g[bi]
+                l1 = float(np.abs(dense[a_i] - dense[b_i]).sum())
+                max_l1 = max(max_l1, l1)
+                if l1 > 1e-4:
+                    weight_pairs.append({"vids": [int(a_i), int(b_i)], "l1": round(l1, 6)})
+    weight_pairs.sort(key=lambda row: -row["l1"])
+    morph_groups_mismatch = 0
+    morph_pairs_mismatch = 0
+    morph_max = 0.0
+    for target in prim.get("targets", []):
+        acc_index = target.get("POSITION")
+        if acc_index is None:
+            continue
+        delta = acc(doc, blob, acc_index).astype(np.float64)
+        target_max = 0.0
+        for g in seam_groups:
+            first = delta[g[0]]
+            diff = float(max(np.abs(delta[v] - first).max() for v in g[1:]))
+            target_max = max(target_max, diff)
+            if diff > 1e-6:
+                morph_groups_mismatch += 1
+            for ai in range(len(g)):
+                for bi in range(ai + 1, len(g)):
+                    if float(np.abs(delta[g[ai]] - delta[g[bi]]).max()) > 1e-6:
+                        morph_pairs_mismatch += 1
+        morph_max = max(morph_max, target_max)
+    # Bind-normal mismatches > 1 deg: log warning with coordinates, do not fail yet.
+    normal_pairs = []
+    for g in seam_groups:
+        for ai in range(len(g)):
+            for bi in range(ai + 1, len(g)):
+                va, vb = g[ai], g[bi]
+                na = nrm[va] / max(np.linalg.norm(nrm[va]), 1e-12)
+                nb = nrm[vb] / max(np.linalg.norm(nrm[vb]), 1e-12)
+                deg = float(np.degrees(np.arccos(np.clip(float(na @ nb), -1.0, 1.0))))
+                if deg > 1.0:
+                    normal_pairs.append({
+                        "vids": [int(va), int(vb)],
+                        "deg": round(deg, 3),
+                        "coord": [round(float(x), 5) for x in pos[va]],
+                    })
+    normal_pairs.sort(key=lambda row: -row["deg"])
+    if weight_pairs:
+        problems.append(f"seam weight mismatches={len(weight_pairs)} max_l1={max_l1:.6f}")
+    if morph_groups_mismatch or morph_pairs_mismatch:
+        problems.append(
+            f"seam morph mismatches groups={morph_groups_mismatch} pairs={morph_pairs_mismatch} max={morph_max:.6g}")
+
     images = []
     tex_by_material = {}
     for m in doc.get("materials", []):
@@ -152,6 +215,14 @@ def check_glb(path, expect_pbr, expect_joints=56):
         "normal_p95_deg": round(float(np.percentile(ang, 95)), 3),
         "normal_inverted_gt90": reversed_tris,
         "seam_normal_delta_max": round(seam_max, 4),
+        "seam_weight_mismatch_pairs": len(weight_pairs),
+        "seam_weight_max_l1": round(max_l1, 6),
+        "seam_weight_top5": weight_pairs[:5],
+        "seam_morph_mismatch_groups": morph_groups_mismatch,
+        "seam_morph_mismatch_pairs": morph_pairs_mismatch,
+        "seam_morph_max_diff": round(morph_max, 8),
+        "seam_bind_normal_gt_1deg": len(normal_pairs),
+        "seam_bind_normal_warning_top10": normal_pairs[:10],
         "orphan_accessors": orphan_accessors,
         "problems": problems,
         "skin_images": images,
@@ -181,6 +252,9 @@ def main(root):
                 sizes.append(list(png_size(payload)))
         out[name] = {"images": sizes, "png_512": any(s == [512, 512] for s in sizes)}
     print(json.dumps(out, indent=1))
+    failed = [n for n in out if isinstance(out[n], dict) and out[n].get("problems")]
+    if failed:
+        raise SystemExit(f"FAIL: {len(failed)} asset(s) have problems: {failed}")
 
 
 if __name__ == "__main__":

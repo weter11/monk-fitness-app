@@ -16,6 +16,7 @@ import numpy as np
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import export_glb as eg  # noqa: E402
 import reproject_rig as rr  # noqa: E402
+import seam_sync  # noqa: E402
 
 TORSO = {"Hips", "Spine", "Chest", "Neck", "LeftShoulder", "RightShoulder",
          "LeftScapula", "RightScapula"}
@@ -162,9 +163,13 @@ def run(src, out, elbow_scale=None, orient_faces=False, fix_inverted=False):
     scaled = None
     if elbow_scale is not None and abs(elbow_scale - 1.0) > 1e-6:
         scaled = scale_morph_target(doc, blob, prim, "joint_elbow_flex", elbow_scale)
+    seam_stats = seam_sync.sync_primitive(
+        doc, blob, prim, len(doc["skins"][0]["joints"]))
     rr.write_glb(out, doc, blob)
     return {"out": out, "upper_back_arm_bleed_zeroed": fixed, "faces_flipped": flipped, "inverted_normals_fixed": fixed_normals,
-            "elbow_target_scaled": scaled, "elbow_scale": elbow_scale}
+            "elbow_target_scaled": scaled, "elbow_scale": elbow_scale,
+            "seam_weight_groups_fixed": seam_stats.get("groups_fixed", 0),
+            "seam_weight_max_l1_before": round(float(seam_stats.get("max_l1_before", 0.0)), 6)}
 
 
 if __name__ == "__main__":
