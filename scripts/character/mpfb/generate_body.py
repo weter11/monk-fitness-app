@@ -183,7 +183,7 @@ OFFSET_AXES = {"LeftScapula": (1.0, 0.0, 1.0), "RightScapula": (1.0, 0.0, 1.0)}
 # people the app draws are an athletic adult and a lean, long-necked ascetic, not one body twice.
 PRESETS = {
     "male": dict(gender=1.0, muscle=0.80, weight=0.45, height=0.52, proportions=0.55, cupsize=0.0),
-    "female": dict(gender=0.0, muscle=0.62, weight=0.42, height=0.50, proportions=0.40, cupsize=0.30),
+    "female": dict(gender=0.0, muscle=0.62, weight=0.42, height=0.50, proportions=0.40, cupsize=0.82, firmness=1.0),
     "monk": dict(gender=1.0, muscle=0.70, weight=0.40, height=0.52, proportions=0.55, cupsize=0.0),
 }
 
@@ -205,25 +205,41 @@ TARGETS = {
         ("torso-scale-depth-decr", 0.72),
         ("measure-waist-circ-decr", 0.30),
     ),
-    # The female frame is narrowed in three places the shoulder pin cannot reach: the biacromial line,
-    # the ribcage (width and depth — hers measured 12 mm deeper than the male's) and the waist, with
-    # the pelvis widened under it. The shoulders themselves are re-placed by `SHOULDER_METRES`.
+    # The female frame is tuned to 96 × 64 × 94 cm (bust × waist × hips) with a 71 cm underbust.
+    # The shoulders are re-placed by `SHOULDER_METRES`; the rest of the frame is tuned here.
     "female": (
         ("measure-shoulder-dist-decr", 0.70),
-        ("measure-underbust-circ-decr", 0.65),
-        ("torso-vshape-decr", 0.30),
-        ("torso-scale-horiz-decr", 0.20),
+        ("measure-underbust-circ-decr", 0.05),
+        ("torso-vshape-decr", 0.0),
+        ("torso-scale-horiz-decr", 0.0),
         # The cage stays round enough to carry a ribcage; 1.0 flattened it to a plate and left the
         # bust sitting on a board. The bust and waist targets below are what make her athletic,
         # not a collapsed chest wall.
-        ("measure-frontchest-dist-decr", 0.70),
-        ("torso-scale-depth-decr", 0.45),
-        ("measure-waist-circ-decr", 0.42),
-        # 0.35 of the bust circumference on top of a 0.55 cup projected 67 mm clear of the
-        # underbust — a shelf, not a chest. A trained athlete carries her bust inside the ribcage's
-        # own silhouette, so the cup and the circumference both come down.
-        ("measure-bust-circ-incr", 0.12),
-        ("measure-hips-circ-incr", 0.35),
+        ("measure-frontchest-dist-decr", 0.35),
+        ("torso-scale-depth-decr", 0.20),
+        ("measure-waist-circ-decr", 0.05),
+        # Bust circumference is loaded on the breast shape keys, not the measurement target: a
+        # `measure-bust-circ-incr` large enough to reach 96 cm also expands the ribcage, lats and
+        # upper back, which turns the torso into a swimmer's V. Keep the measurement target low so
+        # the ribcage keeps the waist's slender line, and let the breast keys (volume, lift,
+        # projection) carry the extra ~25 cm of bust over the 71 cm underbust.
+        ("measure-bust-circ-incr", 0.35),
+        # `breast-dist-incr` moves the bust apart along the outward normal — at 1.0 it splayed the
+        # breasts to the armpits (25 cm between apexes). `breast-dist-decr` pulls the bases back
+        # toward the sternum (~20 cm apart); the point key carries the rest of the projection —
+        # dropping it to 0.5 caps the bust at ~93 cm, and more cup instead drags the fold below
+        # the 1.22 underbust slice.
+        ("breast-trans-up", 1.0),
+        ("breast-point-incr", 0.85),
+        ("breast-dist-decr", 0.55),
+        ("measure-hips-circ-incr", 0.32),
+        # Default MakeHuman glutes sit low and flat; the tone key lifts the peak and firms the
+        # upper glute, a touch of volume rounds it, and the upper-leg muscle keys tone the
+        # hamstrings/quads without widening the hips.
+        ("pelvis-tone-incr", 0.5),
+        ("buttocks-volume-incr", 0.3),
+        ("l-upperleg-muscle-incr", 0.4),
+        ("r-upperleg-muscle-incr", 0.4),
     ),
     # The monk is lean and long: the trapezius shelf that reached his jaw comes down with the muscle
     # macro, a narrower neck and a slimmer upper arm; the skull shrinks so the figure reads ~7.5 heads
@@ -695,7 +711,7 @@ def create_human(preset, targets=()):
     from bl_ext.user_default.mpfb.services.humanservice import HumanService
     from bl_ext.user_default.mpfb.services.targetservice import TargetService
     md = dict(preset)
-    md.update({"age": 0.5, "cupsize": preset.get("cupsize", 0.5), "firmness": 0.5,
+    md.update({"age": 0.5, "cupsize": preset.get("cupsize", 0.5), "firmness": preset.get("firmness", 0.5),
                "race": {"asian": 0.25, "caucasian": 0.5, "african": 0.25}})
     human = HumanService.create_human(macro_detail_dict=md)
     # Measurement targets are shape keys, not properties: the value has to be loaded with the target
@@ -869,11 +885,32 @@ def read_joint_markers(obj, co_world):
 # warp_to_rig). The shipped warped-z 1.545 cut was a fixed height in the warped frame, so lifting
 # the neck and head slid it down the face and subdivided thousands more quads — and the quad set
 # decides the vertex order the reference rig, its weights and the morph targets are transferred
-# onto. These are the exact quad sets the shipped meshes subdivided (1842 M / 1780 F / 1776 Monk).
+# onto. On the baseline bodies these heights select the shipped quad sets (1842 M / 1780 F / 1776
+# Monk), which `head_cut_faces` pins so later shape edits cannot slide them.
 HEAD_CUT_Z = {"male": 1.63388, "female": 1.49840, "monk": 1.63282}
 
 
-def subdivide_to_budget(obj, z_threshold, cut_z=None):
+# Pinned head quad sets (packed: zlib + base85 of 13378 bits per gender, order male/female/monk).
+# `HEAD_CUT_Z` reproduces them on the baseline body, but shape morphs move the neck by a millimetre
+# and shuffle a few quads across any height cut. The quad set fixes the vertex order the reference
+# rig transfers onto, so it is pinned to the base mesh topology instead of the shaped body.
+_HEAD_CUT_PACKED = (
+    "c-rk(J#5oJ6n>X;<5WuJh=7EkiUUZrY#Bg8{Mj2FI#etypo)Qk0m%yji55E&QpRLtKuU)WbYh_r3#}uD3KkeD6`@L4bO0gRCQyi*I6m&&#)%^vw^Kai4X4~Y%jfsL_kHh$5I>s(h(Wkz-9>n(ON8k3*L?t<lohyqTT$rQr4k9XU82Fjdd!;=!R+hD@D5JK{w}>`a_ZtX^)yNV;-?c3UzWZ?4*$tj@6M#?6DX#xxbSvfL&&<STiOeNqgmHk$A0K1kUTD*O93KQH1P?n<{f${9}r(>k;Y&zOXwBNrah~}=7Wlk0Ie3nx%0sqP^H&Wo*l9y^l4rq4cBL4(&sw$v?eIWe~tj2F4rK(|F~nkH(3!S(zeuwx+4JsX%<bfbd0L>Q`ea>6rT$bj1MJ-PSYxjs>q5oG>wydtNS~R@Bp8ka2Nbbp((C1k)pAaZ|e|WyERJB;`34{mu%G-kf+yjY&q`cx4&dU9wKnfC9G~fX2{L+!0*I0R4AHS60FH9!_%DeOtI#|t9S7S#Hs{Y&%3Ycf#|bY2$N{y6Ij+QdN_5+8BW~G(&YXOcaqI;GF&(n-iLmZ0abb}?l8s?VP<NC1lUWY*z6ay{PzuW-M|`dU>V-7SaK4X&mJ9Fa@r}U7G0U_8iEXL^9JW_aj!=MuVpPQsv^r;vw;NP>Ta|-@_&oD3s}!FaYk2;5=z~z16o|;=^0uO!pT%N2jubX@m-bIUoxrPL_pWJwd>6cb1l$a3(dj34LgfLN(=Fu6=x(Jv(z@a)vl7O6f8mah9)Q%1M4f#BG)5{PjFdN(sPHL;RK%<E(IeKYAAKAh^D8nV&5}xM@fJ^M1t}|{Y<OKe5;h-w)PRu*GLM(le3xROXsgnUfOW6?nr=Y=1AW3#)-E0z+0!Nn2Qk=S>!Zk`5*ARo3j"
+)
+_HEAD_CUT_GENDERS = ("male", "female", "monk")
+
+
+def head_cut_faces(gender):
+    if gender not in _HEAD_CUT_GENDERS:
+        return None
+    import base64
+    import zlib
+    raw = zlib.decompress(base64.b85decode(_HEAD_CUT_PACKED))
+    bits = np.unpackbits(np.frombuffer(raw, np.uint8), count=13378 * len(_HEAD_CUT_GENDERS))
+    return bits.reshape(len(_HEAD_CUT_GENDERS), 13378)[_HEAD_CUT_GENDERS.index(gender)].astype(bool)
+
+
+def subdivide_to_budget(obj, z_threshold, cut_z=None, cut_faces=None):
     """Our validator wants 30k-40k triangles; the MPFB body is ~26.7k. One cut over the head buys
     the triangles where a body is actually looked at — the face — and nowhere else.
 
@@ -889,8 +926,11 @@ def subdivide_to_budget(obj, z_threshold, cut_z=None):
     obj.select_set(True)
     bpy.ops.object.mode_set(mode="EDIT")
     bm = bmesh.from_edit_mesh(obj.data)
+    bm.faces.ensure_lookup_table()
     for f in bm.faces:
-        if cut_z is None:
+        if cut_faces is not None:
+            f.select = bool(cut_faces[f.index])
+        elif cut_z is None:
             f.select = all((obj.matrix_world @ v.co).z > z_threshold for v in f.verts)
         else:
             f.select = all(cut_z[v.index] > z_threshold for v in f.verts)
@@ -1171,11 +1211,15 @@ def main():
     obj = build_mesh(warped, faces, W, arm_obj, uv_faces)
     report["pre_subdiv"] = surface_stats(warped, faces)
     cut_z = HEAD_CUT_Z.get(args.gender)
-    report["subdivided_faces"] = subdivide_to_budget(
-        obj,
-        cut_z if cut_z is not None else args.subdiv_z,
-        posed[:, 2] if cut_z is not None else None,
-    )
+    cut_faces = head_cut_faces(args.gender)
+    if cut_faces is not None:
+        report["subdivided_faces"] = subdivide_to_budget(obj, None, None, cut_faces)
+    else:
+        report["subdivided_faces"] = subdivide_to_budget(
+            obj,
+            cut_z if cut_z is not None else args.subdiv_z,
+            posed[:, 2] if cut_z is not None else None,
+        )
     preserve_chart_uv(obj)
     report["uv_layers"] = unwrap_body(obj)
     report["uv_split_verts"] = split_uv_seams(obj)
