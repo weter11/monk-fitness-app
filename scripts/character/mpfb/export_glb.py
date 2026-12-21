@@ -100,13 +100,14 @@ from character_constants import ARM_ABDUCTION_DEGREES  # noqa: E402
 SHOULDER_METRES = {"male": 0.1859574, "female": 0.1650, "monk": 0.1859574}
 
 # The neck/head pivots are the one pair of rows a body states for itself. The monk's head bone is the
-# whole skull, so its pivots sit at the mesh's own neck junction (1.4471 m) and skull base (1.4580 m);
+# whole skull, so its pivots sit at the mesh's own neck junction (1.5199 m) and skull base (1.5308 m);
 # the athletic bodies keep the older convention, where the head bone is the brow (1.5079 / 1.5806),
-# because their bind — and the appearance cut on it — is built there.
+# because their bind — and the appearance cut on it — is built there. V1 raised the monk's head and
+# neck 72.766 mm with the shared marker_map, so its pivots carry the same lift.
 NECK_PIVOTS = {
     "male": {"Neck": 0.072766, "Head": 0.072766, "HeadTop_End": 0.072766},
     "female": {"Neck": 0.072766, "Head": 0.072766, "HeadTop_End": 0.072766},
-    "monk": {"Neck": 0.0119936, "Head": 0.0109, "HeadTop_End": 0.2002},
+    "monk": {"Neck": 0.0847596, "Head": 0.0109, "HeadTop_End": 0.2002},
 }
 
 

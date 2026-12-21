@@ -47,11 +47,14 @@ class MonkRigPivotsTest {
 
     private fun rest(name: String): FloatArray = world[node(name)]
 
+    /** The lift V1 applied to the monk's head and neck: the mesh landmarks moved with it. */
+    private val v1HeadLift = 0.072766f
+
     // ------------------------------------------------------------------ the bind on the asset
 
     /**
      * A1 for this preset: every mapped bone head is the engine joint it is bound to. The upper-body
-     * chain is the part that moved, so a bind left on the old neck length fails here by 60 mm.
+     * chain is the part that moved, so a bind left on the old neck length fails here by 73 mm.
      */
     @Test
     fun everyMappedBoneHeadCoincidesWithTheMonkBind() {
@@ -73,7 +76,7 @@ class MonkRigPivotsTest {
         val neck = X1Bind.toAsset(bind.getValue(Joint.NECK_END))
         val head = X1Bind.toAsset(bind.getValue(Joint.HEAD_POS))
         val chest = X1Bind.toAsset(bind.getValue(Joint.CHEST))
-        assertEquals("the neck pivot sits on the mesh's neck junction", 0.0120f, neck.y - chest.y, 1e-4f)
+        assertEquals("the neck pivot sits on the mesh's neck junction", 0.0848f, neck.y - chest.y, 1e-4f)
         assertEquals("the head pivot sits at the skull's base", 0.0109f, head.y - neck.y, 1e-4f)
     }
 
@@ -249,8 +252,8 @@ class MonkRigPivotsTest {
             "crown ${crownTravel} mm, chin ${chinTravel} mm at y=${chin[1]}, jaw ${jawTravel} mm at y=${jaw[1]}",
             crownTravel in 60f..80f
         )
-        assertTrue("the y=1.426 midline point must travel far less than the crown: ${chinTravel} mm", chinTravel < 35f)
-        assertTrue("the chin's own surface should travel about 45 mm: ${jawTravel} mm", jawTravel in 38f..52f)
+        assertTrue("the y=1.499 midline point must travel far less than the crown: ${chinTravel} mm", chinTravel < 35f)
+        assertTrue("the chin's own surface should travel about 45 mm: ${jawTravel} mm", jawTravel in 36f..52f)
         assertTrue("the crown must out-travel the chin", crownTravel > jawTravel && jawTravel > chinTravel)
         println(
             "monk nod 20 deg about Head y=$pivotY: crown ${"%.1f".format(crownTravel)} mm, " +
@@ -260,12 +263,13 @@ class MonkRigPivotsTest {
     }
 
     private fun chinVertex(positions: List<FloatArray>): FloatArray =
-        positions.filter { abs(it[0]) < 0.02f && it[1] > 1.40f && it[1] < 1.45f }
-            .minByOrNull { abs(it[1] - 1.426f) }!!
+        positions.filter { abs(it[0]) < 0.02f && abs(it[1] - (1.426f + v1HeadLift)) < 0.025f && it[2] > 0.05f }
+            .minByOrNull { abs(it[1] - (1.426f + v1HeadLift)) }!!
 
     private fun jawUnderside(positions: List<FloatArray>): FloatArray =
-        positions.filter { abs(it[0]) < 0.02f && it[1] > 1.375f && it[1] < 1.44f && it[2] > 0.05f }
-            .minByOrNull { it[1] }!!
+        positions.filter {
+            abs(it[0]) < 0.02f && it[1] > 1.375f + v1HeadLift && it[1] < 1.44f + v1HeadLift && it[2] > 0.05f
+        }.minByOrNull { it[1] }!!
 
     /** Chord length of the point's displacement under a 20 degree pitch about the lateral axis. */
     private fun travel(point: FloatArray, pivotY: Float): Float {

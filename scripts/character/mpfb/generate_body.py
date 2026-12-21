@@ -49,8 +49,9 @@ MESH_BONES = [
     ('Chest', 'Spine', (0.0, 0.4851064, 0.0)),
     # Mesh-space pivots. `warp_to_rig` slides each bone region onto these points, so this table is
     # what authored the surface's height; the runtime rig's neck/head pivots are written by
-    # export_glb.py at the mesh's own landmarks (1.4471 / 1.4580). Following them here would drag
-    # the head 60.7 mm down and re-cut the subdivision threshold.
+    # export_glb.py at the mesh's own landmarks (1.5199 / 1.5308 for the monk, 1.5079 / 1.5806 for the
+    # athletic bodies). Following them here would drag the head down and re-cut the subdivision
+    # threshold.
     ('Neck', 'Chest', (0.0, 0.072766, 0.0)),
     ('Head', 'Neck', (0.0, 0.072766, 0.0)),
     ('HeadTop_End', 'Head', (0.0, 0.072766, 0.0)),

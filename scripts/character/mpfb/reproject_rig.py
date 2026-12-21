@@ -275,10 +275,67 @@ def compact_glb(doc, blob):
     return doc, new_blob
 
 
+def rest_globals(doc):
+    """World rest translation per node name (nodes here carry translations only)."""
+    nodes = doc["nodes"]
+    parent = {}
+    for i, n in enumerate(nodes):
+        for c in n.get("children", []):
+            parent[c] = i
+    cache = {}
+
+    def world(i):
+        if i not in cache:
+            t = np.array(nodes[i].get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+            p = parent.get(i)
+            cache[i] = t if p is None else world(p) + t
+        return cache[i]
+
+    return {nodes[i].get("name"): world(i) for i in range(len(nodes))}
+
+
+# The neck/head rows a body states for itself in export_glb.NECK_PIVOTS; reprojecting against an
+# older reference keeps the reference's pivots unless the fresh body's are carried over.
+PIVOT_CARRY = ("Neck", "Head", "HeadTop_End")
+
+
+def pivot_carries(fresh_doc, ref_doc):
+    fresh_nodes = {n.get("name"): n for n in fresh_doc["nodes"]}
+    ref_nodes = {n.get("name"): n for n in ref_doc["nodes"]}
+    fresh_g = rest_globals(fresh_doc)
+    ref_g = rest_globals(ref_doc)
+    carries = {}
+    for name in PIVOT_CARRY:
+        if name not in fresh_nodes or name not in ref_nodes:
+            continue
+        delta = fresh_g[name] - ref_g[name]
+        if float(np.abs(delta).max()) > 1e-6:
+            carries[name] = (list(fresh_nodes[name]["translation"]), delta)
+    return carries
+
+
+def apply_ibm_carries(ibm, skin_joints, ref_nodes, carries):
+    """IBM' = IBM @ T(-delta) so the lifted pivots still bind the unmoved mesh identically."""
+    out = np.array(ibm, dtype=np.float64)
+    for j, node_index in enumerate(skin_joints):
+        name = ref_nodes[node_index].get("name")
+        if name not in carries:
+            continue
+        dx, dy, dz = carries[name][1]
+        m = out[j].reshape(4, 4).T
+        t = np.array([-dx, -dy, -dz], dtype=np.float64)
+        m[:3, 3] = m[:3, 3] + m[:3, :3] @ t
+        out[j] = m.T.reshape(16)
+    return out.astype(np.float32)
+
+
 def run(fresh_path, ref_path, out_path, gender=None, keep_ref_normals=False, keep_fresh_normals=False):
     fresh_doc, fresh_blob = read_glb(fresh_path)
     ref_doc, ref_blob = read_glb(ref_path)
     report = {"fresh": fresh_path, "ref": ref_path, "prims": []}
+    carries = pivot_carries(fresh_doc, ref_doc)
+    if carries:
+        report["pivot_carry_mm"] = {k: round(float(v[1][1]) * 1000.0, 3) for k, v in carries.items()}
     for p_index, (fp, rp) in enumerate(zip(fresh_doc["meshes"][0]["primitives"],
                                             ref_doc["meshes"][0]["primitives"])):
         vmap, move = remap_vertex_order(fp, rp, fresh_doc, fresh_blob, ref_doc, ref_blob)
@@ -350,11 +407,17 @@ def run(fresh_path, ref_path, out_path, gender=None, keep_ref_normals=False, kee
     fresh_doc["skins"] = ref_doc["skins"]
     fresh_doc["scenes"] = ref_doc["scenes"]
     fresh_doc["scene"] = ref_doc.get("scene", 0)
+    for name, (translation, _delta) in carries.items():
+        for n in fresh_doc["nodes"]:
+            if n.get("name") == name:
+                n["translation"] = translation
     for skin in fresh_doc["skins"]:
         if "inverseBindMatrices" in skin:
             ref_ibm = ref_doc["accessors"][skin["inverseBindMatrices"]]
             ref_ibm_view = ref_doc["bufferViews"][ref_ibm["bufferView"]]
             ibm = read_accessor(ref_doc, ref_blob, skin["inverseBindMatrices"])
+            if carries:
+                ibm = apply_ibm_carries(ibm, skin["joints"], ref_doc["nodes"], carries)
             skin["inverseBindMatrices"] = append_accessor(
                 fresh_doc, fresh_blob, ibm, ref_ibm["componentType"], ref_ibm["type"],
                 target=ref_ibm_view.get("target"))

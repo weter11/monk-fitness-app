@@ -366,9 +366,11 @@ class AppearanceAssetTest {
                     high < hips + 0.15f && high < chest - 0.20f
                 )
             } else {
+                // Strapless bandeau: the top sits at the bust band (~1.353 m), well below the chest
+                // joint (1.4351 m), with no straps to the shoulders.
                 assertTrue(
-                    "${preset.id} stops at ${high} m, below the chest at ${chest} m",
-                    high > chest - 0.02f
+                    "${preset.id} bandeau stops at ${high} m: expected the strapless top near 1.353 m",
+                    high > chest - 0.11f && high < chest - 0.06f
                 )
                 // A crop top over shorts leaves the midriff between them: an empty band, not a seam.
                 val occupied = BooleanArray(((high - low) / bin).toInt() + 1)

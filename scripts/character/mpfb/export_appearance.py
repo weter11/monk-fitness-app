@@ -19,6 +19,7 @@ from export_glb import (SHOULDER_METRES, SKIN_ORDER, Buffer, bones_for,  # noqa:
                         joint_positions, table_for)
 
 from character_constants import ARM_ABDUCTION_DEGREES, APPAREL, CORNEA, EYE, HAIR, SHEEN  # noqa: E402
+from knit_texture import TEX_SIZE, hem_bands, knit_maps, png_bytes as knit_png  # noqa: E402
 
 # The eye chart's v axis starts at the pupil (0.0) and reaches the white sclera at 1.0. Everything
 # forward of the limbus uses the first 0.231 of the chart, so those faces belong to the textured
@@ -177,6 +178,25 @@ def build(npz_path, out_path, gender="male"):
     iris_view = len(buf.views)
     buf.views.append({"buffer": 0, "byteOffset": iris_offset, "byteLength": len(iris_png)})
 
+    # The ribbed-knit atlas: albedo, tangent-space normal and ORM for the compression set.
+    knit_views = []
+    knit_stats = {}
+    if "Apparel_CompressionSet" in parts:
+        garment_pos = d["Apparel_CompressionSet__positions"].astype(np.float64)
+        garment_uv = d["Apparel_CompressionSet__uv"].astype(np.float64)
+        bands = hem_bands(garment_pos, garment_uv)
+        albedo_img, normal_img, orm_img = knit_maps(TEX_SIZE, bands)
+        for img in (albedo_img, normal_img, orm_img):
+            payload = knit_png(img)
+            while len(buf.data) % 4:
+                buf.data.append(0)
+            offset = len(buf.data)
+            buf.data.extend(payload)
+            view_index = len(buf.views)
+            buf.views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(payload)})
+            knit_views.append(view_index)
+        knit_stats = {"knitTextures": [TEX_SIZE, TEX_SIZE], "knitHemBands": len(bands)}
+
     pos_of = joint_positions(bones)
     nodes = []
     index_of = {}
@@ -214,6 +234,32 @@ def build(npz_path, out_path, gender="male"):
     while len(buf.data) % 4:
         buf.data.append(0)
 
+    def material_json(k, v):
+        if k == "Apparel" and knit_views:
+            pbr = {"baseColorTexture": {"index": 1},
+                   "metallicRoughnessTexture": {"index": 3},
+                   "metallicFactor": 0.0,
+                   "roughnessFactor": v["roughness"],
+                   "normalTexture": {"index": 2}}
+        else:
+            pbr = {**(v["baseColor"] and {"baseColorFactor": v["baseColor"]}),
+                   **({"baseColorTexture": {"index": 0}} if v.get("texture") else {}),
+                   "metallicFactor": v["metallic"],
+                   "roughnessFactor": v["roughness"]}
+        extensions = {}
+        if "clearcoat" in v:
+            extensions["KHR_materials_clearcoat"] = v["clearcoat"]
+        if k == "Apparel":
+            extensions["KHR_materials_sheen"] = {
+                "sheenColorFactor": SHEEN["color"],
+                "sheenRoughnessFactor": SHEEN["roughness"]}
+        out = {"name": k, "pbrMetallicRoughness": pbr, "extensions": extensions}
+        if k == "Apparel" and knit_views:
+            out["doubleSided"] = True
+        if v.get("alphaMode"):
+            out["alphaMode"] = v["alphaMode"]
+        return out
+
     gltf = {
         "asset": {"version": "2.0",
                   "generator": "monk-fitness mpfb appearance generator (MPFB2 CC0 assets)",
@@ -224,23 +270,12 @@ def build(npz_path, out_path, gender="male"):
         "skins": [{"name": "MonkSkin", "joints": [index_of[n] for n in SKIN_ORDER],
                    "inverseBindMatrices": ibm_acc, "skeleton": hips}],
         "meshes": meshes,
-        "materials": [{"name": k, "pbrMetallicRoughness": {
-                            **(v["baseColor"] and {"baseColorFactor": v["baseColor"]}),
-                            **({"baseColorTexture": {"index": 0}} if v.get("texture") else {}),
-                            "metallicFactor": v["metallic"],
-                            "roughnessFactor": v["roughness"]},
-                       **({"alphaMode": v["alphaMode"]} if v.get("alphaMode") else {}),
-                       "extensions": {
-                           **({"KHR_materials_clearcoat": v["clearcoat"]}
-                              if "clearcoat" in v else {}),
-                           **({"KHR_materials_sheen": {
-                                  "sheenColorFactor": SHEEN["color"],
-                                  "sheenRoughnessFactor": SHEEN["roughness"]}}
-                              if k == "Apparel" else {})}}
-                      for k, v in MATERIALS.items()],
-        "textures": [{"sampler": 0, "source": 0}],
-        "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}],
-        "images": [{"bufferView": iris_view, "mimeType": "image/png"}],
+        "materials": [material_json(k, v) for k, v in MATERIALS.items()],
+        "textures": [{"sampler": 0, "source": 0},
+                     *([{"sampler": 0, "source": i + 1} for i in range(len(knit_views))])],
+        "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 33071}],
+        "images": [{"bufferView": iris_view, "mimeType": "image/png"},
+                   *[{"bufferView": view, "mimeType": "image/png"} for view in knit_views]],
         "extensionsUsed": ["KHR_materials_clearcoat", "KHR_materials_sheen"],
         "accessors": buf.accessors,
         "bufferViews": buf.views,
@@ -266,7 +301,7 @@ def build(npz_path, out_path, gender="male"):
             "triangles": int(sum(len(d[f"{p}__faces"]) for p in parts)),
             "joints": len(bones),
             "pivots": {n: [round(c, 4) for c in pos_of[n]] for n in ("LeftArm", "Neck", "Head")},
-            **eye_stats,
+            **eye_stats, **knit_stats,
             "bytes": os.path.getsize(out_path)}
 
 

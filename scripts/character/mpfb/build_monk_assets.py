@@ -33,11 +33,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, HERE)
 
-from export_glb import (BONES, SKIN_ORDER, Buffer, joint_positions, smooth_weights,  # noqa: E402
-                        trunk_resmooth)
+from export_glb import (SKIN_ORDER, Buffer, joint_positions, smooth_weights,  # noqa: E402
+                        trunk_resmooth, ARM_ABDUCTION_DEGREES, SHOULDER_METRES, table_for, bones_for)
 from export_appearance import tangents_from_uv  # noqa: E402
 from character_constants import (APPAREL_METALLIC, APPAREL_ROUGHNESS,  # noqa: E402
                                  SKIN_ROUGHNESS, SHEEN_ROUGHNESS, SHEEN)
+
+# The monk's exported skeleton carries its own neck/head pivots (export_glb.NECK_PIVOTS["monk"]).
+BONES = bones_for(ARM_ABDUCTION_DEGREES, table_for("monk"), shoulder=SHOULDER_METRES["monk"])
 
 # Ten bones after the rig's 52. Rest offsets are metres in glTF space (Y up, +Z forward), measured
 # from the parent. The sash hangs in front of the hips, the hem bones sit at the tunic's front and
@@ -1054,7 +1057,7 @@ def build_body(npz, textures, out_path):
     # The trunk's own hand-over: 26 degrees of pelvis tilt have to land on the whole back, not on
     # one edge between `Spine` and `Chest` (see `trunk_resmooth`).
     weights = trunk_resmooth(weights, faces, positions, names,
-                             np.array([joint_positions()[n] for n in names]))
+                             np.array([joint_positions(BONES)[n] for n in names]))
 
     buf = Buffer()
     remap = np.array([SKIN_JOINTS.index(n) for n in names])
@@ -1094,7 +1097,7 @@ def build_body(npz, textures, out_path):
                        add_png(buf, png_bytes(stone))]
 
     offsets = {}
-    pos_of = joint_positions()
+    pos_of = joint_positions(BONES)
     for name in SKIN_ORDER:
         offsets[name] = pos_of[name]
     for name, parent, offset in CLOTH_BONES:
@@ -1290,7 +1293,7 @@ def build_appearance(robe_parts, eyes, textures, morph_names, body, out_path):
                                        "material": 2, "mode": 4, "targets": garment_targets}]})
 
     offsets = {}
-    pos_of = joint_positions()
+    pos_of = joint_positions(BONES)
     for name in SKIN_ORDER:
         offsets[name] = pos_of[name]
     for name, parent, offset in CLOTH_BONES:
