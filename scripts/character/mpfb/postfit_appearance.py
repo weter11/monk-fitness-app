@@ -14,8 +14,9 @@ bandeau rim and the clearance-seated garment, in that order:
     python3 scripts/character/mpfb/postfit_appearance.py --preset female
 
 The monk takes the same last command after `build_monk_assets.py --appearance-only` writes
-`appearance_monk_raw.glb`: the robe is bound to the shipped body (twist palette, weights, morph
-targets) and then pulled through the same phase-2.4 pass.
+`appearance_monk.glb` and its raw input sits at `build/character-pipeline/appearance_monk_raw.glb`:
+the robe is bound to the shipped body (twist palette, weights, morph targets) and then pulled
+through the same phase-2.4 pass.
 """
 import argparse
 import shutil
@@ -37,6 +38,7 @@ import phase24_morphs_and_contour as p24  # noqa: E402
 import seam_sync  # noqa: E402
 
 DEFAULT_ASSETS = REPO / "app/src/main/assets/characters"
+DEFAULT_MONK_RAW = REPO / "build" / "character-pipeline" / "appearance_monk_raw.glb"
 PRESET_FILES = {
     "male": ("humanoid_athletic.glb", "appearance_athletic.glb", "humanoid_athletic"),
     "female": ("humanoid_female_athletic.glb", "appearance_female_athletic.glb",
@@ -706,14 +708,15 @@ def main():
     ap.add_argument("--assets-dir", default=str(DEFAULT_ASSETS))
     ap.add_argument("--preset", choices=["male", "female", "monk"], required=True)
     ap.add_argument("--monk-raw", default=None,
-                    help="raw monk appearance GLB (default: <assets-dir>/appearance_monk_raw.glb)")
+                    help=f"raw monk appearance GLB (default: {DEFAULT_MONK_RAW})")
     args = ap.parse_args()
     assets = Path(args.assets_dir)
     body_name, app_name, preset = PRESET_FILES[args.preset]
     body = assets / body_name
     app = assets / app_name
     if args.preset == "monk":
-        raw = Path(args.monk_raw) if args.monk_raw else assets / "appearance_monk_raw.glb"
+        raw = Path(args.monk_raw) if args.monk_raw else DEFAULT_MONK_RAW
+        raw.parent.mkdir(parents=True, exist_ok=True)
         bind_robe(raw, body, app)
         phase24_appearance(assets, [preset])
         return

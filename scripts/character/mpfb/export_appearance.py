@@ -239,8 +239,7 @@ def build(npz_path, out_path, gender="male"):
             pbr = {"baseColorTexture": {"index": 1},
                    "metallicRoughnessTexture": {"index": 3},
                    "metallicFactor": 0.0,
-                   "roughnessFactor": v["roughness"],
-                   "normalTexture": {"index": 2}}
+                   "roughnessFactor": v["roughness"]}
         else:
             pbr = {**(v["baseColor"] and {"baseColorFactor": v["baseColor"]}),
                    **({"baseColorTexture": {"index": 0}} if v.get("texture") else {}),
@@ -256,6 +255,8 @@ def build(npz_path, out_path, gender="male"):
         out = {"name": k, "pbrMetallicRoughness": pbr, "extensions": extensions}
         if k == "Apparel" and knit_views:
             out["doubleSided"] = True
+            # glTF 2.0 places normalTexture at material top level; AppearanceAsset reads it there.
+            out["normalTexture"] = {"index": 2}
         if v.get("alphaMode"):
             out["alphaMode"] = v["alphaMode"]
         return out

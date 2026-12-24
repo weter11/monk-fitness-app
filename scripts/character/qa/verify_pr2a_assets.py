@@ -241,6 +241,7 @@ def main(root):
     out = {}
     for name in ("humanoid_athletic.glb", "humanoid_female_athletic.glb", "humanoid_monk.glb"):
         out[name] = check_glb(f"{root}/{name}", expect_pbr=True)
+    nested_failures = {}
     for name in ("appearance_athletic.glb", "appearance_female_athletic.glb", "appearance_monk.glb"):
         doc, blob = load(f"{root}/{name}")
         views = doc.get("bufferViews", [])
@@ -250,11 +251,25 @@ def main(root):
             payload = bytes(blob[v.get("byteOffset", 0):v.get("byteOffset", 0) + v["byteLength"]])
             if payload[:8] == b"\x89PNG\r\n\x1a\n":
                 sizes.append(list(png_size(payload)))
-        out[name] = {"images": sizes, "png_512": any(s == [512, 512] for s in sizes)}
+        materials = {}
+        for m in doc.get("materials", []):
+            mat_name = m.get("name", "?")
+            pbr = m.get("pbrMetallicRoughness", {})
+            materials[mat_name] = {
+                "top_level_normalTexture": "normalTexture" in m,
+                "pbr_normalTexture": "normalTexture" in pbr,
+            }
+            if "normalTexture" in pbr:
+                nested_failures.setdefault(name, []).append(mat_name)
+        out[name] = {"images": sizes, "png_512": any(s == [512, 512] for s in sizes),
+                     "appearance_materials": materials}
     print(json.dumps(out, indent=1))
     failed = [n for n in out if isinstance(out[n], dict) and out[n].get("problems")]
     if failed:
         raise SystemExit(f"FAIL: {len(failed)} asset(s) have problems: {failed}")
+    if nested_failures:
+        detail = "; ".join(f"{n}: {ms}" for n, ms in nested_failures.items())
+        raise SystemExit(f"FAIL: normalTexture nested under pbrMetallicRoughness: {detail}")
 
 
 if __name__ == "__main__":
