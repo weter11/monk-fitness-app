@@ -61,6 +61,7 @@ class PoseRetargeter(
     private val segments: Map<Joint, Pair<Joint, Joint>> = boneSegments()
     private val bindDirections: Map<Joint, FloatArray> = bindDirections()
     private val pelvisNode: Int? = boneByJoint[Joint.PELVIS]
+    private val chestNode: Int? = boneByJoint[Joint.CHEST]
     private val restPelvisY: Float = bindPose.getValue(Joint.PELVIS).y
 
     // Stage 2.2/2.3 frame scratch: clavicle lift/protraction per side and twist-bone local rotations.
@@ -471,7 +472,16 @@ class PoseRetargeter(
                         // of that roll; the wrist share the authored pose already put on the forearm
                         // is subtracted so authored pronation is not counted twice.
                         val parentNode = rig.nodes[index].parent
-                        val parentRest = if (parentNode >= 0) {
+                        val parentRest = if (chestNode != null) {
+                            // Chest rest-local frame cancels whole-body rigid rotation; bind axis shares this frame.
+                            val chestWorld = Quat(
+                                worldRotations[chestNode * 4],
+                                worldRotations[chestNode * 4 + 1],
+                                worldRotations[chestNode * 4 + 2],
+                                worldRotations[chestNode * 4 + 3]
+                            )
+                            chestWorld.conjugate() * parentRotation
+                        } else if (parentNode >= 0) {
                             restWorldRotations[parentNode].conjugate() * parentRotation
                         } else {
                             parentRotation

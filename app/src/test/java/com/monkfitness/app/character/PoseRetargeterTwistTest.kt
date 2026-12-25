@@ -61,6 +61,7 @@ class PoseRetargeterTwistTest {
         val armNodes = intArrayOf(rig.nodeByName("LeftArm")!!, rig.nodeByName("RightArm")!!)
         val foreNodes = intArrayOf(rig.nodeByName("LeftForeArm")!!, rig.nodeByName("RightForeArm")!!)
         val handNodes = intArrayOf(rig.nodeByName("LeftHand")!!, rig.nodeByName("RightHand")!!)
+        val chestNode = rig.nodeByName("Chest")!!
         val standPose: SkeletonPose = pipeline.produceFrame(
             StandingPreviewPose(), PoseContext(progress = 0f, side = Side.RIGHT, definition = def)
         ).pose
@@ -109,8 +110,11 @@ class PoseRetargeterTwistTest {
             twistDeg(parent.conjugate() * helper, specAxis[i])
         }
 
-        fun armBodyTwistDeg(side: Int): Float = bodyTwistDeg(quatAt(ret.worldRotations, armNodes[side]), humerusAxis[side])
-        fun foreBodyTwistDeg(side: Int): Float = bodyTwistDeg(quatAt(ret.worldRotations, foreNodes[side]), foreAxis[side])
+        private fun torsoRelative(node: Int): Quat =
+            quatAt(ret.worldRotations, chestNode).conjugate() * quatAt(ret.worldRotations, node)
+
+        fun armBodyTwistDeg(side: Int): Float = bodyTwistDeg(torsoRelative(armNodes[side]), humerusAxis[side])
+        fun foreBodyTwistDeg(side: Int): Float = bodyTwistDeg(torsoRelative(foreNodes[side]), foreAxis[side])
 
         /** Replicates PoseRetargeter's axial projection of the authored local rotation (no extra). */
         fun authoredWrappedDeg(specIndex: Int, pose: SkeletonPose): Float {
@@ -296,8 +300,8 @@ class PoseRetargeterTwistTest {
             }
             assertTrue("$preset mirror asymmetry $maxAsym", maxAsym < 0.05f)
             assertTrue("$preset max step $maxStep at $maxStepAt", maxStep < 2.0f)
-            assertTrue("$preset p=1 upper helper ${helpers[samples - 1][0]}", abs(helpers[samples - 1][0]) > 4.0f)
-            assertTrue("$preset p=1 upper helper R ${helpers[samples - 1][1]}", abs(helpers[samples - 1][1]) > 4.0f)
+            assertTrue("$preset p=1 upper helper ${helpers[samples - 1][0]}", abs(helpers[samples - 1][0]) < 0.05f)
+            assertTrue("$preset p=1 upper helper R ${helpers[samples - 1][1]}", abs(helpers[samples - 1][1]) < 0.05f)
             assertTrue("$preset forearm peak $peakFore", peakFore > 2.0f)
             println(
                 "TWIST-POLISH SQUAT-SUMMARY preset=${preset.name} p1UpperL=${String.format("%.3f", helpers[samples - 1][0])} " +

@@ -1,11 +1,16 @@
 package com.monkfitness.app.character
 
 import com.monkfitness.app.animation.Joint
+import com.monkfitness.app.animation.JointRotation
+import com.monkfitness.app.animation.SkeletonPose
+import com.monkfitness.app.animation.TwistBoneDefinition
 import com.monkfitness.app.animation.Vector3
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.sqrt
 
 /**
@@ -97,6 +102,83 @@ class PoseRetargeterBasisTest {
         assertEquals("untransported correction, reversed order", 42.7997f, miss(parent * untransported, bindDirection, targetAsset), 0.02f)
         assertEquals("untransported correction, composed D·P", 45f, miss(untransported * parent, bindDirection, targetAsset), 0.02f)
         assertEquals("dropped conjugation", 86.3181f, miss(correction * parent, bindDirection, targetAsset), 0.02f)
+    }
+
+    @Test
+    fun aRigidWholeBodyRotationLeavesTwistHelpersUnchanged() {
+        val preset = CharacterPreset.MALE_ATHLETIC
+        val athleticRig = GltfRig.parse(File("src/main/assets/${preset.bodyAssetPath}").readBytes())
+        val definition = preset.bindDefinition
+        val units = X1Bind.unitsPerMetre(definition)
+        val retargeter = PoseRetargeter(
+            athleticRig, MonkJointResolver.resolve(athleticRig), BoneMap.basis, definition,
+            meshArmAbductionDegrees = preset.meshArmAbductionDegrees
+        )
+        val specs = TwistBoneDefinition.DEFAULT
+        val helperNodes = specs.map { athleticRig.nodeByName(it.name)!! }
+        val parentNodes = specs.map { athleticRig.nodeByName(it.parentName)!! }
+        val basePose = RetargetFixtures.publishedPose("squat_standard", 0.5f, definition)
+        retargeter.boneMatrices(basePose, units)
+        val baseLocals = helperLocals(retargeter, parentNodes, helperNodes)
+        val maxBase = baseLocals.maxOf { RetargetFixtures.angleDegrees(it) }
+        assertTrue("base squat must exercise twist helpers (max $maxBase)", maxBase > 0.5f)
+
+        val rotations = listOf(
+            "pitch 90" to RetargetFixtures.axisAngle(Vector3(0f, 0f, 1f), 90f),
+            "yaw 90" to RetargetFixtures.axisAngle(Vector3(0f, 1f, 0f), 90f),
+            "yaw 180" to RetargetFixtures.axisAngle(Vector3(0f, 1f, 0f), 180f)
+        )
+        val pivot = RetargetFixtures.bind.getValue(Joint.PELVIS)
+        for ((label, rotation) in rotations) {
+            val moved = rigidTransform(basePose, rotation, pivot)
+            retargeter.boneMatrices(moved, units)
+            val locals = helperLocals(retargeter, parentNodes, helperNodes)
+            for (i in specs.indices) {
+                val delta = (baseLocals[i].conjugate() * locals[i]).normalized()
+                val degrees = RetargetFixtures.angleDegrees(delta)
+                assertTrue("$label moved ${specs[i].name} by $degrees deg", degrees < 0.05f)
+            }
+        }
+    }
+
+    private fun helperLocals(
+        retargeter: PoseRetargeter,
+        parentNodes: List<Int>,
+        helperNodes: List<Int>
+    ): List<Quat> = parentNodes.indices.map { i ->
+        quatAt(retargeter.worldRotations, parentNodes[i]).conjugate() *
+            quatAt(retargeter.worldRotations, helperNodes[i])
+    }
+
+    private fun quatAt(array: FloatArray, node: Int): Quat =
+        Quat(array[node * 4], array[node * 4 + 1], array[node * 4 + 2], array[node * 4 + 3])
+
+    private fun rigidTransform(pose: SkeletonPose, rotation: Quat, pivot: Vector3): SkeletonPose {
+        val result = SkeletonPose().also { it.copyFrom(pose) }
+        for (joint in Joint.entries) {
+            val position = pose.getJoint(joint)
+            val relative = Vector3(position.x - pivot.x, position.y - pivot.y, position.z - pivot.z)
+            val rotated = RetargetFixtures.rotate(rotation, relative)
+            result.setJoint(joint, Vector3(rotated.x + pivot.x, rotated.y + pivot.y, rotated.z + pivot.z))
+            val old = pose.getJointRotation(joint)
+            val oldQuat = Quat.fromAxisAngle(old.axis.x, old.axis.y, old.axis.z, old.angle)
+            result.setJointRotation(joint, jointRotation(rotation * oldQuat))
+        }
+        return result
+    }
+
+    private fun jointRotation(q: Quat): JointRotation {
+        var w = q.w
+        var x = q.x
+        var y = q.y
+        var z = q.z
+        if (w < 0f) { w = -w; x = -x; y = -y; z = -z }
+        val normalized = Quat(x, y, z, w).normalized()
+        val angle = 2f * acos(normalized.w.coerceIn(-1f, 1f))
+        val s = sqrt((1f - normalized.w * normalized.w).coerceAtLeast(0f))
+        val axis = if (s < 1e-5f) Vector3(1f, 0f, 0f)
+            else Vector3(normalized.x / s, normalized.y / s, normalized.z / s)
+        return JointRotation(axis, angle)
     }
 
     private fun chain(): GltfRig = RetargetFixtures.chainRig(
