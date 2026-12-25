@@ -28,6 +28,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import generate_body as gb  # noqa: E402
+from knit_texture import atlas_uv  # noqa: E402
 from export_glb import smooth_weights  # noqa: E402
 from character_constants import (STANDING_ABDUCTION_DEGREES,  # noqa: E402
                                  TOE_OUT_DEGREES, APPAREL_ROUGHNESS)
@@ -51,6 +52,9 @@ GARMENT_ROOT = os.path.join(HERE, "cc0")
 # One merged mesh per body: the two pieces become one renderable, which is the count the scene
 # budget was written for (body 1 + muscles 2 + eyes 1 + hair 1 + garment 1 = 6).
 GARMENT_BUDGET = 3000
+# The strapless bandeau is the bra asset cut at the top of the bust band: below the Chest joint
+# (1.4351 m) and clear of the shoulders, leaving the midriff above the shorts.
+BANDEAU_TOP_M = 1.353
 # The shorts asset is authored coarse (500 triangles); one subdivision carries its hems and waistband
 # before the budget cut. The bra arrives dense, so it is cut straight down.
 GARMENT_SHARE = {"bra": 1000, "shorts": 2000}
@@ -471,13 +475,14 @@ def merge_garments(parts, body, body_triangles, gender="male"):
     centroids = positions[faces].mean(axis=1)
     face_signed = surface.signed(centroids)
     faces_buried = face_signed < -GARMENT_FACE_TOLERANCE_M
+    uv_new, faces_new, order = union_atlas_uv(parts, positions, faces)
     return {
-        "positions": positions.astype(np.float32),
-        "normals": normals.astype(np.float32),
-        "uv": uv.astype(np.float32),
-        "faces": faces.astype(np.int64),
-        "weights": weights.astype(np.float32),
-        "targets": targets.astype(np.float32),
+        "positions": positions[order].astype(np.float32),
+        "normals": normals[order].astype(np.float32),
+        "uv": uv_new.astype(np.float32),
+        "faces": faces_new.astype(np.int64),
+        "weights": weights[order].astype(np.float32),
+        "targets": targets[:, order, :].astype(np.float32),
         "material": "Apparel",
         "colours": np.zeros((0, 4), dtype=np.float32),
     }, {"lifted": lifted, "inside_body": int(buried.sum()),
@@ -646,26 +651,225 @@ def decimate_to(obj, target_triangles):
     bpy.ops.object.modifier_apply(modifier=modifier.name)
 
 
-def seat_hair(co, ours_pos, radius, crop=False):
-    """Trim a crop, lift anything left inside the skull, then pull a long tail back inside it."""
+def seat_hair(co, faces, ours_pos, radius, crop=False):
+    """Trim a crop, refit the cap to the V1 skull, then pull a long tail back inside its envelope.
+
+    The MakeHuman caps carry an inner shell buried inside the skull; below the brow that shell sits
+    inside the skull's core sphere and reads as a dark band through the skin. Dropping the faces
+    that touch the core, puffing the cap 2% off the head and pushing the front fringe clear makes
+    the hair sit on the skull rather than inside it. Returns (positions, faces, kept_vertex_indices).
+    """
     head = np.array(ours_pos["Head"], dtype=np.float64)
-    out = co.copy()
+    rel = co - head
+    dist = np.linalg.norm(rel, axis=1)
+    keep_face = np.all(dist[faces] > radius * 0.61, axis=1)
+    faces = faces[keep_face]
+    used = np.unique(faces)
+    remap = np.full(len(co), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    out = co[used].copy()
+    faces = remap[faces]
+    out = head + (out - head) * 1.02
+    floor = head[1] - 0.030
     if crop:
-        floor = head[1] - 0.030
         out[out[:, 1] < floor, 1] = floor
     rel = out - head
     dist = np.linalg.norm(rel, axis=1)
-    crossing = (rel[:, 2] > 0) & (dist <= radius)
+    crossing = (rel[:, 2] > 0) & (dist <= radius * 1.01)
+    target = radius * 1.02
     if crossing.any():
-        direction = rel[crossing] / np.maximum(dist[crossing, None], 1e-9)
-        out[crossing] = head + direction * (radius * 1.02)
+        if crop:
+            # Keep the fringe above the crop floor: push those vertices forward, not downward.
+            fixed = crossing & (out[:, 1] <= floor + 1e-9)
+            other = crossing & ~fixed
+            if other.any():
+                out[other] = head + rel[other] / np.maximum(dist[other, None], 1e-9) * target
+            if fixed.any():
+                dy = out[fixed, 1] - head[1]
+                dx = out[fixed, 0] - head[0]
+                rest = target * target - dy * dy - dx * dx
+                out[fixed, 2] = head[2] + np.sqrt(np.maximum(rest, 1e-6))
+        else:
+            out[crossing] = head + rel[crossing] / np.maximum(dist[crossing, None], 1e-9) * target
     rel = out - head
     dist = np.linalg.norm(rel, axis=1)
     far = dist > radius * 2.15
     if far.any():
-        direction = rel[far] / np.maximum(dist[far, None], 1e-9)
-        out[far] = head + direction * (radius * 2.15)
-    return out
+        out[far] = head + rel[far] / np.maximum(dist[far, None], 1e-9) * (radius * 2.15)
+    return out, faces, used
+
+
+def clip_below(part, cut_y):
+    """Cut a fitted garment at the bandeau's top curve, keeping the part below it.
+
+    The cut dips under the arms (a steep lateral profile): the strapless top stays a straight band
+    across the bust and back and scoops down at the sides, where the arm rests against the ribcage.
+    The new rim is relaxed along its loop so the decimated mesh does not leave a sawtooth edge.
+    """
+    side_dip = 0.165
+    side_power = 8
+
+    def eff_y(p):
+        r = np.hypot(p[..., 0], p[..., 2])
+        lat = np.divide(np.abs(p[..., 0]), r, out=np.zeros_like(r), where=r > 1e-9)
+        return p[..., 1] + side_dip * np.power(lat, side_power)
+
+    pos = part["positions"].astype(np.float64)
+    nrm = part["normals"].astype(np.float64)
+    uv = part["uv"].astype(np.float64)
+    wgt = part["weights"].astype(np.float64)
+    tgt = part["targets"].astype(np.float64)
+    n_targets = tgt.shape[0]
+    attrs = np.concatenate([
+        pos, nrm, uv, wgt, tgt.transpose(1, 0, 2).reshape(len(pos), n_targets * 3)], axis=1)
+    tris = part["faces"].reshape(-1, 3)
+    above = eff_y(pos) > cut_y + 1e-9
+
+    new_rows = []
+    row_of = {}
+    new_tris = []
+
+    def row_for(index):
+        if index not in row_of:
+            row_of[index] = len(new_rows)
+            new_rows.append(attrs[index])
+        return row_of[index]
+
+    def crossing_row(a, b):
+        ea, eb = eff_y(pos[a]), eff_y(pos[b])
+        t = (cut_y - ea) / (eb - ea) if abs(eb - ea) > 1e-15 else 0.0
+        row = attrs[a] + (attrs[b] - attrs[a]) * t
+        x, z = row[0], row[2]
+        r = np.hypot(x, z)
+        lat = abs(x) / r if r > 1e-9 else 0.0
+        row[1] = cut_y - side_dip * lat ** side_power
+        row_of_key = ("e", min(a, b), max(a, b))
+        if row_of_key not in row_of:
+            row_of[row_of_key] = len(new_rows)
+            new_rows.append(row)
+        return row_of[row_of_key]
+
+    for tri in tris:
+        flags = above[tri]
+        if flags.all():
+            continue
+        if not flags.any():
+            new_tris.append([row_for(int(i)) for i in tri])
+            continue
+        # Sutherland-Hodgman against y <= cut_y keeps the winding of the source triangle.
+        poly = []
+        for k in range(3):
+            a = int(tri[k])
+            b = int(tri[(k + 1) % 3])
+            if not above[a]:
+                poly.append(row_for(a))
+            if above[a] != above[b]:
+                poly.append(crossing_row(a, b))
+        for k in range(1, len(poly) - 1):
+            new_tris.append([poly[0], poly[k], poly[k + 1]])
+
+    # Drop zero-area slivers left where snapped vertices made a triangle flat on the cut.
+    clean = []
+    for tri in new_tris:
+        a, b, c = new_rows[tri[0]][0:3], new_rows[tri[1]][0:3], new_rows[tri[2]][0:3]
+        if np.linalg.norm(np.cross(b - a, c - a)) > 1e-12:
+            clean.append(tri)
+    new_tris = clean
+    new_attrs = np.array(new_rows, dtype=np.float64)
+
+    # Relax the cut rim: average each top-boundary vertex with its neighbours along the loop.
+    n_verts = len(new_attrs)
+    edge_count = {}
+    for tri in new_tris:
+        for k in range(3):
+            a, b = tri[k], tri[(k + 1) % 3]
+            key = (a, b) if a < b else (b, a)
+            edge_count[key] = edge_count.get(key, 0) + 1
+    ring_adj = {}
+    for (a, b), count in edge_count.items():
+        if count != 1:
+            continue
+        if abs(eff_y(new_attrs[a, 0:3]) - cut_y) < 1e-6 and abs(eff_y(new_attrs[b, 0:3]) - cut_y) < 1e-6:
+            ring_adj.setdefault(a, []).append(b)
+            ring_adj.setdefault(b, []).append(a)
+    for _ in range(12):
+        updated = new_attrs.copy()
+        for v, nb in ring_adj.items():
+            if len(nb) != 2:
+                continue
+            updated[v, 0] = 0.5 * new_attrs[v, 0] + 0.25 * (new_attrs[nb[0], 0] + new_attrs[nb[1], 0])
+            updated[v, 2] = 0.5 * new_attrs[v, 2] + 0.25 * (new_attrs[nb[0], 2] + new_attrs[nb[1], 2])
+        new_attrs = updated
+    for v in ring_adj:
+        x, z = new_attrs[v, 0], new_attrs[v, 2]
+        r = np.hypot(x, z)
+        lat = abs(x) / r if r > 1e-9 else 0.0
+        new_attrs[v, 1] = cut_y - side_dip * lat ** side_power
+    # Recompute vertex normals for the clipped mesh; keep the original outward sign.
+    vn = np.zeros((n_verts, 3), dtype=np.float64)
+    for tri in new_tris:
+        a, b, c = new_attrs[tri[0], 0:3], new_attrs[tri[1], 0:3], new_attrs[tri[2], 0:3]
+        fn = np.cross(b - a, c - a)
+        for v in tri:
+            vn[v] += fn
+    ln = np.linalg.norm(vn, axis=1, keepdims=True)
+    vn = np.divide(vn, ln, out=np.zeros_like(vn), where=ln > 1e-12)
+    old = new_attrs[:, 3:6]
+    flip = (vn * old).sum(axis=1)
+    vn[flip < 0] *= -1
+    new_attrs[:, 3:6] = vn
+    out_pos = new_attrs[:, 0:3]
+    out_nrm = new_attrs[:, 3:6]
+    out_uv = new_attrs[:, 6:8]
+    out_wgt = new_attrs[:, 8:8 + wgt.shape[1]]
+    flat_tgt = new_attrs[:, 8 + wgt.shape[1]:]
+    out_tgt = flat_tgt.reshape(len(new_attrs), n_targets, 3).transpose(1, 0, 2)
+    return {
+        "positions": out_pos.astype(np.float32),
+        "normals": out_nrm.astype(np.float32),
+        "uv": out_uv.astype(np.float32),
+        "weights": out_wgt.astype(np.float32),
+        "targets": out_tgt.astype(np.float32),
+        "faces": np.array(new_tris, dtype=np.int64),
+        "piece": part.get("piece", "shorts"),
+    }
+
+
+def union_atlas_uv(parts, positions, faces):
+    """Cylindrical UVs per piece, split across the back seam so no triangle spans u=0..1.
+
+    Returns (uv, faces, order): `order[i]` is the original vertex that new vertex i copies.
+    """
+    u = np.zeros(len(positions), dtype=np.float64)
+    v = np.zeros(len(positions), dtype=np.float64)
+    start = 0
+    for part in parts:
+        count = len(part["positions"])
+        piece = part.get("piece", "shorts")
+        pu, pv = atlas_uv(piece, positions[start:start + count])
+        u[start:start + count] = pu
+        v[start:start + count] = pv
+        start += count
+    tris = faces.reshape(-1, 3)
+    cu = u[tris].copy()
+    cv = v[tris].copy()
+    span = cu.max(axis=1) - cu.min(axis=1)
+    wrap = span > 0.5
+    cu[wrap[:, None] & (cu < 0.5)] += 1.0
+    keys = {}
+    rows = []
+    keyed = np.empty((len(tris), 3), dtype=np.int64)
+    for f in range(len(tris)):
+        for k in range(3):
+            vid = int(tris[f, k])
+            key = (vid, round(float(cu[f, k]), 4), round(float(cv[f, k]), 4))
+            if key not in keys:
+                keys[key] = len(rows)
+                rows.append((vid, cu[f, k], cv[f, k]))
+            keyed[f, k] = keys[key]
+    order = np.array([r[0] for r in rows], dtype=np.int64)
+    uv_new = np.array([[r[1], r[2]] for r in rows], dtype=np.float64)
+    return uv_new, keyed, order
 
 
 def reseat_on_crown(co, ours_pos, radius):
@@ -731,7 +935,11 @@ def main():
     markers = gb.read_joint_markers(human, body_co)
     # The parts are carried onto the same joint table the body was written against, so a frame whose
     # humeral head sits inboard of the shared one gets a garment fitted to its own shoulders.
-    gb.BONES = gb.bones_for(gb.ARM_ABDUCTION_DEGREES, gb.MESH_BONES,
+    # The stone bodies are built arms-down (`--arm-abduction 0` in generate_body) with the A-pose
+    # joint table reprojected on afterwards, so their skin is posed in the 0-degree stance here to
+    # match; fitting a garment against an abducted copy would ignore the hands hanging beside the
+    # hips and let the shorts sit inside the forearms.
+    gb.BONES = gb.bones_for(0.0, gb.MESH_BONES,
                             shoulder=gb.SHOULDER_METRES[args.gender])
     ours_pos = gb.joint_positions()
     bpy.context.view_layer.objects.active = human
@@ -776,22 +984,32 @@ def main():
         co_gltf = np.array([gb.blender_to_gltf(v) for v in moved])
         nrm_gltf = np.array([gb.blender_to_gltf(n) for n in normals])
         if name in HEAD_ONLY and name != "Eyes":
-            co_gltf = seat_hair(co_gltf, ours_pos, head_radius, crop=name == "Hair_ShortCrop")
+            tri = np.array(gb.triangulate(faces), dtype=np.int64)
+            co_gltf, tri, keep_hair = seat_hair(co_gltf, tri, ours_pos, head_radius,
+                                                crop=name == "Hair_ShortCrop")
+            nrm_gltf = nrm_gltf[keep_hair]
+            uv = uv[keep_hair]
+            W = W[keep_hair]
+            coloured = name == "Eyes"
+            faces_tris = tri
+        else:
+            faces_tris = np.array(gb.triangulate(faces), dtype=np.int64)
+            coloured = name == "Eyes"
         morph_names, delta_fn = gb.morph_source()
         targets = gb.morph_targets(co_gltf, morph_names, delta_fn)
         out[name] = {
             "positions": co_gltf.astype(np.float32),
             "normals": nrm_gltf.astype(np.float32),
             "uv": uv.astype(np.float32),
-            "faces": np.array(gb.triangulate(faces), dtype=np.int64),
+            "faces": faces_tris,
             "weights": W.astype(np.float32),
             "targets": np.array(targets, dtype=np.float32),
             "material": material,
-            "colours": (np.tile(np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32), (len(co), 1))
-                        if name == "Eyes" else np.zeros((0, 4), dtype=np.float32)),
+            "colours": (np.tile(np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32), (len(co_gltf), 1))
+                        if coloured else np.zeros((0, 4), dtype=np.float32)),
         }
-        report["parts"].append({"name": name, "verts": int(len(co)),
-                                "triangles": int(sum(len(f) - 2 for f in faces)),
+        report["parts"].append({"name": name, "verts": int(len(co_gltf)),
+                                "triangles": int(len(faces_tris)),
                                 "adopted_vertices": adopted,
                                 "material": material})
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -813,17 +1031,21 @@ def main():
         co_gltf = np.array([gb.blender_to_gltf(v) for v in moved])
         nrm_gltf = np.array([gb.blender_to_gltf(n) for n in normals])
         morph_names, delta_fn = gb.morph_source()
-        garment_parts.append({
+        part = {
             "positions": co_gltf.astype(np.float32),
             "normals": nrm_gltf.astype(np.float32),
             "uv": uv.astype(np.float32),
             "faces": np.array(gb.triangulate(faces), dtype=np.int64),
             "weights": W.astype(np.float32),
             "targets": np.array(gb.morph_targets(co_gltf, morph_names, delta_fn), dtype=np.float32),
-        })
+            "piece": piece,
+        }
+        if piece == "bra" and args.gender == "female":
+            part = clip_below(part, BANDEAU_TOP_M)
+        garment_parts.append(part)
         report["parts"].append({"name": "Apparel_" + piece, "source": rel,
-                                "verts": int(len(co)),
-                                "triangles": int(sum(len(f) - 2 for f in faces)),
+                                "verts": int(len(part["positions"])),
+                                "triangles": int(len(part["faces"])),
                                 "adopted_vertices": adopted, "material": "Apparel"})
         bpy.data.objects.remove(obj, do_unlink=True)
 

@@ -62,11 +62,12 @@ interface SkeletonDefinition {
 
         /**
          * The monk's rig pivots in engine units (`0.95 / 235` m each): the neck sits at the mesh's
-         * neck junction (1.4471 m) and the head at the skull's base (1.4580 m), with the crown
-         * 0.2002 m above the head's pivot.
+         * neck junction (1.5199 m) and the head at the skull's base (1.5308 m), with HeadTop_End
+         * 0.2002 m above the head's pivot. V1 raised both 72.766 mm (18 units) with the shared
+         * marker_map; the 10.9 mm head-to-neck gap is unchanged.
          */
         val MONK: SkeletonDefinition = HumanSkeletonDefinition(
-            neckLength = 2.9668379f,
+            neckLength = 20.9668379f,
             headOffset = 2.6963158f,
             armAbductionDegrees = 41.1247f
         )
@@ -80,7 +81,7 @@ interface SkeletonDefinition {
          * authored from this definition adducts 41° away from the mesh's rest pose.
          */
         val FEMALE: SkeletonDefinition = HumanSkeletonDefinition(
-            shoulderWidth = 38.775f,
+            shoulderWidth = 40.81579f,
             armAbductionDegrees = 41.1247f,
             // 68/56 units = 274.9/226.4 mm: a lowered arm puts the wrist at 0.934 m, at hip level.
             upperArmLength = 68f,

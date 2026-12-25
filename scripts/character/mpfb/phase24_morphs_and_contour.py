@@ -22,6 +22,15 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 ASSETS = ROOT / "app/src/main/assets/characters"
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from seam_sync import (  # noqa: E402
+    coincident_groups,
+    normalize_top4_float32,
+    sync_deltas as sync_seam_deltas,
+    sync_primitive as sync_seam_primitive,
+    welded_index,
+)
+
 NEW_TARGETS = [
     "arm_lowered",
     "joint_elbow_flex",
@@ -175,7 +184,7 @@ def dense_weights(joints: np.ndarray, weights: np.ndarray, nj: int) -> np.ndarra
 
 
 def top4(dens: np.ndarray):
-    order = np.argsort(-dens, axis=1)[:, :4]
+    order = np.argsort(-dens, axis=1, kind="stable")[:, :4]
     vals = np.take_along_axis(dens, order, axis=1)
     vals = np.clip(vals, 0, None)
     s = vals.sum(axis=1, keepdims=True)
@@ -208,25 +217,38 @@ def smooth_skin_weights(glb: Glb, prim: dict, joint_names: list[str], preset: st
     joints = glb.read_accessor(at["JOINTS_0"]).astype(int)
     weights = glb.read_accessor(at["WEIGHTS_0"])
     nj = len(joint_names)
-    dens = dense_weights(joints, weights, nj)
+    dens_v = dense_weights(joints, weights, nj)
     faces = glb.read_accessor(prim["indices"]).astype(int)
-    edges = edges_from_faces(faces)
-    adj = [[] for _ in range(len(pos))]
-    for a, b in edges:
+    groups = coincident_groups(pos)
+    node, sizes = welded_index(groups, len(pos))
+    # Smooth on the welded graph shared by all UV copies, otherwise seam duplicates with
+    # different neighbour rings end up with different weights (the 4-6 mm shoulder cracks).
+    pos_n = np.zeros((len(sizes), 3))
+    nrm_n = np.zeros((len(sizes), 3))
+    dens = np.zeros((len(sizes), nj))
+    np.add.at(pos_n, node, pos)
+    np.add.at(nrm_n, node, nrm)
+    np.add.at(dens, node, dens_v)
+    pos_n /= sizes[:, None]
+    nrm_n /= sizes[:, None]
+    dens /= sizes[:, None]
+    fw = node[faces.reshape(-1, 3)]
+    edges_w = edges_from_faces(fw)
+    adj = [[] for _ in range(len(sizes))]
+    for a, b in edges_w:
         adj[a].append(b)
         adj[b].append(a)
 
     ni = {n: i for i, n in enumerate(joint_names)}
     shoulder_x = PRESETS[preset]["shoulder_x"]
-    xabs = np.abs(pos[:, 0])
-    y = pos[:, 1]
-    z = pos[:, 2]
+    xabs = np.abs(pos_n[:, 0])
+    y = pos_n[:, 1]
     arm_w = sum(dens[:, ni[n]] for n in ("LeftArm", "RightArm") if n in ni)
     torso_w = sum(dens[:, ni[n]] for n in ("Chest", "Spine", "LeftScapula", "RightScapula") if n in ni)
     mask = (
         (xabs > 0.75 * shoulder_x) & (xabs < shoulder_x + 0.11) &
         (y > 1.27) & (y < 1.555) &
-        (nrm[:, 2] > -0.08) &
+        (nrm_n[:, 2] > -0.08) &
         (arm_w > 0.05) &
         ((arm_w + torso_w) > 0.6)
     )
@@ -246,16 +268,18 @@ def smooth_skin_weights(glb: Glb, prim: dict, joint_names: list[str], preset: st
         for v in idx:
             support = orig[v] > 1e-5
             dens[v] *= support
-    j_out, w_out = top4(dens)
     if np.max(np.abs(dens - orig)) < 1e-5:
         return False
+    dens_out = dens[node]
+    j_out, w_out = top4(dens_out)
     jt_old = glb.doc["accessors"][at["JOINTS_0"]]["componentType"]
     # re-encode using a fresh accessor but keep the primitive's original joint type
     j_arr = j_out.astype({5121: np.uint8, 5123: np.uint16, 5125: np.uint32}[jt_old])
     j_view = glb.add_view(np.ascontiguousarray(j_arr).tobytes())
     j_acc = glb.add_accessor(j_view, jt_old, len(pos), "VEC4")
+    w32 = np.vstack([normalize_top4_float32(row) for row in w_out])
     # preserve original accessor min/max-free (JOINTS has none)
-    w_view = glb.add_view(np.ascontiguousarray(w_out.astype(np.float32)).tobytes())
+    w_view = glb.add_view(np.ascontiguousarray(w32).tobytes())
     w_acc = glb.add_accessor(w_view, 5126, len(pos), "VEC4")
     # Reuse the existing accessor slots so neither targetNames nor other readers change.
     old_j = glb.doc["accessors"][at["JOINTS_0"]]
@@ -264,7 +288,7 @@ def smooth_skin_weights(glb: Glb, prim: dict, joint_names: list[str], preset: st
     old_w["bufferView"] = w_view; old_w["componentType"] = 5126; old_w["count"] = int(len(pos)); old_w["type"] = "VEC4"
     old_w.pop("normalized", None)
     del j_acc, w_acc
-    return True, j_out, w_out
+    return True, j_out, w32
 
 
 def copy_shoulder_weights_from_body(glb: Glb, prim: dict, garment_joints: list[str],
@@ -354,6 +378,13 @@ def strip_arm_from_torso(pos, nrm, dens, joint_names, preset):
     idx = np.where(region)[0]
     if len(idx) == 0:
         return dens
+    # Extend the cleanup to every UV copy of a gated vertex so the seam cannot split.
+    groups = coincident_groups(pos)
+    node, sizes = welded_index(groups, len(pos))
+    reg_node = np.zeros(len(sizes), dtype=bool)
+    np.logical_or.at(reg_node, node, region)
+    region = reg_node[node]
+    idx = np.where(region)[0]
     out = dens.copy()
     for v in idx:
         keep = smoothstep(sx - 0.04, sx - 0.01, float(xabs[v]))
@@ -420,7 +451,52 @@ def body_arm_axes(preset: str):
     return axes
 
 
-def build_body_deltas(pos, nrm, dens, joint_names, preset):
+def limit_muscle_abs_core(pos: np.ndarray, faces: np.ndarray, delta: np.ndarray,
+                          short_edge: float = 0.003, strain_cap: float = 0.5,
+                          iterations: int = 10, blend: float = 0.5) -> np.ndarray:
+    """Dampen extreme deformation gradients of muscle_abs_core on the welded graph.
+
+    The abs morph adds a few millimetres but must not jump that much across the 1-2 mm
+    triangles at the under-pec crease, where such a jump folds the triangle inside out.
+    Only vertices touching a short edge or a high-strain (``|Δd| / max(edge, 1e-4)``)
+    edge are relaxed, so the broad chest/ab form stays intact.
+    """
+    groups = coincident_groups(pos)
+    node, sizes = welded_index(groups, len(pos))
+    pw = np.zeros((len(sizes), 3))
+    dw = np.zeros((len(sizes), 3))
+    np.add.at(pw, node, pos)
+    np.add.at(dw, node, delta)
+    pw /= sizes[:, None]
+    dw /= sizes[:, None]
+    f = node[np.asarray(faces, dtype=np.int64).reshape(-1, 3)]
+    e = edges_from_faces(f)
+    adj = [[] for _ in range(len(sizes))]
+    for a, b in e:
+        adj[a].append(b)
+        adj[b].append(a)
+    el = np.linalg.norm(pw[e[:, 1]] - pw[e[:, 0]], axis=1)
+    dd = np.linalg.norm(dw[e[:, 1]] - dw[e[:, 0]], axis=1)
+    strain = dd / np.maximum(el, 1e-4)
+    bad = (el < short_edge) | (strain > strain_cap)
+    mark = np.zeros(len(sizes), dtype=bool)
+    mark[e[bad].ravel()] = True
+    # include one ring so the relaxed patch blends back into the untouched torso field
+    ring = mark.copy()
+    for a, b in e[mark[e[:, 0]] | mark[e[:, 1]]]:
+        ring[a] = True
+        ring[b] = True
+    mark = ring
+    for _ in range(iterations):
+        nxt = dw.copy()
+        for v in np.where(mark)[0]:
+            if adj[v]:
+                nxt[v] = (1.0 - blend) * dw[v] + blend * dw[adj[v]].mean(axis=0)
+        dw = nxt
+    return dw[node]
+
+
+def build_body_deltas(pos, nrm, dens, joint_names, preset, faces=None):
     ni = {n: i for i, n in enumerate(joint_names)}
     def w(name, cols=("Left", "Right")):
         if name == "Arm":
@@ -589,6 +665,12 @@ def build_body_deltas(pos, nrm, dens, joint_names, preset):
         inward = (groove + obl) * front_out
         deltas[5] += np.where(abs_mask[:, None], -nrm * inward[:, None], 0.0)
 
+    # Every UV copy of a welded vertex must carry the same morph delta, and the abs morph
+    # gradient across micro-triangles must stay below the folding strain.
+    seam_groups = coincident_groups(pos)
+    deltas, _ = sync_seam_deltas(deltas, seam_groups)
+    if faces is not None:
+        deltas[5] = limit_muscle_abs_core(pos, faces, deltas[5])
     return deltas
 
 
@@ -855,7 +937,16 @@ def main():
             dens = dense_weights(j_out, w_out, len(jn))
 
         # 2. body morph deltas
-        deltas = build_body_deltas(pos, nrm, dens, jn, preset)
+        faces_idx = body.read_accessor(bprim["indices"]).astype(int)
+        # final deterministic seam synchronization after the last weight pass (strip/top4)
+        blob = bytearray(body.bin)
+        seam_stats = sync_seam_primitive(body.doc, blob, bprim, len(jn), sync_morphs=False)
+        if seam_stats.get("groups_fixed", 0):
+            body.bin = bytes(blob)
+            joints2 = body.read_accessor(bprim["attributes"]["JOINTS_0"]).astype(int)
+            weights2 = body.read_accessor(bprim["attributes"]["WEIGHTS_0"])
+            dens = dense_weights(joints2, weights2, len(jn))
+        deltas = build_body_deltas(pos, nrm, dens, jn, preset, faces=faces_idx)
         ensure_new_targets(body, bmesh, bprim, deltas)
         # Secondary body primitives (monk's ground) share the mesh target list and must carry the
         # same target count so gltfio accepts the mesh.

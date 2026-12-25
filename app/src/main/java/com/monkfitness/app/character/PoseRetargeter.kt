@@ -61,6 +61,7 @@ class PoseRetargeter(
     private val segments: Map<Joint, Pair<Joint, Joint>> = boneSegments()
     private val bindDirections: Map<Joint, FloatArray> = bindDirections()
     private val pelvisNode: Int? = boneByJoint[Joint.PELVIS]
+    private val chestNode: Int? = boneByJoint[Joint.CHEST]
     private val restPelvisY: Float = bindPose.getValue(Joint.PELVIS).y
 
     // Stage 2.2/2.3 frame scratch: clavicle lift/protraction per side and twist-bone local rotations.
@@ -75,6 +76,7 @@ class PoseRetargeter(
     private val twistAngles = FloatArray(twistSpecs.size)
     private val forearmPrimaryTwist = FloatArray(2)
     private val handLocalTwist = FloatArray(2)
+    private var twistCouplingActive = false
     private val clavicleLocal = Array(SIDES.size) { Quat.IDENTITY }
     private val shoulderAimTargets = Array(SIDES.size) { FloatArray(3) }
     private val hasShoulderAimTarget = BooleanArray(SIDES.size)
@@ -236,11 +238,13 @@ class PoseRetargeter(
         twistAngles.fill(0f)
         forearmPrimaryTwist.fill(0f)
         handLocalTwist.fill(0f)
+        twistCouplingActive = false
         hasShoulderAimTarget.fill(false)
         for (i in clavicleLocal.indices) clavicleLocal[i] = Quat.IDENTITY
         // The calibration bind stance keeps its zero residual: scapulohumeral coupling is for posed
         // reaches, not for the rest A-pose the inverse binds were measured against.
         if (isBindStance(pose)) return
+        twistCouplingActive = true
 
         val chestRotation = quatOf(pose.getJointRotation(Joint.CHEST))
         val toRad = (PI / 180.0).toFloat()
@@ -351,6 +355,34 @@ class PoseRetargeter(
         }
     }
 
+    /**
+     * Signed twist of [world] about the rest bone [axis]: the minimal swing carrying [axis] onto
+     * the bone's current direction is removed first, so what remains is purely axial.
+     */
+    private fun bodyTwist(world: Quat, axis: FloatArray): Float {
+        val current = rotate(world, axis)
+        val dot = (axis[0] * current[0] + axis[1] * current[1] + axis[2] * current[2])
+            .coerceIn(-1f, 1f)
+        val cx = axis[1] * current[2] - axis[2] * current[1]
+        val cy = axis[2] * current[0] - axis[0] * current[2]
+        val cz = axis[0] * current[1] - axis[1] * current[0]
+        val sLen = sqrt(cx * cx + cy * cy + cz * cz)
+        if (sLen < 1e-6f) {
+            // Parallel or antiparallel: for an antiparallel swing the axis is ambiguous, so fall
+            // back to the axial component about the rest axis rather than divide by zero.
+            return signedAxial(world, axis)
+        }
+        val swing = Quat.fromAxisAngle(cx / sLen, cy / sLen, cz / sLen, atan2(sLen, dot))
+        return signedAxial(swing.conjugate() * world, axis)
+    }
+
+    /** Signed axial component of [rotation] about the unit rest [axis], wrapped to (-180, 180]. */
+    private fun signedAxial(rotation: Quat, axis: FloatArray): Float {
+        val d = rotation.x * axis[0] + rotation.y * axis[1] + rotation.z * axis[2]
+        val raw = 2f * atan2(d, rotation.w)
+        return atan2(sin(raw), cos(raw))
+    }
+
     private fun isBindStance(pose: SkeletonPose): Boolean {
         for (joint in listOf(Joint.ELBOW_A, Joint.HAND_A, Joint.ELBOW_P, Joint.HAND_P)) {
             val p = pose.getJoint(joint)
@@ -425,9 +457,56 @@ class PoseRetargeter(
                     // Clavicle carries the coupled scapulothoracic rotation itself.
                     parentRotation * clavicleLocal[girdleSide]
                 twistIndex != null -> {
-                    val axis = bindDirections.getValue(twistSpecs[twistIndex].axisJoint)
+                    val spec = twistSpecs[twistIndex]
+                    val axis = bindDirections.getValue(spec.axisJoint)
+                    val extra = if (twistCouplingActive) {
+                        val wrist = spec.axisJoint == Joint.ELBOW_A || spec.axisJoint == Joint.ELBOW_P
+                        val side = when (spec.axisJoint) {
+                            Joint.ELBOW_A -> 0
+                            Joint.ELBOW_P -> 1
+                            else -> -1
+                        }
+                        // Position-driven poses publish no limb roll in their joint rotations, so
+                        // the authored local twist is zero while the aimed primary still carries a
+                        // world roll of its own about the rest bone axis. The helper takes its share
+                        // of that roll; the wrist share the authored pose already put on the forearm
+                        // is subtracted so authored pronation is not counted twice.
+                        val parentNode = rig.nodes[index].parent
+                        val parentRest = if (chestNode != null) {
+                            // Chest rest-local frame cancels whole-body rigid rotation; bind axis shares this frame.
+                            val chestWorld = Quat(
+                                worldRotations[chestNode * 4],
+                                worldRotations[chestNode * 4 + 1],
+                                worldRotations[chestNode * 4 + 2],
+                                worldRotations[chestNode * 4 + 3]
+                            )
+                            chestWorld.conjugate() * parentRotation
+                        } else if (parentNode >= 0) {
+                            restWorldRotations[parentNode].conjugate() * parentRotation
+                        } else {
+                            parentRotation
+                        }
+                        val accounted = if (side >= 0) forearmPrimaryTwist[side] else 0f
+                        val roll = bodyTwist(parentRest, axis) - accounted
+                        val localShare = if (wrist) {
+                            TwistBoneDefinition.WRIST_TWIST_SHARE -
+                                TwistBoneDefinition.FOREARM_PROXIMAL_SHARE
+                        } else {
+                            spec.share
+                        }
+                        // The aim-constrained transport leaves the neutral stand's forearm rolled
+                        // ~2.4 deg (the hand sits ahead of the elbow); ramping above that floor
+                        // keeps the neutral stance at rest without the hard deadband's jump.
+                        val floor = (2.5 * PI / 180.0).toFloat()
+                        val span = (5.5 * PI / 180.0).toFloat()
+                        val rampT = ((abs(roll) - floor) / span).coerceIn(0f, 1f)
+                        val ramp = rampT * rampT * (3f - 2f * rampT)
+                        localShare * roll * ramp
+                    } else {
+                        0f
+                    }
                     parentRotation * Quat.fromAxisAngle(
-                        axis[0], axis[1], axis[2], twistAngles[twistIndex]
+                        axis[0], axis[1], axis[2], twistAngles[twistIndex] + extra
                     )
                 }
                 joint == null || segment == null -> parentRotation

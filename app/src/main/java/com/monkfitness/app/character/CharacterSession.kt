@@ -599,8 +599,10 @@ class CharacterSession(
         // While the paused stand is held, frame the stand itself: the exercise envelope tops out
         // below a standing crown (a squat's peak pose), so framing against it crops the head of
         // the figure the customizer is showing. Playing frames the exercise as before.
-        val builder = if (paused && heldStanding) frameProducer.standingBuilder else pose.builder
-        val framing = framer.frame(builder, pose.alternating, width, height, cameraPreset)
+        val standing = paused && heldStanding
+        val builder = if (standing) frameProducer.standingBuilder else pose.builder
+        val framed = framer.frame(builder, pose.alternating, width, height, cameraPreset)
+        val framing = if (standing) standingPreviewView(framed) else framed
         canonicalView = framing
         viewportWidth = width
         viewportHeight = height
@@ -621,6 +623,26 @@ class CharacterSession(
             "surface=${width}x$height dist=${"%.2f".format(distance)} " +
             "targetY=${"%.2f".format(framing.targetY)}")
         applyUserCamera()
+    }
+
+    /**
+     * The paused standing preview aims into the control-strip-aware band, which lowers the eye to
+     * shin height and leaves the figure in a low-angle, ~10-degree-upward perspective. Lift the eye
+     * onto the chest line (and the target a little), then pull back ~8% so the raised camera still
+     * keeps the crown inside the frame and the figure clear of the control sheet.
+     */
+    private fun standingPreviewView(view: CameraView3D): CameraView3D {
+        val targetLift = 0.10f
+        val eyeLift = 0.55f
+        val pullBack = 1.08f
+        val dx = view.eyeX - view.targetX
+        val dz = view.eyeZ - view.targetZ
+        return view.copy(
+            targetY = view.targetY + targetLift,
+            eyeY = view.eyeY + eyeLift,
+            eyeX = view.targetX + dx * pullBack,
+            eyeZ = view.targetZ + dz * pullBack
+        )
     }
 
     /**
@@ -1124,8 +1146,22 @@ class CharacterSession(
                 val skinnedNames = rig.skinnedNodes.map { rig.nodes[it].name }.toSet()
                 skinnedRenderables = loaded.renderableEntities
                     .filter { loaded.getName(it) in skinnedNames }.toIntArray()
-                groundRenderables = loaded.renderableEntities
-                    .filter { loaded.getName(it) == GROUND_MESH_NAME }.toIntArray()
+                // M/F ship the floor as its own node named "Ground"; Monk packs the same floor as an
+                // extra primitive of the body mesh, where gltfio names it after the body entity and
+                // only the material still says "Ground". Clear that primitive's material instance so
+                // the render pass skips it instead of z-fighting the terrace.
+                val renderables = engine.renderableManager
+                groundRenderables = loaded.renderableEntities.filter { entity ->
+                    if (loaded.getName(entity) == GROUND_MESH_NAME) return@filter true
+                    val renderable = renderables.getInstance(entity)
+                    for (primitive in 0 until renderables.getPrimitiveCount(renderable)) {
+                        val material = renderables.getMaterialInstanceAt(renderable, primitive)
+                        if (material?.name == GROUND_MESH_NAME) {
+                            renderables.clearMaterialInstanceAt(renderable, primitive)
+                        }
+                    }
+                    false
+                }.toIntArray()
                 if (skinnedRenderables.isEmpty()) return "$assetPath has no skinned renderable"
                 // The figure is what casts onto the ground floor; the room's own parts never cast.
                 // It also receives, which is what puts the chin's shade on the neck and the arms'
@@ -1261,7 +1297,10 @@ class CharacterSession(
          */
         private fun prepareSkinSurface() {
             val entity = skinnedRenderables.firstOrNull() ?: return
-            val surface = SkinMaterialSurface(engine, renderableManager, materialProvider, entity)
+            val surface = SkinMaterialSurface(
+                engine, renderableManager, materialProvider, entity,
+                textured = !preset.ownLook
+            )
             skinSurface = SkinSurfaceSwitch(surface)
             skinMaterial = surface
             surface.prepare()

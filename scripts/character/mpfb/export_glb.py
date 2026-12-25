@@ -20,10 +20,11 @@ import struct
 import sys
 
 import numpy as np
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, os.path.join(REPO, "scripts", "character"))
+sys.path.insert(0, HERE)
+from seam_sync import coincident_groups, welded_index  # noqa: E402
 
 # (name, parent, offset from parent) — the frozen contract, identical to generate_humanoid_v2's table,
 # stated in the arms-down stance. `bones_for` re-expresses it at the preset's own abduction.
@@ -99,13 +100,14 @@ from character_constants import ARM_ABDUCTION_DEGREES  # noqa: E402
 SHOULDER_METRES = {"male": 0.1859574, "female": 0.1650, "monk": 0.1859574}
 
 # The neck/head pivots are the one pair of rows a body states for itself. The monk's head bone is the
-# whole skull, so its pivots sit at the mesh's own neck junction (1.4471 m) and skull base (1.4580 m);
+# whole skull, so its pivots sit at the mesh's own neck junction (1.5199 m) and skull base (1.5308 m);
 # the athletic bodies keep the older convention, where the head bone is the brow (1.5079 / 1.5806),
-# because their bind — and the appearance cut on it — is built there.
+# because their bind — and the appearance cut on it — is built there. V1 raised the monk's head and
+# neck 72.766 mm with the shared marker_map, so its pivots carry the same lift.
 NECK_PIVOTS = {
     "male": {"Neck": 0.072766, "Head": 0.072766, "HeadTop_End": 0.072766},
     "female": {"Neck": 0.072766, "Head": 0.072766, "HeadTop_End": 0.072766},
-    "monk": {"Neck": 0.0119936, "Head": 0.0109, "HeadTop_End": 0.2002},
+    "monk": {"Neck": 0.0847596, "Head": 0.0109, "HeadTop_End": 0.2002},
 }
 
 
@@ -438,10 +440,13 @@ def smooth_vertex_normals(positions, faces, weld=True):
     np.add.at(normals, np.asarray(faces).reshape(-1, 3)[:, 1], face_normals)
     np.add.at(normals, np.asarray(faces).reshape(-1, 3)[:, 2], face_normals)
     if weld:
-        _, inverse = np.unique(np.round(pos, 6), axis=0, return_inverse=True)
-        grouped = np.zeros((inverse.max() + 1, 3))
-        np.add.at(grouped, inverse, normals)
-        normals = grouped[inverse]
+        # Coincident grouping, not a rounded lattice: seam copies sit up to a few microns apart
+        # and can straddle a lattice cell boundary, which left their normals unwelded.
+        groups = coincident_groups(pos)
+        node, sizes = welded_index(groups, len(pos))
+        grouped = np.zeros((sizes.size, 3))
+        np.add.at(grouped, node, normals)
+        normals = grouped[node]
     length = np.linalg.norm(normals, axis=1, keepdims=True)
     return np.divide(normals, np.maximum(length, 1e-12))
 
@@ -597,9 +602,9 @@ def _surface_adjacency(positions, faces, weld=1e-5):
     restores the continuous surface the geodesic split has to grow over. Returns the neighbour lists
     over the welded nodes plus the vertex->node map.
     """
-    quantised = np.round(positions / weld).astype(np.int64)
-    _, weld_id = np.unique(quantised, axis=0, return_inverse=True)
-    n_nodes = int(weld_id.max()) + 1
+    groups = coincident_groups(positions, tol=weld)
+    weld_id, counts = welded_index(groups, len(positions))
+    n_nodes = len(counts)
     edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
     edges = np.unique(np.sort(edges, axis=1), axis=0)
     edges = edges[edges[:, 0] != edges[:, 1]]
@@ -607,7 +612,6 @@ def _surface_adjacency(positions, faces, weld=1e-5):
     node_edges = node_edges[node_edges[:, 0] != node_edges[:, 1]]
     # Node positions are the mean of the welded copies, so edge lengths match the drawn surface.
     node_pos = np.zeros((n_nodes, 3), dtype=np.float64)
-    counts = np.bincount(weld_id, minlength=n_nodes)
     np.add.at(node_pos, weld_id, positions)
     node_pos /= np.maximum(counts[:, None], 1)
     lengths = np.linalg.norm(node_pos[node_edges[:, 0]] - node_pos[node_edges[:, 1]], axis=1)
@@ -688,6 +692,14 @@ def torso_arm_split(weights, faces, positions, normals, names, centres=None):
     inside_trunk = np.abs(x) < ARM_SPLIT_X_MAX
     in_y = (y >= low_y) & (y <= high_y)
     gate = posterior & inside_trunk & in_y & (arm_share < ARM_SPLIT_ARM_SHARE_MAX)
+    # A UV-split copy can differ only by its normal; if one copy enters the gate the cleanup must
+    # cover the whole coincident group, otherwise the seam splits.
+    groups = coincident_groups(positions)
+    if groups:
+        node, sizes = welded_index(groups, len(positions))
+        gate_node = np.zeros(len(sizes), dtype=bool)
+        np.logical_or.at(gate_node, node, gate)
+        gate = gate_node[node]
     if not gate.any():
         return weights
 
@@ -902,7 +914,7 @@ def smooth_weights(weights, faces, positions, iterations=4, blend=0.5, threshold
     return field[inverse]
 
 
-def build(npz_path, out_path, gender, check, bones=None):
+def build(npz_path, out_path, gender, check, bones=None, legacy_shaping=False):
     bones = BONES if bones is None else bones
     d = np.load(npz_path, allow_pickle=True)
     names = list(d["bone_names"])
@@ -914,16 +926,19 @@ def build(npz_path, out_path, gender, check, bones=None):
     targets = d["targets"].astype(np.float32)
     morph_names = [str(x) for x in d["morph_names"]]
 
-    # npz dumps made before the shoulder fix still carry the flat deltoid cap; round it here so the
-    # writer never emits square shoulder pads, whichever render pipeline produced the dump. Then slope
-    # the whole girdle: the ridge has to fall from the neck base to the acromion, not sit on a shelf.
-    if deltoid_peak_excess(positions) > 0.002:
-        positions = round_deltoid_peaks(positions).astype(np.float32)
-    positions = slope_shoulder_ridge(positions, faces).astype(np.float32)
+    # Legacy shaping is opt-in for the clean PR-2a export path: the raw MPFB2 surface keeps its own
+    # shoulder ridge and chest wall instead of having the deltoid cap rounded and the girdle sloped.
+    if legacy_shaping:
+        if deltoid_peak_excess(positions) > 0.002:
+            positions = round_deltoid_peaks(positions).astype(np.float32)
+        positions = slope_shoulder_ridge(positions, faces).astype(np.float32)
 
     # Seam copies are welded for shading and microless triangles dropped before anything is written,
     # so the index and normal streams agree with the surface the skin is drawn on.
     faces, normals = repair_surface(positions, normals, faces)
+    # Full-body smooth normals after every transform: torso, deltoids, arms, hands and fingers all
+    # share one welded normal field, so no seam copy or arm subset can draw a hard crease.
+    normals = smooth_vertex_normals(positions, faces, weld=True).astype(np.float32)
 
     assert names == [b[0] for b in bones], "bone order drifted from the contract"
     n_verts = len(positions)
@@ -1385,13 +1400,14 @@ def clear_posterior_arm_weight(src, out):
             "weight_moved": round(moved, 4)}
 
 
-def round_deltoids_glb(src, out):
+def round_deltoids_glb(src, out, legacy_shaping=False):
     """Shape a shipped body in place: shoulder slope and the lower-chest band.
 
     The re-export path from npz recomputes the whole skin field, which is how a rebuild can lose the
     smooth upper-back/arm split the lat-tear fix pinned. This path moves only POSITION/NORMAL in the
     shoulder and lower-chest bands: JOINTS_0, WEIGHTS_0, targets, materials and the node graph stay
-    byte-identical.
+    byte-identical. With legacy shaping off (the PR-2a clean path) all three passes are skipped and
+    only the full-body welded normal stream is refreshed.
     """
     document, binary = _read_glb(src)
     binary = bytearray(binary)
@@ -1400,9 +1416,11 @@ def round_deltoids_glb(src, out):
     positions = _accessor(document, binary, attributes["POSITION"]).astype(np.float64)
     faces = _accessor(document, binary, primitive["indices"]).reshape(-1, 3).astype(np.int64)
     before = deltoid_peak_excess(positions)
-    rounded = round_deltoid_peaks(positions)
-    rounded = slope_shoulder_ridge(rounded, faces)
-    rounded = smooth_chest_band(rounded, faces)
+    rounded = positions
+    if legacy_shaping:
+        rounded = round_deltoid_peaks(positions)
+        rounded = slope_shoulder_ridge(rounded, faces)
+        rounded = smooth_chest_band(rounded, faces)
     moved = np.linalg.norm(rounded - positions, axis=1)
     normals = smooth_vertex_normals(rounded, faces)
     _store(document, binary, attributes["POSITION"], rounded.astype(np.float32))
@@ -1425,6 +1443,10 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--arm-abduction", type=float, default=ARM_ABDUCTION_DEGREES,
                     help="bind-stance arm abduction in degrees; 0 reproduces the arms-down stance")
+    ap.add_argument("--legacy-shaping", action="store_true",
+                    help="re-enable round_deltoid_peaks / slope_shoulder_ridge / round-deltoids")
+    ap.add_argument("--clean-normals-recheck", action="store_true",
+                    help="accepted for symmetry with the clean export path; normals are always recomputed")
     ap.add_argument("--resmooth", default=None,
                     help="rewrite a shipped body GLB's skin weights in place instead of building from npz")
     ap.add_argument("--trunk-only", action="store_true",
@@ -1438,7 +1460,7 @@ def main():
                          "left untouched so the pinned upper-back/arm split survives")
     a = ap.parse_args()
     if a.round_deltoids:
-        report = round_deltoids_glb(a.round_deltoids, a.out)
+        report = round_deltoids_glb(a.round_deltoids, a.out, legacy_shaping=a.legacy_shaping)
         if a.report:
             with open(a.report, "w") as fh:
                 json.dump(report, fh, indent=1)
@@ -1459,7 +1481,8 @@ def main():
         raise SystemExit("--npz and --report are required unless --resmooth is given")
     report = build(a.npz, a.out, a.gender, a.check,
                    bones_for(a.arm_abduction, table_for(a.gender),
-                             shoulder=SHOULDER_METRES.get(a.gender)))
+                             shoulder=SHOULDER_METRES.get(a.gender)),
+                   legacy_shaping=a.legacy_shaping)
     with open(a.report, "w") as fh:
         json.dump(report, fh, indent=1)
     print("GLB " + json.dumps(report))

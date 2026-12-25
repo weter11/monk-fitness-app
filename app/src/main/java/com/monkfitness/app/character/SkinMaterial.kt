@@ -22,7 +22,9 @@ internal class SkinMaterialSurface(
     private val engine: Engine,
     private val renderableManager: RenderableManager,
     private val provider: UbershaderProvider?,
-    private val entity: Int
+    private val entity: Int,
+    /** True when the body ships PBR skin maps that a tone must tint rather than replace. */
+    private val textured: Boolean = false
 ) : SkinSurfaceTarget {
 
     /** The instance the asset shipped with: the asset owns it, so it is never destroyed here. */
@@ -98,6 +100,17 @@ internal class SkinMaterialSurface(
      */
     fun applyTone(next: SkinTone): Boolean {
         if (next == toneValue) return false
+        if (textured) {
+            // The texture already carries the skin albedo: tint it with a relative factor
+            // (tone / albedo mean) and leave the calibrated roughness map at full strength.
+            val shipped = opaque ?: return false
+            val factor = TEXTURE_TINTS[next] ?: TEXTURE_TINTS.getValue(SkinTone.OLIVE)
+            shipped.setParameter("baseColorFactor", factor[0], factor[1], factor[2], 1f)
+            shipped.setParameter("roughnessFactor", 1f)
+            toneValue = next
+            if (appliedMode == SkinMode.OPAQUE) return apply(SkinMode.OPAQUE)
+            return true
+        }
         if (next.authored) {
             val instance = tone ?: buildTone() ?: return false
             instance.setParameter("baseColorFactor", next.red, next.green, next.blue, 1f)
@@ -181,6 +194,15 @@ internal class SkinMaterialSurface(
         const val SKIN_RED = 0.82f
         const val SKIN_GREEN = 0.70f
         const val SKIN_BLUE = 0.62f
+
+        /** Multipliers over the normalised 2K body albedo, pegged to the warm monk skin band. */
+        val TEXTURE_TINTS: Map<SkinTone, FloatArray> = mapOf(
+            SkinTone.FAIR to floatArrayOf(0.86f, 0.66f, 0.52f),
+            SkinTone.TAN to floatArrayOf(0.80f, 0.57f, 0.41f),
+            SkinTone.OLIVE to floatArrayOf(0.72f, 0.49f, 0.33f),
+            SkinTone.DEEP to floatArrayOf(0.40f, 0.26f, 0.17f),
+            SkinTone.NATIVE to floatArrayOf(0.72f, 0.49f, 0.33f)
+        )
 
         /** Low enough that a section behind the sternum still reads, high enough to keep the outline. */
         const val XRAY_ALPHA = 0.30f

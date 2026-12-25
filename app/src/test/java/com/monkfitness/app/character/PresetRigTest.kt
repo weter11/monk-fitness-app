@@ -1368,10 +1368,50 @@ class PresetRigTest {
                 outerSk <= noMorphOuter - 0.001f
             )
 
+            // Collar-to-deltoid slope: a shrug is a secondary crest at the trapezius (x = 0.10..0.14);
+            // keeping the head out of the bins stops the jaw from becoming a fake crest and the crown
+            // height below is what proves the neck is not compressed into the shoulders.
+            val headJoint = bodyNames.indexOf("Head")
+            val verts = body.positions.size / 3
+            val headWeight = FloatArray(verts)
+            if (headJoint >= 0) {
+                for (v in 0 until verts) {
+                    var w = 0f
+                    for (k in 0 until 4) {
+                        if (body.joints[v * 4 + k].toInt() == headJoint) w += body.weights[v * 4 + k]
+                    }
+                    headWeight[v] = w
+                }
+            }
+            val crestBins = floatArrayOf(0.04f, 0.06f, 0.10f, 0.14f, 0.18f, 0.22f)
+            fun crest(source: FloatArray, bin: Float): Float {
+                var best = -Float.MAX_VALUE
+                for (v in 0 until verts) {
+                    if (headWeight[v] >= 0.3f) continue
+                    if (kotlin.math.abs(kotlin.math.abs(body.positions[v * 3]) - bin) >= 0.012f) continue
+                    if (body.positions[v * 3 + 1] < 1.20f) continue
+                    if (source[v * 3 + 1] > best) best = source[v * 3 + 1]
+                }
+                return best
+            }
+            val crests = crestBins.map { crest(bodyMorphed, it) }
+            val crown = (0 until verts).maxOf { bodyMorphed[it * 3 + 1] }
+            val crestText = crestBins.indices.joinToString(" ") { "x=${crestBins[it]}:${"%.4f".format(crests[it])}" }
+            for (i in 0 until crests.size - 1) {
+                assertTrue(
+                    "$preset shoulder crest is not a downward slope from the neck: $crestText",
+                    crests[i + 1] <= crests[i] + 0.004f
+                )
+            }
+            assertTrue(
+                "$preset crown ${"%.4f".format(crown)} only ${"%.3f".format(crown - crests.max())} m above the shoulder crest: $crestText",
+                crown - crests.max() >= 0.19f
+            )
             println(
                 "LOWERED-DIAG $preset armLowered=${"%.2f".format(weights[Morphology.ARM_LOWERED])} " +
                     "bindInner/Outer=${"%.4f".format(innerBind)}/${"%.4f".format(outerBind)} " +
-                    "skinnedInner/Outer=${"%.4f".format(innerSk)}/${"%.4f".format(outerSk)}"
+                    "skinnedInner/Outer=${"%.4f".format(innerSk)}/${"%.4f".format(outerSk)} " +
+                    "crown=${"%.4f".format(crown)} crests=[$crestText]"
             )
 
             if (preset == CharacterPreset.MONK) {

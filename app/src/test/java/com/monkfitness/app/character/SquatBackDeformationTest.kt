@@ -286,8 +286,11 @@ class SquatBackDeformationTest {
         val owner = dominantBone(fixture, names)
         val hips = rig.restWorldTranslations()[node(rig, "Hips")][1]
         val neck = rig.restWorldTranslations()[node(rig, "Neck")][1]
+        val shoulder = rig.restWorldTranslations()[node(rig, "LeftShoulder")][1]
+        // V1 lifted the Neck pivot to mid-neck (the skull-base raise); the posterior torso strip ends
+        // above the shoulder line, not at the neck pivot, so cap it there.
         val low = hips + 0.08f
-        val high = neck + 0.02f
+        val high = minOf(neck + 0.02f, shoulder + 0.032f)
 
         val torso = BooleanArray(count) { owner[it] in torsoBones }
         val vertices = BooleanArray(count) { index ->

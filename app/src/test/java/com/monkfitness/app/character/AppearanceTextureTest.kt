@@ -71,6 +71,36 @@ class AppearanceTextureTest {
     }
 
     @Test
+    fun theAthletePresetsAlsoNameTheirNormalMap() {
+        val presets = listOf(
+            CharacterPreset.MALE_ATHLETIC to "male",
+            CharacterPreset.FEMALE_ATHLETIC to "female"
+        )
+        for ((preset, label) in presets) {
+            val file = File("src/main/assets/${preset.appearanceAssetPath}")
+            assertTrue("$label appearance asset missing: ${file.absolutePath}", file.exists())
+            val appearance = AppearanceAsset.read(file.readBytes())
+            val slots = appearance.textures["Apparel"]
+            assertTrue("$label apparel material names its maps", slots != null)
+            assertTrue("$label normal slot bound (${slots!!.normal})", slots.normal >= 0)
+            assertTrue("$label base colour slot bound", slots.baseColor >= 0)
+            assertTrue("$label metallic-roughness slot bound", slots.metallicRoughness >= 0)
+
+            val normal = CharacterImage.decode(appearance.images[slots.normal])
+            assertEquals("$label linen normal size", 1024, normal.width)
+            var blue = 0L
+            var count = 0
+            for (pixel in 0 until normal.width * normal.height step 97) {
+                blue += normal.rgba[pixel * 4 + 2].toInt() and 0xFF
+                count++
+            }
+            val meanBlue = blue / count
+            println("$label normal mean b=$meanBlue")
+            assertTrue("$label normal map is mostly +Z ($meanBlue)", meanBlue in 140..255)
+        }
+    }
+
+    @Test
     fun theEyeShipsAnIrisAndAPupil() {
         val slots = asset.textures["Eye"]
         assertTrue("the eye material names its map", slots != null && slots.baseColor >= 0)
